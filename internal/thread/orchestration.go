@@ -87,6 +87,36 @@ func (a *Actor) Digest(ctx context.Context) (Digest, error) {
 	return v.(Digest), nil
 }
 
+// Pending copies out the requests the thread waits on a human for, as the
+// snapshot carries them, less cards: a card is a proposal, not something the
+// harness is blocked on. Both slices are non-nil.
+func (a *Actor) Pending(ctx context.Context) ([]projection.PendingPermission, []projection.PendingElicitation, error) {
+	type pending struct {
+		perms []projection.PendingPermission
+		elics []projection.PendingElicitation
+	}
+	v, err := a.read(ctx, func(s *projection.State) any {
+		out := pending{perms: []projection.PendingPermission{}, elics: []projection.PendingElicitation{}}
+		for _, p := range s.Pending {
+			p.Input = slices.Clone(p.Input)
+			p.Options = slices.Clone(p.Options)
+			out.perms = append(out.perms, p)
+		}
+		for _, e := range s.Elicitations {
+			if !e.IsCard() {
+				e.Schema = slices.Clone(e.Schema)
+				out.elics = append(out.elics, e)
+			}
+		}
+		return out
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	p := v.(pending)
+	return p.perms, p.elics, nil
+}
+
 // Transcript returns turns from index since on, oldest first, stopping before
 // maxChars of Prompt+Reply would be exceeded (always at least one turn when any
 // remain); next is the index to pass as since to continue (== Turns when done).
