@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os/exec"
 	"slices"
 	"sort"
 	"strconv"
@@ -288,6 +289,8 @@ type delegateArgs struct {
 	Effort    string `json:"effort"`
 	Mode      string `json:"mode"`
 	Workspace string `json:"workspace"`
+	Branch    string `json:"branch"`
+	Base      string `json:"base"`
 	Wait      bool   `json:"wait"`
 	Timeout   *int   `json:"timeout_seconds"`
 }
@@ -316,6 +319,16 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	}
 	if a.Workspace != "shared" && a.Workspace != "worktree" {
 		return "", false, badArgs("workspace is shared or worktree, not %q", a.Workspace)
+	}
+	a.Branch, a.Base = strings.TrimSpace(a.Branch), strings.TrimSpace(a.Base)
+	if (a.Branch != "" || a.Base != "") && a.Workspace != "worktree" {
+		return "", false, badArgs("branch and base only apply to workspace worktree; add workspace worktree, or drop them to share this thread's folder")
+	}
+	if strings.HasPrefix(a.Branch, "-") {
+		return "", false, badArgs("branch %q is not a valid branch name: it cannot start with -", a.Branch)
+	}
+	if strings.HasPrefix(a.Base, "-") {
+		return "", false, badArgs("base %q is not a ref: it cannot start with -; give a branch, tag or commit such as main", a.Base)
 	}
 	timeout, err := waitTimeout(a.Timeout)
 	if err != nil {
@@ -368,12 +381,33 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 			if !f.Git {
 				return "", false, badArgs("%s is not a git repository, so it cannot have a worktree; use workspace shared", f.Path)
 			}
-			head, err := thread.HeadCommit(ctx, parent.Cwd)
-			if err != nil {
-				return "", false, fmt.Errorf("read this thread's commit: %w", err)
+			o.Workspace, o.Branch, o.BaseRef = "managed", a.Branch, a.Base
+			switch {
+			case a.Branch != "":
+				if err := checkBranchName(ctx, f.Path, a.Branch); err != nil {
+					return "", false, err
+				}
+				// An empty BaseRef is the folder's base branch: a named
+				// branch is new work, not a fork of whatever this thread
+				// has checked out.
+				from := "the folder's base branch " + f.BaseBranch
+				if f.BaseBranch == "" {
+					from = "the repository's default branch"
+				}
+				if a.Base != "" {
+					from = a.Base
+				}
+				where = fmt.Sprintf("a worktree on branch %s (checked out if it already exists, else created from %s)", a.Branch, from)
+			case a.Base != "":
+				where = "a new worktree from " + a.Base
+			default:
+				head, err := thread.HeadCommit(ctx, parent.Cwd)
+				if err != nil {
+					return "", false, fmt.Errorf("read this thread's commit: %w", err)
+				}
+				o.BaseRef = head
+				where = "a new worktree from commit " + head[:min(12, len(head))]
 			}
-			o.Workspace, o.BaseRef = "managed", head
-			where = "a new worktree from commit " + head[:min(12, len(head))]
 		case parent.FolderID == "":
 			o.Workspace = "local"
 			where = "the project's folders, shared with this thread"
@@ -425,6 +459,20 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		return "", gone, err
 	}
 	return b.String() + "\n\n" + text, false, nil
+}
+
+// checkBranchName refuses a name git would not take as a branch. The caller
+// has already refused a leading "-", so the name cannot read as an option.
+// --branch also expands @{-N} shorthands; a name that comes back changed was
+// one of those, not a branch name.
+func checkBranchName(ctx context.Context, dir, name string) error {
+	cmd := exec.CommandContext(ctx, "git", "check-ref-format", "--branch", name)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != name {
+		return badArgs("branch %q is not a valid branch name; use something like issue/291-orchestration (no spaces, ~ ^ : ? * [ \\ or ..)", name)
+	}
+	return nil
 }
 
 // ---- authorization ----

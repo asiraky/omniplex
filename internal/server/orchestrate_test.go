@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -693,6 +695,159 @@ func TestMapAnswers(t *testing.T) {
 	} {
 		if _, err := mapAnswers(fields, raw(in)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: err = %v, want %q", in, err, want)
+		}
+	}
+}
+
+// delegateRepo is a project with one git folder whose base branch is main,
+// checked out on a branch work that is a commit ahead of it. A parent in that
+// folder therefore sits on a different commit from the folder's base, and an
+// existing branch issue/8-old sits on a third.
+type delegateRepo struct {
+	*orchRig
+	parent          string
+	root            string
+	main, work, old string // commits
+}
+
+func newDelegateRepo(t *testing.T) delegateRepo {
+	t.Helper()
+	r := newOrchRig(t)
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-b", "main")
+	git("commit", "--allow-empty", "-m", "main")
+	d := delegateRepo{orchRig: r, root: root, main: git("rev-parse", "HEAD")}
+	git("checkout", "-b", "issue/8-old")
+	git("commit", "--allow-empty", "-m", "old")
+	d.old = git("rev-parse", "HEAD")
+	git("checkout", "-b", "work", "main")
+	git("commit", "--allow-empty", "-m", "work")
+	d.work = git("rev-parse", "HEAD")
+
+	ctx := context.Background()
+	id := fmt.Sprintf("p%d", time.Now().UnixNano())
+	now := proto.NowMillis()
+	f := project.NewFolder(id+"a", root)
+	f.BaseBranch = "main"
+	p := project.Project{ID: id, Name: "Kiosk", Home: t.TempDir(), Folders: []project.Folder{f}, CreatedAt: now, UpdatedAt: now}
+	if err := r.st.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	a, err := r.mgr.CreateProject(ctx, thread.CreateProjectOptions{ProjectID: p.ID, FolderID: f.ID, Harness: "orch", Instance: "orch", Model: "test-model", Mode: "edits", AgentSettingsExplicit: true, Workspace: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.parent = a.ID
+	return d
+}
+
+// worktree delegates with args and waits for the child's worktree, returning
+// the child's meta and the commit its worktree checked out.
+func (d delegateRepo) worktree(args map[string]any) (store.ThreadMeta, string) {
+	d.t.Helper()
+	args["prompt"], args["workspace"] = "go", "worktree"
+	text := d.ok(d.parent, "delegate_task", args)
+	id, _, _ := strings.Cut(strings.TrimPrefix(text, "Started delegated thread "), " ")
+	var meta store.ThreadMeta
+	eventually(d.t, "the child's worktree", func() bool {
+		var err error
+		if meta, err = d.st.Thread(context.Background(), id); err != nil {
+			d.t.Fatal(err)
+		}
+		if meta.Phase == "provision_failed" {
+			d.t.Fatalf("provisioning %s failed", id)
+		}
+		return meta.Phase != "creating" && meta.Phase != "provisioning" && meta.Cwd != d.root
+	})
+	head, err := thread.HeadCommit(context.Background(), meta.Cwd)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return meta, head
+}
+
+func TestDelegateOnANamedBranchFromABase(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"branch": " issue/7-x ", "base": "main"})
+	if meta.WorkspaceMode != "managed" || meta.Branch != "issue/7-x" || meta.BaseRef != "main" {
+		t.Fatalf("child is %s on %q from %q, want managed on issue/7-x from main", meta.WorkspaceMode, meta.Branch, meta.BaseRef)
+	}
+	if head != d.main {
+		t.Fatalf("worktree is at %s, want main %s", head, d.main)
+	}
+}
+
+func TestDelegateOnANamedBranchStartsFromTheFoldersBaseNotTheParent(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"branch": "issue/7-x"})
+	if meta.Branch != "issue/7-x" || meta.BaseRef != "" {
+		t.Fatalf("child is on %q from %q, want issue/7-x from the folder default", meta.Branch, meta.BaseRef)
+	}
+	if head != d.main {
+		t.Fatalf("worktree is at %s, want the folder's base main %s, not the parent's %s", head, d.main, d.work)
+	}
+}
+
+func TestDelegateOnAnExistingBranchChecksItOut(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"branch": "issue/8-old", "base": "main"})
+	if meta.Branch != "issue/8-old" || head != d.old {
+		t.Fatalf("child is on %q at %s, want issue/8-old at %s", meta.Branch, head, d.old)
+	}
+}
+
+func TestDelegateFromABaseAlone(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"base": "main"})
+	if meta.BaseRef != "main" || meta.Branch == "main" || meta.Branch == "work" {
+		t.Fatalf("child is on %q from %q, want a new branch from main", meta.Branch, meta.BaseRef)
+	}
+	if head != d.main {
+		t.Fatalf("worktree is at %s, want main %s", head, d.main)
+	}
+}
+
+func TestDelegateWithNoBranchOrBaseStartsFromTheParent(t *testing.T) {
+	d := newDelegateRepo(t)
+	_, head := d.worktree(map[string]any{})
+	if head != d.work {
+		t.Fatalf("worktree is at %s, want the parent's %s", head, d.work)
+	}
+}
+
+func TestDelegateRefusesBadBranchArgs(t *testing.T) {
+	d := newDelegateRepo(t)
+	for name, args := range map[string]map[string]any{
+		"branch when shared":  {"branch": "issue/7-x"},
+		"base when shared":    {"base": "main", "workspace": "shared"},
+		"invalid branch":      {"branch": "has space", "workspace": "worktree"},
+		"branch like a flag":  {"branch": "-D", "workspace": "worktree"},
+		"previous-branch ref": {"branch": "@{-1}", "workspace": "worktree"},
+		"base like a flag":    {"base": "--orphan", "workspace": "worktree"},
+	} {
+		args["prompt"] = "go"
+		if got := d.call(d.parent, "delegate_task", args); got.code != http.StatusBadRequest {
+			t.Errorf("%s: %d %q, want 400", name, got.code, got.text)
+		}
+	}
+	all, err := d.st.ListThreads(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if m.ParentID == d.parent {
+			t.Fatalf("a refused delegation still made thread %s", m.ID)
 		}
 	}
 }

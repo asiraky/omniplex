@@ -126,7 +126,7 @@ const waitDesc = "How long to wait, in seconds: 1 to 1500. Defaults to 600. The 
 var orchestrationTools = []agentTool{
 	{
 		name:        "delegate_task",
-		description: "Start a delegated thread in this project to do a task, on any harness or model, and get its result. It inherits this thread's harness, model, effort and permission mode unless you say otherwise, and can never be given more permissions than this thread has. By default it works in this thread's folder, alongside you; workspace worktree gives it a fresh git worktree from this thread's commit (uncommitted changes here do not carry over). With wait false (the default) it returns at once and you are woken with the result when it finishes: keep working and do not poll. Use wait true only when you cannot go on without the result.",
+		description: "Start a delegated thread in this project to do a task, on any harness or model, and get its result. It inherits this thread's harness, model, effort and permission mode unless you say otherwise, and can never be given more permissions than this thread has. By default it works in this thread's folder, alongside you; workspace worktree gives it its own git worktree, from this thread's commit unless you name a branch or base (uncommitted changes here never carry over). With wait false (the default) it returns at once and you are woken with the result when it finishes: keep working and do not poll. Use wait true only when you cannot go on without the result.",
 		properties: map[string]any{
 			"prompt":          str("The task, with everything the delegated thread needs to know: it sees none of this conversation."),
 			"title":           str("A short name for the thread, shown to the user."),
@@ -134,7 +134,9 @@ var orchestrationTools = []agentTool{
 			"model":           str("A model id the harness offers. Defaults to this thread's model on the same harness, else that harness's default."),
 			"effort":          str("Reasoning effort, where the model takes one. Defaults to this thread's when the model takes it."),
 			"mode":            str("A permission mode the harness offers, no broader than this thread's. Defaults to this thread's, or the closest the harness has."),
-			"workspace":       strEnum("shared: work in this thread's folder (default). worktree: a fresh git worktree from this thread's commit.", "shared", "worktree"),
+			"workspace":       strEnum("shared: work in this thread's folder (default). worktree: its own git worktree, by default a new branch from this thread's commit.", "shared", "worktree"),
+			"branch":          str("Only with workspace worktree. The branch the worktree is on, e.g. issue/291-orchestration. An existing branch, local or on the remote, is checked out as it is; otherwise it is created from base."),
+			"base":            str("Only with workspace worktree. The ref a new branch starts from. Ignored when branch already exists. Defaults to the folder's base branch when branch is given, else this thread's commit."),
 			"wait":            map[string]any{"type": "boolean", "description": "Wait for the result instead of being woken with it. Defaults to false."},
 			"timeout_seconds": intArg("Only with wait. " + waitDesc),
 		},
