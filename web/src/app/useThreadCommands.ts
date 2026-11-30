@@ -339,22 +339,26 @@ export function useThreadCommands({
   // In any thread, not only the open one: a parent answers what its children
   // are waiting on from its own view. Settles once the server has answered
   // either way, so the caller can read the thread's requests again.
-  const resolvePermissionIn = useCallback(
-    (threadId: string, requestId: string, outcome: string, optionId: string): Promise<void> =>
-      (clientRef.current?.command("resolve_permission", { threadId, requestId, outcome, optionId }) ?? Promise.resolve()).then(
+  // An answer to any thread's request, a child's from its parent included.
+  // Settles either way, once the server has it or the user has been told it
+  // did not get there.
+  const answerIn = useCallback(
+    (command: "resolve_permission" | "resolve_elicitation", payload: Record<string, unknown>): Promise<void> =>
+      (clientRef.current?.command(command, payload) ?? Promise.reject(new Error("Not connected"))).then(
         () => undefined,
         (e) => void toast.error("Could not send that answer", { description: e instanceof Error ? e.message : String(e) }),
       ),
     [clientRef],
   );
-
+  const resolvePermissionIn = useCallback(
+    (threadId: string, requestId: string, outcome: string, optionId: string) =>
+      answerIn("resolve_permission", { threadId, requestId, outcome, optionId }),
+    [answerIn],
+  );
   const resolveElicitationIn = useCallback(
-    (threadId: string, requestId: string, action: string, value: unknown): Promise<void> =>
-      (clientRef.current?.command("resolve_elicitation", { threadId, requestId, action, value }) ?? Promise.resolve()).then(
-        () => undefined,
-        (e) => void toast.error("Could not send that answer", { description: e instanceof Error ? e.message : String(e) }),
-      ),
-    [clientRef],
+    (threadId: string, requestId: string, action: string, value: unknown) =>
+      answerIn("resolve_elicitation", { threadId, requestId, action, value }),
+    [answerIn],
   );
 
   const resolvePermission = useCallback(

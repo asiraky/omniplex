@@ -140,6 +140,9 @@ type Actor struct {
 	// list can tell a turn that failed from one that finished — both leave
 	// attention at needs_prompt.
 	turnFailed bool
+	// waits is how many requests the thread holds for a human, so the list
+	// is told when one is asked or answered even when attention stays put.
+	waits int
 	// turnStatus is the running turn's transient status (see TurnStatus).
 	// Written only by the actor goroutine, under mu; nil means none.
 	turnStatus *proto.TurnStatusPayload
@@ -2159,6 +2162,10 @@ func (a *Actor) dispatchQueued(ctx context.Context) {
 // list. So does the latest turn failing or being superseded: a failed turn
 // moves attention exactly as a finished one does, and the list carries which
 // it was. Both move on the same TurnFinished, so one notification carries both.
+// So does a request for a human asked or answered while attention stays
+// where it is: a parent answering its children reads their requests again
+// when their list entries move, and a second approval queued behind the
+// first moves nothing else.
 //
 // An idle thread the loop is about to start a queued prompt on is working,
 // not waiting on anyone: a fresh worktree between its workspace coming ready
@@ -2168,12 +2175,13 @@ func (a *Actor) dispatchQueued(ctx context.Context) {
 // must not take that turn for its result.
 func (a *Actor) noteAttention() {
 	att, failed := a.state.Attention(), a.state.LastTurnFailed()
+	waits := len(a.state.Pending) + len(a.state.Elicitations)
 	if att == projection.AttentionNeedsPrompt && (a.startsNext() || a.owedPhase() != "") {
 		att = projection.AttentionWorking
 	}
 	a.mu.Lock()
-	changed := att != a.attention || failed != a.turnFailed
-	a.attention, a.turnFailed = att, failed
+	changed := att != a.attention || failed != a.turnFailed || waits != a.waits
+	a.attention, a.turnFailed, a.waits = att, failed, waits
 	onPhase := a.onPhase
 	a.mu.Unlock()
 	if changed && onPhase != nil {

@@ -25,6 +25,7 @@ export interface ChildPromptControls {
 }
 
 const EMPTY = new Map<string, ChildPending>();
+const RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 
 /**
  * The open thread's children's approvals and questions, read for the children
@@ -40,29 +41,47 @@ export function useChildPrompts(tree: ThreadTree, parentId: string | null, resol
   const [loaded, setLoaded] = useState<ReadonlyMap<string, ChildPending>>(EMPTY);
   // The key each child was last asked at, so a list broadcast that did not
   // touch it asks nothing; and a counter per child, so a read overtaken by a
-  // newer one is dropped when it lands.
+  // newer one, or by an answer, is dropped when it lands.
   const asked = useRef(new Map<string, string>());
   const reads = useRef(new Map<string, number>());
+  const retries = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const pending = retries.current;
+    return () => pending.forEach(clearTimeout);
+  }, []);
 
-  const read = useCallback(async (id: string) => {
-    const n = (reads.current.get(id) ?? 0) + 1;
-    reads.current.set(id, n);
-    try {
-      const response = await fetch(`/api/threads/${encodeURIComponent(id)}/pending`);
-      if (!response.ok) throw new Error(`pending failed (${response.status})`);
-      const body = (await response.json()) as Partial<ChildPending>;
-      if (reads.current.get(id) !== n) return;
-      const pending: ChildPending = {
-        pendingPermissions: body.pendingPermissions ?? [],
-        pendingElicitations: body.pendingElicitations ?? [],
-      };
-      elicitationDrafts.keepOnly(id, pending.pendingElicitations.map((e) => e.requestId));
-      setLoaded((prev) => new Map(prev).set(id, pending));
-    } catch (error) {
-      // Asked again when the child's entry next moves.
-      if (reads.current.get(id) === n) asked.current.delete(id);
-      console.warn("loading a delegated thread's requests failed", error);
-    }
+  // A child blocked on the user does not move in the list, so a read that
+  // failed is not asked again by the list moving: it is retried here, further
+  // apart each time, until one lands or a newer read or answer takes over.
+  const read = useCallback((id: string) => {
+    const attempt = async (tries: number) => {
+      const n = (reads.current.get(id) ?? 0) + 1;
+      reads.current.set(id, n);
+      try {
+        const response = await fetch(`/api/threads/${encodeURIComponent(id)}/pending`);
+        if (!response.ok) throw new Error(`pending failed (${response.status})`);
+        const body = (await response.json()) as Partial<ChildPending>;
+        if (reads.current.get(id) !== n) return;
+        const pending: ChildPending = {
+          pendingPermissions: body.pendingPermissions ?? [],
+          pendingElicitations: body.pendingElicitations ?? [],
+        };
+        elicitationDrafts.keepOnly(id, pending.pendingElicitations.map((e) => e.requestId));
+        setLoaded((prev) => new Map(prev).set(id, pending));
+      } catch (error) {
+        if (reads.current.get(id) !== n) return;
+        console.warn("loading a delegated thread's requests failed", error);
+        const timer = setTimeout(
+          () => {
+            retries.current.delete(timer);
+            if (reads.current.get(id) === n) void attempt(tries + 1);
+          },
+          RETRY_MS[Math.min(tries, RETRY_MS.length - 1)],
+        );
+        retries.current.add(timer);
+      }
+    };
+    void attempt(0);
   }, []);
 
   // A string, so the effect reruns when what is waiting moves and not on every
@@ -89,7 +108,7 @@ export function useChildPrompts(tree: ThreadTree, parentId: string | null, resol
       const key = pendingKey(t);
       if (asked.current.get(t.id) === key) continue;
       asked.current.set(t.id, key);
-      void read(t.id);
+      read(t.id);
     }
   }, [wanted, read, waitingNow]);
 
@@ -97,7 +116,9 @@ export function useChildPrompts(tree: ThreadTree, parentId: string | null, resol
     (prompt: ChildPrompt, send: Promise<void>) => {
       const id = prompt.child.id;
       // Gone from view at once; the read after the answer lands brings back
-      // anything still pending, this one too if the answer failed.
+      // anything still pending, this one too if the answer failed. A read
+      // already on its way predates the answer and would put it back.
+      reads.current.set(id, (reads.current.get(id) ?? 0) + 1);
       setLoaded((prev) => {
         const cur = prev.get(id);
         return cur ? new Map(prev).set(id, withoutRequest(cur, prompt.request.requestId)) : prev;

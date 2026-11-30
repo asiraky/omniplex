@@ -2577,6 +2577,64 @@ func TestListReportsTheFailedTurn(t *testing.T) {
 	}
 }
 
+// A second approval asked, or the first answered with another still queued,
+// leaves attention at needs_permission; the list hears of it all the same, so
+// a parent showing its child's request reads the child again.
+func TestListHearsOfARequestThatLeavesAttentionPut(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fa := &fakeAdapter{}
+	mgr := newManager(st, func(string, ...any) {}, fa)
+	t.Cleanup(func() { mgr.Shutdown() })
+	ctx := context.Background()
+	actor, err := mgr.Create(ctx, "fake", "", t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return actor.Head() >= 1 })
+	sub, ch := mgr.SubscribeList()
+	defer mgr.UnsubscribeList(sub)
+	pending := func() int { s, _ := actor.State(ctx); return len(s.Pending) }
+	drain := func() {
+		select {
+		case <-ch:
+		default:
+		}
+	}
+	heard := func(what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s never reached the list broadcast", what)
+		}
+	}
+	ask := func(id string) {
+		sess := fa.thread()
+		sess.emit(proto.Emit(proto.PermissionRequested, proto.PermissionRequestedPayload{RequestID: id, TurnID: "t1", ToolName: "Bash", Title: id}))
+	}
+
+	sess := fa.thread()
+	sess.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "go"}))
+	ask("p1")
+	waitFor(t, func() bool { return pending() == 1 && actor.Attention() == projection.AttentionNeedsPermission })
+	drain()
+
+	ask("p2")
+	waitFor(t, func() bool { return pending() == 2 })
+	heard("a second approval")
+
+	sess.emit(proto.Emit(proto.PermissionResolved, proto.PermissionResolvedPayload{RequestID: "p1", Outcome: "allow_once"}))
+	waitFor(t, func() bool { return pending() == 1 })
+	heard("an approval answered with another queued")
+	if got := actor.Attention(); got != projection.AttentionNeedsPermission {
+		t.Fatalf("attention %q, want it to stay %q", got, projection.AttentionNeedsPermission)
+	}
+}
+
 // A turn that ends while a request of its own is pending releases the adapter
 // waiting on it, even when the harness never said it withdrew the request.
 func TestTurnFinishedReleasesItsPendingRequest(t *testing.T) {

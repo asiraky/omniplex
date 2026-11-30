@@ -29,7 +29,9 @@ const urls = () => reads.map((r) => r.url);
 const url = (id: string) => `/api/threads/${encodeURIComponent(id)}/pending`;
 
 // Lets a response's promise chain (fetch, json, setState) run out inside act.
-const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 0)));
+// The real setTimeout, so a test can fake the hook's retry timers.
+const realSetTimeout = globalThis.setTimeout;
+const settle = () => act(() => new Promise<void>((r) => realSetTimeout(r, 0)));
 
 beforeEach(() => {
   reads = [];
@@ -56,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -181,26 +184,47 @@ describe("useChildPrompts: when it reads again", () => {
     expect(shown(hook.result.current.prompts)).toEqual(["a:permission:new"]);
   });
 
-  it("after a failed read, asks again on the next move and not before", async () => {
+  // A child blocked on the user does not move in the list, so nothing else
+  // would ask again.
+  it("retries a failed read on its own until one lands", async () => {
+    vi.useFakeTimers();
     const hook = mount([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 5 })]);
     await reads[0].respond({}, 500);
-    expect(hook.result.current.prompts).toEqual([]);
-
-    hook.rerender({ tree: threadTree([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 5 })]), parentId: "p" });
     expect(reads).toHaveLength(1);
-
-    hook.rerender({ tree: threadTree([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 6 })]), parentId: "p" });
-    expect(reads).toHaveLength(2);
-    await reads[1].respond({ pendingPermissions: [permission("pa")] });
+    act(() => void vi.advanceTimersToNextTimer());
+    expect(urls()).toEqual([url("a"), url("a")]);
+    await reads[1].fail();
+    act(() => void vi.advanceTimersToNextTimer());
+    expect(reads).toHaveLength(3);
+    await reads[2].respond({ pendingPermissions: [permission("pa")] });
     expect(shown(hook.result.current.prompts)).toEqual(["a:permission:pa"]);
+    act(() => void vi.runAllTimers());
+    expect(reads).toHaveLength(3);
   });
 
-  it("treats a network error like a failed response", async () => {
-    const hook = mount([t("p"), t("a", { parentId: "p", attention: "needs_answer", headSeq: 5 })]);
+  it("drops a pending retry once the child moves, and reads it at its new key instead", async () => {
+    vi.useFakeTimers();
+    const hook = mount([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 5 })]);
     await reads[0].fail();
-    expect(hook.result.current.prompts).toEqual([]);
-    hook.rerender({ tree: threadTree([t("p"), t("a", { parentId: "p", attention: "needs_answer", headSeq: 6 })]), parentId: "p" });
+    hook.rerender({ tree: threadTree([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 6 })]), parentId: "p" });
     expect(reads).toHaveLength(2);
+    act(() => void vi.runAllTimers());
+    expect(reads).toHaveLength(2);
+  });
+
+  it.each([
+    ["the child stops waiting", (hook: ReturnType<typeof mount>) =>
+      hook.rerender({ tree: threadTree([t("p"), t("a", { parentId: "p", attention: "working", headSeq: 6 })]), parentId: "p" })],
+    ["another thread is opened", (hook: ReturnType<typeof mount>) =>
+      hook.rerender({ tree: threadTree([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 5 })]), parentId: "q" })],
+    ["the view goes away", (hook: ReturnType<typeof mount>) => hook.unmount()],
+  ])("stops retrying once %s", async (_, after) => {
+    vi.useFakeTimers();
+    const hook = mount([t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq: 5 })]);
+    await reads[0].fail();
+    after(hook);
+    act(() => void vi.runAllTimers());
+    expect(reads).toHaveLength(1);
   });
 
   it("forgets drafts for a child's questions that are no longer pending", async () => {
@@ -260,6 +284,23 @@ describe("useChildPrompts: answering", () => {
     await waitFor(() => expect(reads).toHaveLength(2));
     await reads[1].respond({ pendingElicitations: [] });
     expect(hook.result.current.prompts).toEqual([]);
+  });
+
+  it("drops a read sent before the answer, which would put the answered request back", async () => {
+    const r = resolvers();
+    const at = (headSeq: number) => [t("p"), t("a", { parentId: "p", attention: "needs_permission", headSeq })];
+    const hook = mount(at(5), "p", r);
+    await reads[0].respond({ pendingPermissions: [permission("p1")] });
+    hook.rerender({ tree: threadTree(at(6)), parentId: "p" });
+    act(() => hook.result.current.resolvePermission(hook.result.current.prompts[0], "allow_once", "yes"));
+
+    await reads[1].respond({ pendingPermissions: [permission("p1")] });
+    expect(hook.result.current.prompts).toEqual([]);
+
+    r.sent.permission.resolve();
+    await waitFor(() => expect(reads).toHaveLength(3));
+    await reads[2].respond({ pendingPermissions: [permission("p2")] });
+    expect(shown(hook.result.current.prompts)).toEqual(["a:permission:p2"]);
   });
 
   it("brings an answer back if the read after it says it is still pending", async () => {

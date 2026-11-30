@@ -8,7 +8,7 @@
  */
 
 import type { PendingElicitation, PendingPermission, ThreadMeta } from "~/protocol";
-import type { ThreadTree } from "~/threadTree";
+import { waitsOnUser, type ThreadTree } from "~/threadTree";
 
 /** What one child has pending, as `GET /api/threads/{id}/pending` answers. */
 export interface ChildPending {
@@ -21,13 +21,11 @@ export type ChildPrompt =
   | { child: ThreadMeta; kind: "permission"; request: PendingPermission }
   | { child: ThreadMeta; kind: "question"; request: PendingElicitation };
 
-const waits = (t: ThreadMeta) => t.attention === "needs_permission" || t.attention === "needs_answer";
-
 /** The parent's direct children waiting on an approval or an answer, oldest
     first. Grandchildren are their own parent's business. */
 export function waitingChildren(tree: ThreadTree, parentId: string | null): ThreadMeta[] {
   if (!parentId) return [];
-  return (tree.children.get(parentId) ?? []).filter(waits);
+  return (tree.children.get(parentId) ?? []).filter(waitsOnUser);
 }
 
 /**

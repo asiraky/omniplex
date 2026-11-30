@@ -183,6 +183,21 @@ describe("digit keys", () => {
     expect(screen.getByRole("checkbox", { name: /Metrics/ }).getAttribute("aria-checked")).toBe("false");
   });
 
+  it("leave the composer alone for another thread's question, and still pick from outside it", () => {
+    render(<ElicitationPrompt threadId="child" request={request({ features })} source="Delegated thread" onResolve={vi.fn()} />);
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-composer-input", "");
+    document.body.append(composer);
+    composer.focus();
+    press("1");
+    expect(screen.getByRole("checkbox", { name: /Caching/ }).getAttribute("aria-checked")).toBe("false");
+
+    composer.blur();
+    composer.remove();
+    press("2");
+    expect(screen.getByRole("checkbox", { name: /Metrics/ }).getAttribute("aria-checked")).toBe("true");
+  });
+
   it("still pick on a question whose Other box was left open", () => {
     mount(request({ color, features }));
     click("Next");
