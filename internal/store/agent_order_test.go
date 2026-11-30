@@ -148,9 +148,12 @@ func TestOpenBackfillsAgentPositionInTheOldOrder(t *testing.T) {
 			('tie-b', 'p1', 'tie-b', 'h', 2),
 			('tie-a', 'p1', 'tie-a', 'h', 2),
 			('oldest', 'p1', 'oldest', 'h', 1)`,
-		`INSERT INTO threads (id, cwd, harness, created_at, updated_at, phase) VALUES
-			('t-old', '/w', 'h', 1, 1, 'idle'),
-			('t-new', '/w', 'h', 2, 1, 'idle')`,
+		// A database that already ordered its threads: those made since their
+		// own backfill took MIN-1, so the floor is below zero by now.
+		`ALTER TABLE threads ADD COLUMN position REAL NOT NULL DEFAULT 0`,
+		`INSERT INTO threads (id, cwd, harness, created_at, updated_at, phase, position) VALUES
+			('t-old', '/w', 'h', 1, 1, 'idle', 0),
+			('t-new', '/w', 'h', 2, 1, 'idle', -7)`,
 	} {
 		if _, err := raw.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -172,8 +175,8 @@ func TestOpenBackfillsAgentPositionInTheOldOrder(t *testing.T) {
 			t.Fatalf("backfill left positions that do not order on their own: %+v", list)
 		}
 	}
-	// The threads were backfilled from 0 too; no agent may share a number
-	// with one, or a drop between the two has no midpoint to land on.
+	// No agent may share a number with a thread, or a drop between the two
+	// has no midpoint to land on.
 	threads, _ := s.ListThreads(context.Background())
 	for _, a := range list {
 		for _, th := range threads {
@@ -184,7 +187,7 @@ func TestOpenBackfillsAgentPositionInTheOldOrder(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := s.SetAgentPosition(ctx, "newest", -10); err != nil {
+	if err := s.SetAgentPosition(ctx, "newest", -100); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetAgentPinned(ctx, "tie-a", true); err != nil {
