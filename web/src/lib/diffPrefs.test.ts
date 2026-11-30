@@ -37,6 +37,27 @@ describe("diff preferences", () => {
     expect(result.current[0]).toBe(true);
   });
 
+  it("holds a choice storage refused for readers mounted later on this page", () => {
+    localStorage.setItem("omniplex.diffSplit", "0");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    const a = renderHook(() => useDiffSplit());
+    act(() => a.result.current[1](true));
+    const later = renderHook(() => useDiffSplit());
+    expect(later.result.current[0]).toBe(true);
+
+    // Another tab's write is newer than the choice this page could not keep.
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "omniplex.diffSplit" }));
+    });
+    expect(a.result.current[0]).toBe(false);
+    expect(later.result.current[0]).toBe(false);
+    // A write that lands clears it, so no later test inherits this page's choice.
+    vi.restoreAllMocks();
+    act(() => a.result.current[1](false));
+  });
+
   it("still works for this page when storage is blocked", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");

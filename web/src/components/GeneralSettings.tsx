@@ -19,6 +19,7 @@ import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { branchTemplate, DEFAULT_BRANCH_TEMPLATE } from "~/lib/branchTemplate";
 import { pickerInstances } from "~/lib/models";
+import { useCodeWrap } from "~/lib/markdownPrefs";
 import { LEVELS } from "~/lib/permissions";
 import { forgetVoices } from "~/lib/voices";
 import { cn } from "~/lib/utils";
@@ -213,6 +214,26 @@ function VoiceSettings({
           />
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Kept on this device rather than in the config, and so applied as it is
+ * flipped, not on Save: how code reads is a property of the screen.
+ */
+function CodeWrapField() {
+  const [wrap, setWrap] = useCodeWrap();
+  return (
+    <div data-setting="code-wrap" className="flex items-start gap-3">
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <Label htmlFor="settings-code-wrap">Wrap long lines in code blocks</Label>
+        <p className="text-muted-foreground text-[11px]">
+          In messages and Markdown files, rather than scrolling sideways. The button on each code
+          block flips the same setting. This device only, and applies straight away.
+        </p>
+      </div>
+      <Switch id="settings-code-wrap" checked={wrap} onCheckedChange={setWrap} />
     </div>
   );
 }
@@ -438,6 +459,8 @@ export function GeneralSettings({
           onCheckedChange={(on) => patch({ autoUpdateHarnesses: on })}
         />
       </div>
+
+      <CodeWrapField />
 
       <Separator />
 

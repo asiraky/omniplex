@@ -1,12 +1,14 @@
 import type { Element, Text } from "hast";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
 import { lazy, memo, Suspense, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 
 import { useCopy } from "~/lib/clipboard";
 import { fileIconFor } from "~/lib/fileIcons";
 import { closeOpenFence, splitMarkdownBlocks } from "~/lib/markdownBlocks";
 import { CHAT_PLUGINS, DOCUMENT_PLUGINS } from "~/lib/markdownPlugins";
+import { codePreClass, useCodeWrap } from "~/lib/markdownPrefs";
 import { useOpenPath } from "~/lib/openPath";
 import { detectPath } from "~/lib/paths";
 import { cn } from "~/lib/utils";
@@ -30,6 +32,12 @@ function codeLang(node: Element | undefined): string {
   return list.find((c) => c.startsWith("language-"))?.slice("language-".length) ?? "";
 }
 
+// 24px to sit in the code block's header; on touch each takes taps across
+// 44px tall and 32px wide, clipped at the block's edge. 32, not 44: Wrap and
+// Copy sit 32px apart centre to centre, so their tap areas meet, not overlap.
+const HEADER_BUTTON =
+  "hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:32px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2";
+
 function CopyButton({ text }: { text: string }) {
   const { copied, copy } = useCopy();
 
@@ -38,12 +46,53 @@ function CopyButton({ text }: { text: string }) {
       type="button"
       onClick={() => void copy(text)}
       aria-label={copied ? "Copied" : "Copy code"}
-      // 24px to sit in the code block's header; on touch it takes taps
-      // across 44px tall and 40px wide, clipped at the block's edge. 40, not
-      // 44: in a diagram's header the expand button is 8px to its right.
-      className="text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:40px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2"
+      className={cn(HEADER_BUTTON, "text-muted-foreground")}
     >
       {copied ? <CheckIcon className="text-success size-3" /> : <CopyIcon className="size-3" />}
+    </button>
+  );
+}
+
+// The nearest ancestor that scrolls vertically, or the page.
+function scrollerOf(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/**
+ * The device-wide preference, not this block's: flipping it here flips every
+ * code block on every screen, the same switch as in Settings. Every block
+ * above reflows with it, so the tapped button is held where it was on screen
+ * rather than left to jump by however much those blocks grew or shrank.
+ */
+function WrapButton({ wrap, setWrap }: { wrap: boolean; setWrap: (wrap: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        const button = e.currentTarget;
+        const scroller = scrollerOf(button);
+        // At the bottom, a transcript's pin holds the view, and a move from
+        // here would read to it as the reader scrolling away.
+        if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2) {
+          setWrap(!wrap);
+          return;
+        }
+        const before = button.getBoundingClientRect().top;
+        flushSync(() => setWrap(!wrap));
+        const moved = button.getBoundingClientRect().top - before;
+        if (!moved) return;
+        if (scroller) scroller.scrollTop += moved;
+        else window.scrollBy(0, moved);
+      }}
+      aria-label="Wrap long lines"
+      aria-pressed={wrap}
+      title={wrap ? "Wrapping long lines" : "Wrap long lines"}
+      className={cn(HEADER_BUTTON, wrap ? "text-foreground bg-accent/60" : "text-muted-foreground")}
+    >
+      <WrapTextIcon className="size-3" />
     </button>
   );
 }
@@ -52,13 +101,15 @@ function CopyButton({ text }: { text: string }) {
 // rendered DOM alone no longer says it is code, or that it is a diagram.
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const mermaid = lang.toLowerCase() === "mermaid";
+  const [wrap, setWrap] = useCodeWrap();
   const source = (
     <div data-speak-as="code-block" className="bg-muted/60 my-2 overflow-hidden rounded-lg border">
       <div className="text-muted-foreground flex items-center gap-2 border-b px-2.5 py-1">
         <span className="min-w-0 flex-1 truncate font-mono text-[10px]">{lang || "text"}</span>
+        <WrapButton wrap={wrap} setWrap={setWrap} />
         <CopyButton text={code} />
       </div>
-      <pre className="scroll-thin overflow-x-auto overscroll-x-contain p-2.5 font-mono text-[12px] leading-relaxed">
+      <pre className={codePreClass(wrap)}>
         <code>{code}</code>
       </pre>
     </div>
@@ -66,7 +117,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   return mermaid ? (
     <div data-speak-as="diagram" className="contents">
       <Suspense fallback={source}>
-        <MermaidDiagram code={code} copyButton={<CopyButton text={code} />} />
+        <MermaidDiagram code={code} copyButton={<CopyButton text={code} />} wrap={wrap} />
       </Suspense>
     </div>
   ) : source;
@@ -207,6 +258,10 @@ const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
  *
  * `document` is for a whole file rather than a chat message: complete, so no
  * fence needs closing, and written with soft-wrapped lines.
+ *
+ * A word longer than the line — a URL, a path, inline code — breaks rather
+ * than widening the page. `break-word`, not `anywhere`, so it leaves a table's
+ * column widths alone: a table too wide to fit scrolls inside its own box.
  */
 export const Markdown = memo(function Markdown({
   text,
@@ -219,7 +274,7 @@ export const Markdown = memo(function Markdown({
 }) {
   if (document) {
     return (
-      <div className={cn("min-w-0", className)}>
+      <div className={cn("min-w-0 break-words", className)}>
         <ReactMarkdown remarkPlugins={DOCUMENT_PLUGINS} components={COMPONENTS}>
           {text}
         </ReactMarkdown>
@@ -229,7 +284,7 @@ export const Markdown = memo(function Markdown({
   // Only the last block can hold an open fence: the splitter never cuts inside one.
   const blocks = splitMarkdownBlocks(text) ?? [text];
   return (
-    <div className={cn("min-w-0", className)}>
+    <div className={cn("min-w-0 break-words", className)}>
       {blocks.map((block, i) => (
         <MarkdownBlock key={i} text={i === blocks.length - 1 ? closeOpenFence(block) : block} />
       ))}

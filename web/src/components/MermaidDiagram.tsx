@@ -8,15 +8,19 @@ import {
   type ReactNode,
 } from "react";
 
+import { codePreClass } from "~/lib/markdownPrefs";
 import { ThemeContext } from "~/lib/theme";
 import { ImageViewer } from "./ImageViewer";
 
 export function MermaidDiagram({
   code,
   copyButton,
+  wrap,
 }: {
   code: string;
   copyButton: ReactNode;
+  /** Whether its source, when shown, wraps long lines as code blocks do. */
+  wrap: boolean;
 }) {
   const theme = useContext(ThemeContext)?.resolved ?? "light";
   const [expandedImage, setExpandedImage] = useState<string | null>(null);
@@ -103,7 +107,7 @@ export function MermaidDiagram({
   const current =
     result?.code === code && result.theme === theme ? result : null;
   const source = (
-    <pre className="scroll-thin overflow-x-auto overscroll-x-contain p-2.5 font-mono text-[12px] leading-relaxed">
+    <pre className={codePreClass(wrap)}>
       <code>{code}</code>
     </pre>
   );

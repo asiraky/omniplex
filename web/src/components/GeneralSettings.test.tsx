@@ -6,6 +6,7 @@ import { forgetVoices } from "~/lib/voices";
 import type { HarnessMeta, UserConfig, Voice } from "~/protocol";
 import { render } from "~/test/harness";
 import { GeneralSettings } from "./GeneralSettings";
+import { Markdown } from "./Markdown";
 
 beforeAll(() => {
   vi.stubGlobal(
@@ -140,6 +141,20 @@ describe("GeneralSettings", () => {
     save();
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0].autoUpdateHarnesses).toBe(false);
+  });
+
+  it("flips code-block wrapping on this device straight away, without a save", () => {
+    localStorage.clear();
+    const { onSave } = open({ version: 1 });
+    render(<Markdown text={"```sh\nls\n```"} />);
+    const toggle = screen.getByRole("switch", { name: "Wrap long lines in code blocks" });
+    const block = screen.getByRole("button", { name: "Wrap long lines" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(block.getAttribute("aria-pressed")).toBe("false");
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(block);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
 
   it("goes back to the harness's own permissions", async () => {
