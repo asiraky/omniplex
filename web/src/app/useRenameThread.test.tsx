@@ -9,7 +9,7 @@ import type { Wire } from "./useWire";
 
 const thread = (id: string, title: string) => ({ id, title }) as ThreadMeta;
 
-// The pending lifecycle is useThreadOverlay's, and tested there.
+// The pending lifecycle is useOverlay's, and tested there.
 describe("useRenameThread", () => {
   it("lays the new name over the wire's list, leaving other threads alone", () => {
     const client = { command: vi.fn(() => new Promise(() => {})) };

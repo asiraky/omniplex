@@ -4,7 +4,7 @@ import type { ThreadMeta } from "~/protocol";
 import { withPositions } from "~/threadOrder";
 
 import type { Wire } from "./useWire";
-import { useThreadOverlay, type OverlayCommand } from "./useThreadOverlay";
+import { useOverlay, type OverlayCommand } from "./useOverlay";
 
 const MOVE: OverlayCommand<number> = {
   send: (client, threadId, position) =>
@@ -14,7 +14,7 @@ const MOVE: OverlayCommand<number> = {
 
 /**
  * The thread list in the user's order, with their moves applied before the
- * server has seen them (see `useThreadOverlay`).
+ * server has seen them (see `useOverlay`).
  *
  * A dropped row has to land where the finger let go, not a round trip later:
  * on a phone that is seconds, and a row that snaps back and then jumps reads
@@ -24,7 +24,7 @@ const MOVE: OverlayCommand<number> = {
  * already on it.
  */
 export function useThreadOrder(wire: Wire, threads: ThreadMeta[]) {
-  const { live, set } = useThreadOverlay(wire, MOVE);
+  const { live, set } = useOverlay(wire, wire.threads, MOVE);
   const shown = useMemo(() => withPositions(threads, live), [threads, live]);
   return { threads: shown, move: set };
 }

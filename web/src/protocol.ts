@@ -964,6 +964,13 @@ export interface Agent {
   epoch: number;
   /** Debug: write every model request whole to disk. */
   rawLog?: boolean;
+  /** In the sidebar's Pinned section, among the pinned threads. Absent means not pinned. */
+  pinned?: boolean;
+  /**
+   * The user's sidebar order. One number space with threads' `position`, so a
+   * pinned agent sorts among the pinned threads; agents arrive in this order.
+   */
+  position: number;
   createdAt: number;
 }
 

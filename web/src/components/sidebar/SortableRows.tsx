@@ -7,8 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-import type { ThreadMeta } from "~/protocol";
-import { dropPosition } from "~/threadOrder";
+import { dropPosition, type Orderable } from "~/threadOrder";
 import { useLatest } from "~/useLatest";
 
 /**
@@ -44,26 +43,28 @@ function loadSession() {
 }
 
 /**
- * One run of rows the user can put in their own order: a project's group, or
- * the whole list when it is flat. A drag never leaves its run, which is what
- * keeps a reorder inside one project when the list is grouped.
+ * One run of rows the user can put in their own order: Pinned, a project's
+ * threads or its agents, the flat list's agents or its threads. A drag never
+ * leaves its run, which is what keeps a reorder inside one project when the
+ * list is grouped, and an agent among agents outside Pinned.
  *
  * Hand-rolled on pointer events rather than a library: it is one axis, one
  * list, and no drop targets, and every kilobyte here is paid on a phone over
  * 4G before the sidebar can paint. The pointer handling itself is in
  * `dragSession`, loaded after the first paint.
  */
-export function SortableRows({
+export function SortableRows<T extends Orderable>({
   rows,
   enabled,
   onReorder,
   children,
 }: {
-  rows: ThreadMeta[];
+  rows: T[];
   /** Off while a delete holds the list still for its exit animation. */
   enabled: boolean;
-  onReorder: (threadId: string, position: number) => void;
-  children: (s: ThreadMeta, drag: RowDrag | undefined) => ReactNode;
+  /** The row's id, which the caller maps back to a thread or an agent. */
+  onReorder: (id: string, position: number) => void;
+  children: (row: T, drag: RowDrag | undefined) => ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   // Tears down whatever drag is live, if the list unmounts under it — the
@@ -86,7 +87,7 @@ export function SortableRows({
   // and the rows under it stay memoised.
   const latest = useLatest({ rows, enabled, onReorder });
   const drag = useMemo((): RowDrag => {
-    const move = (rowsAtStart: ThreadMeta[], id: string, to: number) => {
+    const move = (rowsAtStart: Orderable[], id: string, to: number) => {
       const position = dropPosition(rowsAtStart, id, to);
       if (position !== null) latest.current.onReorder(id, position);
     };

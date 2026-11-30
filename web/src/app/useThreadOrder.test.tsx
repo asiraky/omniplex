@@ -9,7 +9,7 @@ import type { Wire } from "./useWire";
 
 const thread = (id: string, position: number) => ({ id, position, createdAt: 0 }) as ThreadMeta;
 
-// The pending lifecycle is useThreadOverlay's, and tested there.
+// The pending lifecycle is useOverlay's, and tested there.
 describe("useThreadOrder", () => {
   it("moves the row at once", () => {
     const client = { command: vi.fn(() => new Promise(() => {})) };

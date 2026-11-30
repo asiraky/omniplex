@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { toast } from "~/lib/toast";
 import type { ThreadMeta } from "~/protocol";
 
-import { useThreadOverlay, type OverlayCommand } from "./useThreadOverlay";
+import { useOverlay, type OverlayCommand } from "./useOverlay";
 import type { Wire } from "./useWire";
 
 vi.mock("~/lib/toast", () => ({ toast: { error: vi.fn() } }));
@@ -30,7 +30,7 @@ function setup(connected: null | "connected" = "connected") {
   const hook = renderHook(() => {
     const [threads, setThreads] = useState([thread("a", "Old"), thread("b", "Other")]);
     const wire = { clientRef: { current: connected && client }, threads } as unknown as Wire;
-    return { ...useThreadOverlay(wire, COMMAND), setThreads };
+    return { ...useOverlay(wire, threads, COMMAND), setThreads };
   });
   /** A threads broadcast from the server: a new list, whatever it carries. */
   const broadcast = () =>
@@ -39,7 +39,7 @@ function setup(connected: null | "connected" = "connected") {
   return { hook, calls, broadcast, liveA };
 }
 
-describe("useThreadOverlay", () => {
+describe("useOverlay", () => {
   it("shows the value before the server answers, over a stale broadcast", () => {
     const { hook, calls, broadcast, liveA } = setup();
     act(() => hook.result.current.set("a", "New"));

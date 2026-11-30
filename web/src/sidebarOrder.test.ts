@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sidebarOrder, sidebarSections } from "./sidebarOrder";
+import { sectionRows, sidebarOrder, sidebarSections } from "./sidebarOrder";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
 
 const project = (id: string, createdAt: number) =>
@@ -174,6 +174,64 @@ describe("sidebarOrder", () => {
 
     it("are hidden with their project", () => {
       expect(sections([], view({ hidden: ["p1", "p2"] }))).toEqual([]);
+    });
+
+    describe("pinned", () => {
+      const placed = (id: string, projectId: string, position: number, pinned?: boolean) =>
+        ({ ...thread(id, projectId, pinned), position, createdAt: 0 }) as ThreadMeta;
+      const placedAgent = (id: string, projectId: string, position: number, pinned?: boolean) =>
+        ({ ...agent(id, projectId), position, createdAt: 0, pinned }) as Agent;
+      const list = [placed("t1", "p1", 1, true), placed("t2", "p1", 3, true), placed("t3", "p1", 4), placed("t4", "p2", 5)];
+      // In position order, as the server sends them.
+      const mixed = [placedAgent("ag2", "p1", 0, true), placedAgent("ag1", "p1", 2, true), placedAgent("ag3", "p1", 6)];
+      const pinnedRun = (v = view(), as = mixed, ts = list) =>
+        sidebarSections(ts, projects, v, as)
+          .find((s) => s.key === "pinned")
+          ?.pinned?.map((r) => `${r.kind}:${r.id}`);
+
+      it("join the pinned threads in Pinned, in one position order", () => {
+        expect(pinnedRun()).toEqual(["agent:ag2", "thread:t1", "agent:ag1", "thread:t2"]);
+        expect(pinnedRun(view({ grouped: false }))).toEqual(["agent:ag2", "thread:t1", "agent:ag1", "thread:t2"]);
+        // The thread half alone, for the keyboard.
+        expect(sidebarSections(list, projects, view(), mixed)[0].threads.map((s) => s.id)).toEqual(["t1", "t2"]);
+      });
+
+      it("leave the Agents section and their project's group", () => {
+        expect(sections(list, view({ grouped: false }), mixed)).toEqual([
+          ["pinned", ["t1", "t2"], undefined, undefined],
+          ["agents", [], ["ag3"], "p1"],
+          ["unpinned", ["t3", "t4"], undefined, undefined],
+        ]);
+        expect(sections(list, view(), mixed)).toEqual([
+          ["pinned", ["t1", "t2"], undefined, undefined],
+          ["p1", ["t3"], ["ag3"], "p1"],
+          ["p2", ["t4"], [], "p2"],
+        ]);
+      });
+
+      it("make no group for a project that has only a pinned agent", () => {
+        const onlyAgent = [placed("t3", "p1", 4)];
+        const agents = [placedAgent("ag9", "p2", 0, true)];
+        expect(sections(onlyAgent, view(), agents).map((s) => s[0])).toEqual(["pinned", "unpinned"]);
+      });
+
+      it("still make a Pinned section with no pinned thread", () => {
+        const unpinned = list.map((s) => ({ ...s, pinned: false }));
+        expect(pinnedRun(view(), mixed, unpinned)).toEqual(["agent:ag2", "agent:ag1"]);
+      });
+
+      it("are hidden with their project", () => {
+        const agents = [placedAgent("ag9", "p2", 0, true)];
+        expect(pinnedRun(view({ hidden: ["p2"] }), agents)).toEqual(["thread:t1", "thread:t2"]);
+        expect(pinnedRun(view({ hidden: ["p1"] }), agents)).toEqual(["agent:ag9"]);
+      });
+
+      it("never enter the keyboard's walk", () => {
+        expect(ids(sidebarOrder(list, projects, view()))).toEqual(["t1", "t2", "t3", "t4"]);
+        expect(
+          ids(sectionRows(sidebarSections(list, projects, view(), mixed), new Set())),
+        ).toEqual(["t1", "t2", "t3", "t4"]);
+      });
     });
   });
 });

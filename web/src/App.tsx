@@ -13,6 +13,7 @@ import { useCompareThreads, useNewThread } from "./app/useNewThread";
 import { usePalette } from "./app/usePalette";
 import { usePaletteActions } from "./app/usePaletteActions";
 import { usePanel } from "./app/usePanel";
+import { usePinAgent } from "./app/usePinAgent";
 import { usePinThread } from "./app/usePinThread";
 import { usePresence } from "./app/usePresence";
 import { useProjectActions } from "./app/useProjectActions";
@@ -27,6 +28,7 @@ import { useScreens } from "./app/useScreens";
 import { useThreadCommands } from "./app/useThreadCommands";
 import { useThreadDeletion } from "./app/useThreadDeletion";
 import { useThreadHarness } from "./app/useThreadHarness";
+import { useAgentOrder } from "./app/useAgentOrder";
 import { useThreadOrder } from "./app/useThreadOrder";
 import { useThreadSelection, type DraftPreset } from "./app/useThreadSelection";
 import { useThreadTitle } from "./app/useThreadTitle";
@@ -88,6 +90,9 @@ export function App() {
   const { threads: renamed, rename: renameThread } = useRenameThread(wire);
   const { threads: withPins, setPinned } = usePinThread(wire, renamed);
   const { threads, move: moveThread } = useThreadOrder(wire, withPins);
+  // The agents likewise: pins and moves show at once.
+  const { agents: pinnedAgents, setPinned: setAgentPinned } = usePinAgent(wire, wire.agents);
+  const { agents, move: moveAgent } = useAgentOrder(wire, pinnedAgents);
   const screens = useScreens();
   const panel = usePanel(threadStore);
   const scroll = useScrollMemory(wire.resume);
@@ -154,7 +159,7 @@ export function App() {
     () => (parentId && parentId !== activeId ? threads.find((s) => s.id === parentId) : undefined),
     [threads, parentId, activeId],
   );
-  const { agents, agentApi: agentsApi } = wire;
+  const { agentApi: agentsApi } = wire;
   const current = useMemo(() => currentAgent(agents, activeId, meta), [agents, activeId, meta]);
   const harness = useThreadHarness(wire, activeId, meta);
   const recents = useRecentSkills({
@@ -418,6 +423,8 @@ export function App() {
 
   const actions = usePaletteActions({
     meta,
+    // A page covers the thread under it, so its agent is the one on screen.
+    agent: page ? pageAgent : current,
     threadOpen: attached,
     transcriptShown,
     turnRunning,
@@ -425,6 +432,7 @@ export function App() {
     composerOpen: (attached || !!nav.creating) && !screens.fullPage,
     composerRef,
     onSetPinned: setPinned,
+    onSetAgentPinned: setAgentPinned,
     onSetUnread: setThreadUnread,
     onCopyTranscript: copyTranscript,
     onFindInThread: find.show,
@@ -593,6 +601,8 @@ export function App() {
             onCopyLink={copyThreadLink}
             onDropFiles={dropOnThread}
             onReorder={moveThread}
+            onSetAgentPinned={setAgentPinned}
+            onReorderAgent={moveAgent}
             // Only with a thread, a draft or a page behind the drawer:
             // otherwise it is the landing screen, and Back closing it would
             // show nothing.

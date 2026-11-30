@@ -85,6 +85,8 @@ function renderSidebar(over: Partial<Props> = {}) {
     onCopyLink: vi.fn(),
     onDropFiles: vi.fn(),
     onReorder: vi.fn(),
+    onSetAgentPinned: vi.fn(),
+    onReorderAgent: vi.fn(),
     backDismiss: false,
     agents: [] as Agent[],
     activeAgentId: null as string | null,
@@ -135,6 +137,8 @@ function renderLive(threads: ThreadMeta[], over: Partial<Props> = {}) {
     onCopyLink: vi.fn(),
     onDropFiles: vi.fn(),
     onReorder: vi.fn(),
+    onSetAgentPinned: vi.fn(),
+    onReorderAgent: vi.fn(),
     backDismiss: false,
     agents: [] as Agent[],
     activeAgentId: null as string | null,
@@ -1156,6 +1160,7 @@ describe("Sidebar: agents", () => {
       promptRev: 3,
       compactRev: 1,
       epoch: 2,
+      position: 0,
       createdAt: 0,
       ...over,
     }) as Agent;
@@ -1227,6 +1232,79 @@ describe("Sidebar: agents", () => {
     fireEvent.contextMenu(screen.getByRole("button", { name: "Agent backlog" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Compaction/ }));
     expect(props.onOpenAgent).toHaveBeenCalledWith("backlog", "compact");
+  });
+
+  it("pins and unpins from the row without opening the agent", async () => {
+    const props = renderSidebar({ threads, projects, agents: [live, agent("kept", { pinned: true })] });
+    fireEvent.click(screen.getByRole("button", { name: "Pin agent backlog" }));
+    expect(props.onSetAgentPinned).toHaveBeenLastCalledWith("backlog", true);
+    fireEvent.click(screen.getByRole("button", { name: "Unpin agent kept" }));
+    expect(props.onSetAgentPinned).toHaveBeenLastCalledWith("kept", false);
+    expect(props.onOpenAgentRow).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Agent backlog" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pin" }));
+    expect(props.onSetAgentPinned).toHaveBeenLastCalledWith("backlog", true);
+  });
+
+  describe("pinned among threads", () => {
+    const pinnedThreads = [
+      thread("a", { position: 0, pinned: true }),
+      thread("b", { position: 2, pinned: true }),
+      thread("c", { position: 3 }),
+    ];
+    const pinnedAgent = agent("mid", { position: 1, pinned: true });
+
+    const startReordering = async () => {
+      fireEvent.pointerDown(screen.getByRole("button", { name: /^Filter threads/ }), {
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder threads" }));
+    };
+
+    it("sits between the pinned threads by position, and leaves the Agents section", () => {
+      renderSidebar({ threads: pinnedThreads, projects: [projects[0]], agents: [pinnedAgent, idle] });
+      const pinned = screen.getByRole("button", { name: "Pinned, 3 items" }).closest(".grid")!;
+      const names = Array.from(pinned.querySelectorAll("[data-reorder-id]")).map((el) => el.getAttribute("data-reorder-id"));
+      expect(names).toEqual(["a", "mid", "b"]);
+      expect(screen.getByRole("button", { name: "Agents, 1 agent" })).toBeTruthy();
+    });
+
+    it("moves the agent between its pinned neighbours, as an agent", async () => {
+      const props = renderSidebar({ threads: pinnedThreads, projects: [projects[0]], agents: [pinnedAgent] });
+      await startReordering();
+      fireEvent.keyDown(screen.getByRole("button", { name: "Move agent mid" }), { key: "ArrowDown" });
+      // Past b, the last pinned row: one step beyond it.
+      expect(props.onReorderAgent).toHaveBeenLastCalledWith("mid", 3);
+      fireEvent.keyDown(screen.getByRole("button", { name: "Move agent mid" }), { key: "ArrowUp" });
+      expect(props.onReorderAgent).toHaveBeenLastCalledWith("mid", -1);
+      expect(props.onReorder).not.toHaveBeenCalled();
+    });
+
+    it("moves a thread past an agent, as a thread", async () => {
+      const props = renderSidebar({
+        threads: [...pinnedThreads, thread("d", { position: 4, pinned: true })],
+        projects: [projects[0]],
+        agents: [pinnedAgent],
+      });
+      await startReordering();
+      // a, mid, b, d: a stepped down lands between mid and b.
+      fireEvent.keyDown(screen.getByRole("button", { name: "Move thread Thread a" }), { key: "ArrowDown" });
+      expect(props.onReorder).toHaveBeenLastCalledWith("a", 1.5);
+      expect(props.onReorderAgent).not.toHaveBeenCalled();
+    });
+
+    it("moves an unpinned agent among the agents only", async () => {
+      const props = renderSidebar({
+        threads: pinnedThreads,
+        projects: [projects[0]],
+        agents: [agent("x", { position: 5 }), agent("y", { position: 7 })],
+      });
+      await startReordering();
+      fireEvent.keyDown(screen.getByRole("button", { name: "Move agent x" }), { key: "ArrowDown" });
+      expect(props.onReorderAgent).toHaveBeenLastCalledWith("x", 8);
+    });
   });
 
   it("marks the agent on screen, not the thread under its page", () => {

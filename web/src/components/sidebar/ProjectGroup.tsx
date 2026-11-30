@@ -39,7 +39,9 @@ export function ProjectGroup({
       <div className={cn("min-w-0", leaving && "overflow-hidden")}>
         {/* Sticky, so the project you are scrolling through keeps saying
            which one it is. Opaque rather than translucent: rows sliding
-           under a blurred header read as a rendering fault on a phone. */}
+           under a blurred header read as a rendering fault on a phone.
+           top-0 is flush with the scroller's edge only because the
+           scroller has no top padding of its own (Sidebar). */}
         <div className="bg-sidebar sticky top-0 z-10 flex min-w-0 items-center">
         <button
           type="button"

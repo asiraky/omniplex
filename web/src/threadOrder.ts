@@ -1,6 +1,8 @@
 /**
  * The sidebar's order: the user's, kept on the server as a position per
- * thread, smallest first.
+ * thread and per agent, smallest first. The two share one number space, so
+ * a pinned agent sits among the pinned threads and the same arithmetic moves
+ * either.
  *
  * Pure, like `projectGroups`: the hook that applies a move ahead of the server
  * and the drag that works out where a row landed both come through here, so
@@ -24,10 +26,15 @@
  *   order, only a drop that lands one place off.
  */
 
-import type { ThreadMeta } from "~/protocol";
+/** Anything with a place in the user's order: a thread, or an agent. */
+export interface Orderable {
+  id: string;
+  position: number;
+  createdAt: number;
+}
 
 /** The server's ORDER BY, so a list sorted here agrees with a list sent. */
-function compare(a: ThreadMeta, b: ThreadMeta): number {
+export function comparePositions(a: Orderable, b: Orderable): number {
   return (
     a.position - b.position || b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
   );
@@ -38,11 +45,27 @@ function compare(a: ThreadMeta, b: ThreadMeta): number {
  * in order, which is every list the server sends: a new array on every
  * broadcast would re-render everything downstream for nothing.
  */
-export function byPosition(threads: ThreadMeta[]): ThreadMeta[] {
+export function byPosition<T extends Orderable>(threads: T[]): T[] {
   for (let i = 1; i < threads.length; i++) {
-    if (compare(threads[i - 1], threads[i]) > 0) return [...threads].sort(compare);
+    if (comparePositions(threads[i - 1], threads[i]) > 0) return [...threads].sort(comparePositions);
   }
   return threads;
+}
+
+/**
+ * Two runs woven into one, by position. Neither run is reordered, only
+ * interleaved: the sidebar hands in the delete flow's frozen rows, whose
+ * order has to hold under an exit animation even where it is not quite
+ * position order.
+ */
+export function mergeByPosition<A extends Orderable, B extends Orderable>(a: A[], b: B[]): (A | B)[] {
+  if (b.length === 0) return a;
+  if (a.length === 0) return b;
+  const out: (A | B)[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) out.push(comparePositions(a[i], b[j]) <= 0 ? a[i++] : b[j++]);
+  return out.concat(a.slice(i), b.slice(j));
 }
 
 /**
@@ -58,12 +81,12 @@ export function positionBetween(above?: number, below?: number): number {
 }
 
 /**
- * Where a dragged thread goes. `rows` is what the user was looking at, in
+ * Where a dragged row goes. `rows` is what the user was looking at, in
  * order, the dragged one included; `to` is the index it was dropped at among
  * the others. Null when it went back where it came from, which is no move and
  * nothing to send.
  */
-export function dropPosition(rows: ThreadMeta[], id: string, to: number): number | null {
+export function dropPosition(rows: Orderable[], id: string, to: number): number | null {
   const from = rows.findIndex((s) => s.id === id);
   if (from < 0 || to === from) return null;
   const rest = rows.filter((s) => s.id !== id);
@@ -71,11 +94,11 @@ export function dropPosition(rows: ThreadMeta[], id: string, to: number): number
   return positionBetween(rest[at - 1]?.position, rest[at]?.position);
 }
 
-/** The list with some threads moved ahead of the server, in its new order. */
-export function withPositions(
-  threads: ThreadMeta[],
+/** The list with some rows moved ahead of the server, in its new order. */
+export function withPositions<T extends Orderable>(
+  threads: T[],
   positions: ReadonlyMap<string, number>,
-): ThreadMeta[] {
+): T[] {
   if (positions.size === 0) return byPosition(threads);
   return byPosition(
     threads.map((s) => {

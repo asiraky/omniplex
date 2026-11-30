@@ -210,6 +210,7 @@ describe("ThreadHeader: an agent's thread", () => {
     compactRev: 3,
     livePromptRev: 7,
     epoch: 46,
+    position: 0,
     createdAt: 0,
   };
   const navFor = (over: Partial<Agent> = {}) => ({

@@ -28,6 +28,7 @@ const agent = (over: Partial<Agent> = {}): Agent => ({
   compactRev: 1,
   livePromptRev: 2,
   epoch: 3,
+  position: 0,
   createdAt: 0,
   ...over,
 });
