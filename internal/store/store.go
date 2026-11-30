@@ -442,21 +442,26 @@ func (s *Store) Close() error {
 // delete landing in that gap would otherwise count zero threads, commit, and
 // leave this insert to succeed against a project that no longer exists.
 func (s *Store) CreateThread(ctx context.Context, m ThreadMeta) error {
-	// A new thread lands above every other, private or not, so the top is
-	// read from the database the thread is not going into and the INSERT
-	// goes one below whichever is lower.
+	// A new thread lands above every other thread, private or not, and every
+	// agent, so the top is read from the database the thread is not going
+	// into and the INSERT goes one below whichever is lower.
 	other, into := s.mem, s
 	if p := s.private(m.ID); p != nil {
 		other, into = s, p
 	}
 	floor := 1.0
 	if other != nil {
-		if err := other.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(position), 1) FROM threads`).Scan(&floor); err != nil {
+		if err := other.db.QueryRowContext(ctx, `SELECT `+topPosition).Scan(&floor); err != nil {
 			return err
 		}
 	}
 	return into.createThread(ctx, m, floor)
 }
+
+// topPosition is the smallest position in a database, threads and agents
+// both since they share one order, and 1 in an empty one so the first row
+// lands at 0.
+const topPosition = `MIN(COALESCE((SELECT MIN(position) FROM threads), 1), COALESCE((SELECT MIN(position) FROM agents), 1))`
 
 func (s *Store) createThread(ctx context.Context, m ThreadMeta, floor float64) error {
 	s.mu.Lock()
@@ -479,12 +484,13 @@ func (s *Store) createThread(ctx context.Context, m ThreadMeta, floor float64) e
 		}
 	}
 
-	// The position is claimed inside the INSERT, one below the current top,
-	// so a new thread always lands first however the user has arranged the
-	// rest — and the store mutex means two creates cannot claim the same one.
+	// The position is claimed inside the INSERT, one below the current top of
+	// threads and agents, so a new thread always lands first however the user
+	// has arranged the rest — and the store mutex means two creates cannot
+	// claim the same one.
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO threads (id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, provision_script, deprovision_script, pinned, agent_id, position)
-		 VALUES (?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT MIN(COALESCE(MIN(position), 1), ?) - 1 FROM threads))`,
+		 VALUES (?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT MIN(`+topPosition+`, ?) - 1))`,
 		m.ID, m.Cwd, m.Harness, m.ProviderInstance, m.Title, m.CreatedAt, m.UpdatedAt, m.Phase, m.ProjectID, m.FolderID, m.Branch, m.Model, m.Mode, m.Effort, m.ServiceTier, m.WorkspaceMode, m.BaseRef, m.ParentID, m.ProvisionScript, m.DeprovisionScript, m.Pinned, m.AgentID, floor); err != nil {
 		return err
 	}

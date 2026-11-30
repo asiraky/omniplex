@@ -52,7 +52,14 @@ import { cn } from "~/lib/utils";
 import { visibleByProject } from "~/projectGroups";
 import { newCount } from "~/threadStatus";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
-import { AGENTS_KEY, sectionRows, sidebarSections, visibleAgents, type SidebarSection } from "~/sidebarOrder";
+import {
+  AGENTS_KEY,
+  sectionRows,
+  sidebarSections,
+  visibleAgents,
+  type PinnedRow,
+  type SidebarSection,
+} from "~/sidebarOrder";
 import { rowMarks, sidebarThreads, threadTree } from "~/threadTree";
 import { useIsDesktop } from "~/useMediaQuery";
 import { useShortcut, useShowShortcuts } from "~/useShortcuts";
@@ -151,6 +158,10 @@ interface SidebarProps {
    * dropped stays where it landed rather than waiting for the server.
    */
   onReorder: (threadId: string, position: number) => void;
+  /** Pins an agent into Pinned, among the threads, or unpins it; at once, as onSetPinned. */
+  onSetAgentPinned: (agentId: string, pinned: boolean) => void;
+  /** Moves an agent in the user's order, which threads share; at once, as onReorder. */
+  onReorderAgent: (agentId: string, position: number) => void;
   /** The live agents. Their threads are in `threads` and listed under them, never as rows. */
   agents: Agent[];
   /** The agent whose page or live thread is on screen: its row is the active one. */
@@ -264,6 +275,8 @@ function ThreadList({
   onCopyLink,
   onDropFiles,
   onReorder,
+  onSetAgentPinned,
+  onReorderAgent,
   reordering,
   showJumpHints,
 }: Pick<
@@ -280,6 +293,8 @@ function ThreadList({
   | "onCopyLink"
   | "onDropFiles"
   | "onReorder"
+  | "onSetAgentPinned"
+  | "onReorderAgent"
   | "agents"
   | "activeAgentId"
   | "onOpenAgentRow"
@@ -387,21 +402,44 @@ function ThreadList({
     </SortableRows>
   );
 
-  const agentRows = (list: Agent[]) =>
-    list.map((a) => (
-      <AgentRow
-        key={a.id}
-        agent={a}
-        thread={a.threadId ? tree.byId.get(a.threadId) : undefined}
-        // Delegated threads have no rows, so the agent's stands for them.
-        active={a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId))}
-        childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
-        accentOf={accentOf}
-        onOpen={onOpenAgentRow}
-        onOpenAgent={onOpenAgent}
-        onAction={onAgentAction}
-      />
-    ));
+  const agentRow = (a: Agent, drag: RowDrag | undefined) => (
+    <AgentRow
+      key={a.id}
+      agent={a}
+      thread={a.threadId ? tree.byId.get(a.threadId) : undefined}
+      // Delegated threads have no rows, so the agent's stands for them.
+      active={a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId))}
+      childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
+      reordering={reordering}
+      drag={drag}
+      accentOf={accentOf}
+      onOpen={onOpenAgentRow}
+      onOpenAgent={onOpenAgent}
+      onAction={onAgentAction}
+      onSetPinned={onSetAgentPinned}
+    />
+  );
+  // Agents outside Pinned are a run of their own: an agent moves among the
+  // agents it sits with, never in among the threads under them.
+  const agentRun = (list: Agent[]) => (
+    <SortableRows rows={list} enabled={sortable} onReorder={onReorderAgent}>
+      {(a, drag) => agentRow(a, drag)}
+    </SortableRows>
+  );
+  // Pinned is one run of threads and agents together, each move sent as
+  // whichever it is. They share one order, so a midpoint of a thread and an
+  // agent lands between the two.
+  const pinnedRun = (list: PinnedRow[], showProject: boolean) => (
+    <SortableRows
+      rows={list}
+      enabled={sortable}
+      onReorder={(id, position) =>
+        list.find((r) => r.id === id)?.kind === "agent" ? onReorderAgent(id, position) : onReorder(id, position)
+      }
+    >
+      {(r, drag) => (r.kind === "agent" ? agentRow(r.agent, drag) : row(r.thread, showProject, drag))}
+    </SortableRows>
+  );
   // Thumb-wide on a phone but no taller than the label row needs.
   const newAgentButton = (projectId: string | undefined, name?: string) => (
     <IconButton
@@ -417,25 +455,35 @@ function ThreadList({
   // A project's group lists its agents first, under labels of their own,
   // with a + to make another; the flat list's Agents section carries the +
   // on its header instead.
-  const section = ({ key, name, threads, showProject, agents: own, projectId }: SidebarSection & { key: string }) => {
+  const section = ({
+    key,
+    name,
+    threads,
+    showProject,
+    agents: own,
+    projectId,
+    pinned,
+  }: SidebarSection & { key: string }) => {
     const flatAgents = key === AGENTS_KEY;
     const inGroup = !flatAgents && own !== undefined;
+    // The agents beside the threads: a group's own, or the pinned ones.
+    const agentCount = own?.length ?? (pinned ? pinned.length - threads.length : 0);
     return (
       <ProjectGroup
         key={key}
         name={name}
-        count={threads.length + (own?.length ?? 0)}
-        noun={flatAgents ? "agent" : own?.length ? "item" : "thread"}
+        count={threads.length + agentCount}
+        noun={flatAgents ? "agent" : agentCount > 0 ? "item" : "thread"}
         newCount={newCount(threads, activeId)}
         folded={projectView.collapsed.has(key)}
         // The last thread in a group is taking the group with it. Without
         // this the row folds away and the header snaps out from under it a
         // frame later; with it they leave together. Not while agents stay.
-        leaving={!own?.length && threads.length === 1 && threads[0].id === exiting?.id}
+        leaving={agentCount === 0 && threads.length === 1 && threads[0].id === exiting?.id}
         onToggle={() => projectView.onToggleCollapse(key)}
         action={flatAgents ? newAgentButton(projectId) : undefined}
       >
-        {flatAgents && agentRows(own ?? [])}
+        {flatAgents && agentRun(own ?? [])}
         {inGroup && (
           <>
             <div className="text-muted-foreground flex items-center gap-1.5 py-0.5 pr-0.5 pl-2.5 text-[11px]">
@@ -443,7 +491,7 @@ function ThreadList({
               {newAgentButton(projectId, name)}
             </div>
             {own.length > 0 ? (
-              agentRows(own)
+              agentRun(own)
             ) : (
               <p className="text-muted-foreground px-2.5 pt-0.5 pb-2 text-[12px]">None yet.</p>
             )}
@@ -452,7 +500,7 @@ function ThreadList({
             )}
           </>
         )}
-        {threads.length > 0 && run(threads, showProject)}
+        {pinned ? pinnedRun(pinned, showProject) : threads.length > 0 && run(threads, showProject)}
       </ProjectGroup>
     );
   };
@@ -631,33 +679,41 @@ function SidebarPanel({
         aria-label="Threads"
         // The scroller a drag nudges along when the row nears an edge.
         data-reorder-scroll
-        className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 py-2"
+        // No top padding here: a sticky header sticks inside the scroller's
+        // padding, which left a strip above it for scrolled rows to show
+        // through. The list's top spacing is on the wrapper below instead,
+        // which scrolls away with it.
+        className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2"
       >
-        <ThreadList
-          flow={flow}
-          // The thread stays selected under the terminal or an agent's page,
-          // to go back to, but it is not what is on screen.
-          activeId={props.terminalOpen || props.pageOpen ? null : props.activeId}
-          agents={props.agents}
-          activeAgentId={props.terminalOpen ? null : props.activeAgentId}
-          onOpenAgentRow={props.onOpenAgentRow}
-          onOpenAgent={props.onOpenAgent}
-          onAgentAction={props.onAgentAction}
-          onNewAgent={props.onNewAgent}
-          onSelect={props.onSelect}
-          accentOf={props.accentOf}
-          projects={props.projects}
-          projectName={props.projectName}
-          projectView={projectView}
-          onSetPinned={props.onSetPinned}
-          onSetUnread={props.onSetUnread}
-          onRename={props.onRename}
-          onCopyLink={props.onCopyLink}
-          onDropFiles={props.onDropFiles}
-          onReorder={props.onReorder}
-          reordering={reordering}
-          showJumpHints={props.showJumpHints}
-        />
+        <div className="pt-2">
+          <ThreadList
+            flow={flow}
+            // The thread stays selected under the terminal or an agent's page,
+            // to go back to, but it is not what is on screen.
+            activeId={props.terminalOpen || props.pageOpen ? null : props.activeId}
+            agents={props.agents}
+            activeAgentId={props.terminalOpen ? null : props.activeAgentId}
+            onOpenAgentRow={props.onOpenAgentRow}
+            onOpenAgent={props.onOpenAgent}
+            onAgentAction={props.onAgentAction}
+            onNewAgent={props.onNewAgent}
+            onSelect={props.onSelect}
+            accentOf={props.accentOf}
+            projects={props.projects}
+            projectName={props.projectName}
+            projectView={projectView}
+            onSetPinned={props.onSetPinned}
+            onSetUnread={props.onSetUnread}
+            onRename={props.onRename}
+            onCopyLink={props.onCopyLink}
+            onDropFiles={props.onDropFiles}
+            onReorder={props.onReorder}
+            onSetAgentPinned={props.onSetAgentPinned}
+            onReorderAgent={props.onReorderAgent}
+            reordering={reordering}
+            showJumpHints={props.showJumpHints}
+          />
+        </div>
       </nav>
 
       <Separator />

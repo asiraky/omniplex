@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -907,5 +908,72 @@ func TestAStartedNoticeNamesNoInstructionsAHarnessNeverReads(t *testing.T) {
 	_, a := r.create(t, NewAgent{Start: true, Workspace: "local"})
 	if n := startedNotices(stateOf(t, a)); len(n) != 1 || n[0].PromptRev != 1 || n[0].CompactRev != 0 {
 		t.Fatalf("started notices = %+v, want one naming r1 and no instructions", n)
+	}
+}
+
+// Pin and position are sidebar metadata: they reach every device through the
+// agents broadcast, a position that cannot be ordered is refused before
+// anything is written, and an archived agent takes neither.
+func TestPinningAndMovingAnAgentBroadcasts(t *testing.T) {
+	r := newAgentRig(t)
+	ctx := context.Background()
+	ag, _ := r.create(t, NewAgent{Workspace: "local"})
+	_, sub := r.mgr.SubscribeAgents()
+	drain := func() {
+		select {
+		case <-sub:
+		default:
+		}
+	}
+	notified := func() bool {
+		select {
+		case <-sub:
+			return true
+		default:
+			return false
+		}
+	}
+	drain()
+
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if err := r.mgr.SetAgentPosition(ctx, ag.ID, bad); !errors.Is(err, ErrBadPosition) {
+			t.Fatalf("position %v: got %v, want ErrBadPosition", bad, err)
+		}
+	}
+	if notified() {
+		t.Fatal("a refused move broadcast the agents")
+	}
+	if got := r.agent(t, ag.ID); got.Position != ag.Position {
+		t.Fatalf("a refused move wrote %v", got.Position)
+	}
+
+	if err := r.mgr.SetAgentPinned(ctx, ag.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if !notified() {
+		t.Fatal("pinning did not broadcast the agents")
+	}
+	if err := r.mgr.SetAgentPosition(ctx, ag.ID, 2.5); err != nil {
+		t.Fatal(err)
+	}
+	if !notified() {
+		t.Fatal("moving did not broadcast the agents")
+	}
+	if got := r.agent(t, ag.ID); !got.Pinned || got.Position != 2.5 || got.Name != ag.Name {
+		t.Fatalf("agent = %+v, want pinned at 2.5 and the rest kept", got)
+	}
+
+	if err := r.mgr.ArchiveAgent(ctx, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	drain()
+	if err := r.mgr.SetAgentPinned(ctx, ag.ID, false); !errors.Is(err, errAgentArchived) {
+		t.Fatalf("unpinning an archived agent: got %v", err)
+	}
+	if err := r.mgr.SetAgentPosition(ctx, ag.ID, 1); !errors.Is(err, errAgentArchived) {
+		t.Fatalf("moving an archived agent: got %v", err)
+	}
+	if notified() {
+		t.Fatal("a refused change to an archived agent broadcast the agents")
 	}
 }

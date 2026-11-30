@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import type { ThreadMeta } from "~/protocol";
 
 import type { Wire } from "./useWire";
-import { useThreadOverlay, type OverlayCommand } from "./useThreadOverlay";
+import { useOverlay, type OverlayCommand } from "./useOverlay";
 
 const PIN: OverlayCommand<boolean> = {
   send: (client, threadId, pinned) => client.command("set_thread_pinned", { threadId, pinned }),
@@ -12,7 +12,7 @@ const PIN: OverlayCommand<boolean> = {
 
 /**
  * Pinning a thread, and the thread list as the user should see it meanwhile
- * (see `useThreadOverlay`).
+ * (see `useOverlay`).
  *
  * The row jumps into (or out of) the Pinned section at once. On a phone the
  * round trip is seconds, and a tap that does nothing for that long reads as a
@@ -21,7 +21,7 @@ const PIN: OverlayCommand<boolean> = {
  * `threads` is the list to pin in — App's, with pending renames already on it.
  */
 export function usePinThread(wire: Wire, threads: ThreadMeta[]) {
-  const { live, set } = useThreadOverlay(wire, PIN);
+  const { live, set } = useOverlay(wire, wire.threads, PIN);
   const shown = useMemo(() => {
     if (live.size === 0) return threads;
     return threads.map((s) => {

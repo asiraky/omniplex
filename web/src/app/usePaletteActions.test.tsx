@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ThemeProvider } from "~/components/ThemeProvider";
-import type { ThreadMeta } from "~/protocol";
+import type { Agent, ThreadMeta } from "~/protocol";
 import "~/test/harness";
 
 import { usePaletteActions } from "./usePaletteActions";
@@ -13,12 +13,14 @@ type Args = Parameters<typeof usePaletteActions>[0];
 function actions(over: Partial<Args>) {
   const args = {
     meta: { id: "a", title: "One", headSeq: 1 } as ThreadMeta,
+    agent: undefined as Agent | undefined,
     threadOpen: true,
     transcriptShown: true,
     turnRunning: false,
     composerOpen: false,
     composerRef: { current: null },
     onSetPinned: vi.fn(),
+    onSetAgentPinned: vi.fn(),
     onSetUnread: vi.fn(),
     onCopyTranscript: vi.fn(),
     onFindInThread: vi.fn(),
@@ -67,6 +69,23 @@ describe("usePaletteActions: agent threads", () => {
     const { list } = actions({});
     expect(list.some((a) => a.id === "pin")).toBe(true);
     expect(list.some((a) => a.id === "delete")).toBe(true);
+  });
+
+  it("pins the agent on screen instead, and unpins a pinned one", () => {
+    const meta = { id: "a", title: "One", headSeq: 1, agentId: "ag1" } as ThreadMeta;
+    const pin = actions({ meta, agent: { id: "ag1", name: "backlog" } as Agent });
+    const action = pin.list.find((a) => a.id === "pin-agent")!;
+    expect(action.label).toBe("Pin agent");
+    action.run();
+    expect(pin.args.onSetAgentPinned).toHaveBeenCalledWith("ag1", true);
+
+    const unpin = actions({ meta, agent: { id: "ag1", name: "backlog", pinned: true } as Agent });
+    unpin.list.find((a) => a.id === "pin-agent")!.run();
+    expect(unpin.args.onSetAgentPinned).toHaveBeenCalledWith("ag1", false);
+  });
+
+  it("offers no agent pin with no agent on screen", () => {
+    expect(actions({}).list.some((a) => a.id === "pin-agent")).toBe(false);
   });
 });
 

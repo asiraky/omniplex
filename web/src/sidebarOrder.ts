@@ -15,6 +15,7 @@
 import { splitPinned } from "~/pinned";
 import { groupThreads, visibleByProject } from "~/projectGroups";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
+import { mergeByPosition, type Orderable } from "~/threadOrder";
 import { sidebarThreads } from "~/threadTree";
 
 // The collapse keys of the two sections that are not projects: Pinned, and
@@ -35,6 +36,13 @@ export interface SidebarView {
   grouped: boolean;
 }
 
+/**
+ * One row of the Pinned section, which mixes threads and agents in one run of
+ * the user's order. It carries the row's place on itself so the run can be
+ * dragged like any other.
+ */
+export type PinnedRow = Orderable & ({ kind: "thread"; thread: ThreadMeta } | { kind: "agent"; agent: Agent });
+
 export interface SidebarSection {
   /** The collapse key; null for the bare list, which has no header to fold it by. */
   key: string | null;
@@ -50,6 +58,12 @@ export interface SidebarSection {
   agents?: Agent[];
   /** A project group's project, which its "New agent" + creates in. */
   projectId?: string;
+  /**
+   * Pinned only: its threads and agents together, as the list shows them.
+   * `threads` stays the thread half alone, since that is what the keyboard
+   * walks and an agent is never a stop on it.
+   */
+  pinned?: PinnedRow[];
 }
 
 /**
@@ -74,7 +88,12 @@ export function sidebarSections(
     projects,
     view.hidden,
   );
-  const shownAgents = visibleAgents(agents, projects, view.hidden);
+  const visible = visibleAgents(agents, projects, view.hidden);
+  // A pinned agent is in Pinned and nowhere else, as a pinned thread is: not
+  // in the Agents section, not under its project, and no reason on its own
+  // for that project's group to exist.
+  const pinnedAgents = visible.filter((a) => a.pinned);
+  const shownAgents = pinnedAgents.length > 0 ? visible.filter((a) => !a.pinned) : visible;
   const { pinned, rest: unpinned } = splitPinned(shown);
   // Assistant chats belong to no project, so they get a section of their own
   // under Pinned however the rest is laid out.
@@ -87,7 +106,18 @@ export function sidebarSections(
   // Pinned threads come from every project, so their rows name theirs, the
   // way a flat list's do. Nothing pinned on screen is no section at all.
   const top: SidebarSection[] = [];
-  if (pinned.length > 0) top.push({ key: PINNED_KEY, name: "Pinned", threads: pinned, showProject: true });
+  if (pinned.length > 0 || pinnedAgents.length > 0) {
+    top.push({
+      key: PINNED_KEY,
+      name: "Pinned",
+      threads: pinned,
+      showProject: true,
+      pinned: mergeByPosition(
+        pinned.map((t): PinnedRow => ({ ...placeOf(t), kind: "thread", thread: t })),
+        pinnedAgents.map((a): PinnedRow => ({ ...placeOf(a), kind: "agent", agent: a })),
+      ),
+    });
+  }
   if (assistant.length > 0) {
     top.push({ key: ASSISTANT_KEY, name: "Assistant", threads: assistant, showProject: false });
   }
@@ -131,6 +161,8 @@ export function sidebarSections(
   if (top.length === 0) return [{ key: null, name: "Threads", threads: rest, showProject: true }];
   return [...top, { key: UNPINNED_KEY, name: "Threads", threads: rest, showProject: true }];
 }
+
+const placeOf = ({ id, position, createdAt }: Orderable): Orderable => ({ id, position, createdAt });
 
 /** The agents the project filter leaves showing. */
 export function visibleAgents(agents: Agent[], projects: Project[], hidden: Set<string>): Agent[] {

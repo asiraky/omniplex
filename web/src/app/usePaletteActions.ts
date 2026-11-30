@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import type { PaletteAction } from "~/components/CommandPalette";
 import type { ComposerHandle } from "~/components/Composer";
 import { useTheme, type Theme } from "~/lib/theme";
-import type { ThreadMeta } from "~/protocol";
+import type { Agent, ThreadMeta } from "~/protocol";
 import { unread } from "~/threadStatus";
 
 const THEMES: { value: Theme; label: string }[] = [
@@ -19,12 +19,14 @@ const THEMES: { value: Theme; label: string }[] = [
  */
 export function usePaletteActions({
   meta,
+  agent,
   threadOpen,
   transcriptShown,
   turnRunning,
   composerOpen,
   composerRef,
   onSetPinned,
+  onSetAgentPinned,
   onSetUnread,
   onCopyTranscript,
   onFindInThread,
@@ -46,6 +48,8 @@ export function usePaletteActions({
 }: {
   /** The open thread, once the list has it. */
   meta: ThreadMeta | undefined;
+  /** The agent on screen: its page, or its thread. */
+  agent: Agent | undefined;
   threadOpen: boolean;
   /** The open thread's transcript is on screen, not behind a full-page screen. */
   transcriptShown: boolean;
@@ -54,6 +58,7 @@ export function usePaletteActions({
   composerOpen: boolean;
   composerRef: RefObject<ComposerHandle | null>;
   onSetPinned: (threadId: string, pinned: boolean) => void;
+  onSetAgentPinned: (agentId: string, pinned: boolean) => void;
   onSetUnread: (threadId: string, unread: boolean) => void;
   onCopyTranscript: () => void;
   onFindInThread: () => void;
@@ -90,8 +95,16 @@ export function usePaletteActions({
   const app = (a: Omit<PaletteAction, "group">) => actions.push({ ...a, group: "App" });
 
   // An agent's thread is the agent's: it is never pinned, renamed or deleted,
-  // only archived by starting the agent a new one.
+  // only archived by starting the agent a new one. The agent is what pins.
   const agentThread = !!meta?.agentId;
+  if (agent) {
+    thread({
+      id: "pin-agent",
+      label: agent.pinned ? "Unpin agent" : "Pin agent",
+      keywords: ["pin", "top", agent.name],
+      run: () => onSetAgentPinned(agent.id, !agent.pinned),
+    });
+  }
   if (threadOpen && meta) {
     if (!agentThread) {
       thread({

@@ -110,6 +110,29 @@ func TestAgentCommands(t *testing.T) {
 		t.Fatalf("saved agent = %+v, want renamed and the rest kept", renamed.Agent)
 	}
 
+	var pinned struct {
+		Pinned bool `json:"pinned"`
+	}
+	c.ok("set_agent_pinned", map[string]any{"agentId": agentID, "pinned": true}, &pinned)
+	if !pinned.Pinned {
+		t.Fatalf("set_agent_pinned answered %+v", pinned)
+	}
+	var moved struct {
+		Position float64 `json:"position"`
+	}
+	c.ok("set_agent_position", map[string]any{"agentId": agentID, "position": -7.5}, &moved)
+	if moved.Position != -7.5 {
+		t.Fatalf("set_agent_position answered %+v", moved)
+	}
+	if !c.sawAgents(func(list []store.Agent) bool {
+		return len(list) == 1 && list[0].Pinned && list[0].Position == -7.5 && list[0].Name == "Inbox"
+	}) {
+		t.Fatal("no agents frame carried the pin and the move")
+	}
+	if _, msg := c.do("set_agent_pinned", map[string]any{"pinned": true}); msg == "" {
+		t.Fatal("pinned with no agentId")
+	}
+
 	var next struct {
 		ThreadID string `json:"threadId"`
 	}

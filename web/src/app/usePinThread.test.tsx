@@ -31,7 +31,7 @@ function setup(threads: ThreadMeta[]) {
   return { hook, calls, pinned };
 }
 
-// The pending lifecycle is useThreadOverlay's, and tested there.
+// The pending lifecycle is useOverlay's, and tested there.
 describe("usePinThread", () => {
   it("pins and unpins at once", () => {
     const { hook, pinned } = setup([thread("a", true), thread("b")]);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { byPosition, dropPosition, positionBetween, withPositions } from "./threadOrder";
-import type { ThreadMeta } from "~/protocol";
+import { byPosition, dropPosition, mergeByPosition, positionBetween, withPositions } from "./threadOrder";
+import type { Agent, ThreadMeta } from "~/protocol";
 
 const thread = (id: string, position: number, createdAt = 0) =>
   ({ id, position, createdAt }) as ThreadMeta;
@@ -94,5 +94,28 @@ describe("withPositions", () => {
 
   it("puts a list that arrived out of order into position order", () => {
     expect(ids(withPositions([thread("b", 1), thread("a", 0)], new Map()))).toEqual(["a", "b"]);
+  });
+});
+
+describe("threads and agents in one order", () => {
+  const agent = (id: string, position: number, createdAt = 0) => ({ id, position, createdAt }) as Agent;
+
+  it("drops a row between a thread and an agent at their midpoint", () => {
+    const rows = [thread("t1", 0), agent("a1", 1), thread("t2", 2), agent("a2", 3)];
+    // a2 dropped at index 1 among t1, a1, t2: between t1 and a1.
+    expect(dropPosition(rows, "a2", 1)).toBe(0.5);
+    // t1 dropped at index 2 among a1, t2, a2: between t2 and a2.
+    expect(dropPosition(rows, "t1", 2)).toBe(2.5);
+  });
+
+  it("weaves two runs by position without reordering either", () => {
+    // The thread run is out of position order, as a delete's frozen rows can be.
+    const threads = [thread("t2", 2), thread("t1", 1)];
+    const agents = [agent("a0", 0), agent("a3", 3)];
+    expect(mergeByPosition(threads, agents).map((r) => r.id)).toEqual(["a0", "t2", "t1", "a3"]);
+  });
+
+  it("breaks a tie between a thread and an agent the server's way", () => {
+    expect(mergeByPosition([thread("t", 1, 1)], [agent("a", 1, 5)]).map((r) => r.id)).toEqual(["a", "t"]);
   });
 });

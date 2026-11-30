@@ -10,6 +10,9 @@ import type { Agent, ThreadMeta } from "~/protocol";
 import { rowStatus } from "~/threadStatus";
 import { useNow } from "~/useNow";
 
+import { DragHandle, PinControl } from "./RowControls";
+import type { RowDrag } from "./SortableRows";
+
 /** What the row's menu asks App to do with an agent's thread. */
 export type AgentAction = "restart" | "newThread";
 
@@ -20,9 +23,9 @@ function needsYou(t: ThreadMeta | undefined): boolean {
 
 /**
  * One agent in the sidebar. Tapping it goes to its live thread, the thing it
- * is for; with no thread, to its page. It has no X and no pin: an agent is
- * archived from its page, and it already sits in a section of its own. The
- * long-press menu has the rest.
+ * is for; with no thread, to its page. It pins and moves the way a thread row
+ * does, so it can sit among the pinned threads, but it has no X: an agent is
+ * archived from its page. The long-press menu has the rest.
  *
  * Memoised like ThreadRow, for the same reason: App re-renders on every frame.
  */
@@ -31,10 +34,13 @@ export const AgentRow = memo(function AgentRow({
   thread,
   active,
   childNeedsYou = false,
+  reordering,
+  drag,
   accentOf,
   onOpen,
   onOpenAgent,
   onAction,
+  onSetPinned,
 }: {
   agent: Agent;
   /** The agent's live thread, as the list has it; absent with none. */
@@ -43,10 +49,15 @@ export const AgentRow = memo(function AgentRow({
   active: boolean;
   /** Something the agent's thread delegated is waiting on the user. */
   childNeedsYou?: boolean;
+  /** Reorder mode: a grip instead of the pin, and a tap that opens nothing. */
+  reordering: boolean;
+  /** How the row is dragged; absent while the list is held still. */
+  drag: RowDrag | undefined;
   accentOf: (harness: string) => string | undefined;
   onOpen: (agent: Agent) => void;
   onOpenAgent: (agentId: string, tab?: AgentTab) => void;
   onAction: (agent: Agent, action: AgentAction) => void;
+  onSetPinned: (agentId: string, pinned: boolean) => void;
 }) {
   const now = useNow();
   const live = !!agent.threadId;
@@ -57,7 +68,9 @@ export const AgentRow = memo(function AgentRow({
   return (
     <div className="mb-0.5">
       <ContextMenu modal={false}>
-        <ContextMenuTrigger asChild>
+        {/* In reorder mode the long-press belongs to the grip, as on a
+            thread's row. */}
+        <ContextMenuTrigger asChild disabled={reordering}>
           <div
             className={cn(
               "group relative min-w-0 rounded-lg transition-colors",
@@ -67,18 +80,37 @@ export const AgentRow = memo(function AgentRow({
           >
             <button
               type="button"
-              onClick={() => onOpen(agent)}
+              onClick={reordering ? undefined : () => onOpen(agent)}
+              // A mouse or pen drags the row itself; a finger only by the grip.
+              onPointerDown={drag && ((e) => drag.onRowPointerDown(e, agent.id))}
               aria-current={active ? "true" : undefined}
               aria-label={`Agent ${agent.name}${pending ? ", needs you" : ""}`}
-              className="focus-visible:ring-ring block w-full min-w-0 cursor-pointer rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2"
+              className={cn(
+                "focus-visible:ring-ring block w-full min-w-0 cursor-pointer rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2",
+                reordering && "cursor-default pl-11",
+              )}
             >
-              <span className="flex items-center gap-1.5">
+              {/* The pin is the only corner control, in the X's slot, so the
+                  line yields one control-width wherever it shows: always on
+                  a wide touch screen, on hover with a mouse. */}
+              <span
+                className={cn(
+                  "flex items-center gap-1.5",
+                  !reordering && "not-mouse:md:pr-8 md:mouse:group-hover:pr-8 md:mouse:group-focus-within:pr-8",
+                )}
+              >
                 <BotIcon aria-hidden className="text-primary size-3.5 shrink-0" />
                 <span className={cn("min-w-0 truncate text-[13px]", pending && !active && "font-semibold")}>
                   {agent.name}
                 </span>
                 {thread && (
-                  <span className="text-muted-foreground ml-auto shrink-0 font-mono text-[10px]">
+                  <span
+                    className={cn(
+                      "text-muted-foreground ml-auto shrink-0 font-mono text-[10px]",
+                      !reordering &&
+                        "transition-opacity not-mouse:md:opacity-0 md:mouse:group-hover:opacity-0 md:mouse:group-focus-within:opacity-0",
+                    )}
+                  >
                     {fmtAgo(thread.updatedAt, now)}
                   </span>
                 )}
@@ -106,6 +138,17 @@ export const AgentRow = memo(function AgentRow({
                 </span>
               </span>
             </button>
+            {reordering ? (
+              <DragHandle label={`agent ${agent.name}`} id={agent.id} drag={drag} />
+            ) : (
+              // In the X's slot on a thread's row, over the logo's column.
+              <PinControl
+                label={`agent ${agent.name}`}
+                pinned={!!agent.pinned}
+                onToggle={() => onSetPinned(agent.id, !agent.pinned)}
+                className="right-px"
+              />
+            )}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent className="min-w-48">
@@ -115,9 +158,12 @@ export const AgentRow = memo(function AgentRow({
                 <BotIcon />
                 Open thread
               </ContextMenuItem>
-              <MenuSeparator />
             </>
           )}
+          <ContextMenuItem onSelect={() => onSetPinned(agent.id, !agent.pinned)}>
+            {agent.pinned ? "Unpin" : "Pin"}
+          </ContextMenuItem>
+          <MenuSeparator />
           <div className="text-muted-foreground truncate px-2 py-1 text-[11px] font-medium">{agent.name}</div>
           <MenuLink label="Prompt" hint={`r${agent.promptRev}`} onSelect={() => onOpenAgent(agent.id, "prompt")} />
           <MenuLink label="Compaction" hint={`c${agent.compactRev}`} onSelect={() => onOpenAgent(agent.id, "compact")} />
