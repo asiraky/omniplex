@@ -1,66 +1,6 @@
-import { useEffect, useState } from "react";
+import { pref, useBoolPref } from "./devicePref";
 
-/**
- * How the diff viewer reads: wrapped or not, split or unified, and so on.
- * Global on purpose: these are properties of the screen you are reading on,
- * not of a thread or a project, so ticking one once should hold everywhere —
- * the same call theme and sidebar width already make.
- */
-interface Pref {
-  key: string;
-  fallback: boolean;
-  // Every mounted reader moves together, including ones in other tabs, so a
-  // toggle never disagrees with the diff next to it.
-  listeners: Set<(value: boolean) => void>;
-  set: (value: boolean) => void;
-}
-
-function pref(key: string, fallback: boolean): Pref {
-  const p: Pref = {
-    key,
-    fallback,
-    listeners: new Set(),
-    set: (value) => {
-      try {
-        localStorage.setItem(key, value ? "1" : "0");
-      } catch {
-        /* Not persisted. The choice still applies for this page. */
-      }
-      for (const listener of p.listeners) listener(value);
-    },
-  };
-  return p;
-}
-
-function read(p: Pref): boolean {
-  try {
-    const raw = localStorage.getItem(p.key);
-    return raw === null ? p.fallback : raw === "1";
-  } catch {
-    // Storage blocked (Safari private mode). The preference is not worth
-    // failing a render over — this page just gets the default.
-    return p.fallback;
-  }
-}
-
-function useBoolPref(p: Pref): [boolean, (value: boolean) => void] {
-  const [value, setValue] = useState(() => read(p));
-
-  useEffect(() => {
-    p.listeners.add(setValue);
-    const onStorage = (e: StorageEvent) => {
-      // A null key is another tab clearing storage outright.
-      if (e.key === p.key || e.key === null) setValue(read(p));
-    };
-    window.addEventListener("storage", onStorage);
-    return () => {
-      p.listeners.delete(setValue);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, [p]);
-
-  return [value, p.set];
-}
+// How the diff viewer reads. Global, per device: see `./devicePref`.
 
 // All off by default. A unified diff you can scan by column, with nothing
 // hidden, is the normal way to read one; each of these is an escape hatch.

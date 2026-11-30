@@ -75,6 +75,12 @@ const GENERAL: Fixed[] = [
     keywords: ["upgrade", "version"],
   },
   {
+    anchor: "code-wrap",
+    label: "Wrap long lines in code blocks",
+    description: "In messages and Markdown files, rather than scrolling sideways. This device only.",
+    keywords: ["markdown", "scroll", "soft wrap"],
+  },
+  {
     anchor: "assistant-prompt",
     label: "Assistant prompt",
     description: "The system prompt assistant chats run on, in place of Omniplex's. Takes effect on the next chat.",

@@ -1,5 +1,5 @@
 import type { Element, Text } from "hast";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
 import { lazy, memo, Suspense, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 
@@ -7,6 +7,7 @@ import { useCopy } from "~/lib/clipboard";
 import { fileIconFor } from "~/lib/fileIcons";
 import { closeOpenFence, splitMarkdownBlocks } from "~/lib/markdownBlocks";
 import { CHAT_PLUGINS, DOCUMENT_PLUGINS } from "~/lib/markdownPlugins";
+import { useCodeWrap } from "~/lib/markdownPrefs";
 import { useOpenPath } from "~/lib/openPath";
 import { detectPath } from "~/lib/paths";
 import { cn } from "~/lib/utils";
@@ -48,17 +49,51 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+// The device-wide preference, not this block's: flipping it here flips every
+// code block on every screen, the same switch as in Settings.
+function WrapButton() {
+  const [wrap, setWrap] = useCodeWrap();
+
+  return (
+    <button
+      type="button"
+      onClick={() => setWrap(!wrap)}
+      aria-label="Wrap long lines"
+      aria-pressed={wrap}
+      title={wrap ? "Wrapping long lines" : "Wrap long lines"}
+      // As Copy, with taps 40px wide: Copy sits 8px to its right.
+      className={cn(
+        "hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:40px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2",
+        wrap ? "text-foreground bg-accent/60" : "text-muted-foreground",
+      )}
+    >
+      <WrapTextIcon className="size-3" />
+    </button>
+  );
+}
+
 // `data-speak-as` tells `~/lib/speech` what a block is when read aloud: the
 // rendered DOM alone no longer says it is code, or that it is a diagram.
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const mermaid = lang.toLowerCase() === "mermaid";
+  const [wrap] = useCodeWrap();
   const source = (
     <div data-speak-as="code-block" className="bg-muted/60 my-2 overflow-hidden rounded-lg border">
       <div className="text-muted-foreground flex items-center gap-2 border-b px-2.5 py-1">
         <span className="min-w-0 flex-1 truncate font-mono text-[10px]">{lang || "text"}</span>
+        <WrapButton />
         <CopyButton text={code} />
       </div>
-      <pre className="scroll-thin overflow-x-auto overscroll-x-contain p-2.5 font-mono text-[12px] leading-relaxed">
+      {/* Wrapped, a token longer than the line (a URL, a hash) breaks
+          anywhere rather than pushing the block wider than its column. */}
+      <pre
+        className={cn(
+          "p-2.5 font-mono text-[12px] leading-relaxed",
+          wrap
+            ? "whitespace-pre-wrap [overflow-wrap:anywhere]"
+            : "scroll-thin overflow-x-auto overscroll-x-contain",
+        )}
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -207,6 +242,10 @@ const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
  *
  * `document` is for a whole file rather than a chat message: complete, so no
  * fence needs closing, and written with soft-wrapped lines.
+ *
+ * A word longer than the line — a URL, a path, inline code — breaks rather
+ * than widening the page. `break-word`, not `anywhere`, so it leaves a table's
+ * column widths alone: a table too wide to fit scrolls inside its own box.
  */
 export const Markdown = memo(function Markdown({
   text,
@@ -219,7 +258,7 @@ export const Markdown = memo(function Markdown({
 }) {
   if (document) {
     return (
-      <div className={cn("min-w-0", className)}>
+      <div className={cn("min-w-0 break-words", className)}>
         <ReactMarkdown remarkPlugins={DOCUMENT_PLUGINS} components={COMPONENTS}>
           {text}
         </ReactMarkdown>
@@ -229,7 +268,7 @@ export const Markdown = memo(function Markdown({
   // Only the last block can hold an open fence: the splitter never cuts inside one.
   const blocks = splitMarkdownBlocks(text) ?? [text];
   return (
-    <div className={cn("min-w-0", className)}>
+    <div className={cn("min-w-0 break-words", className)}>
       {blocks.map((block, i) => (
         <MarkdownBlock key={i} text={i === blocks.length - 1 ? closeOpenFence(block) : block} />
       ))}

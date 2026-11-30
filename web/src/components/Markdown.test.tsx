@@ -22,6 +22,7 @@ async function settle() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers();
   renderer.mockReset().mockResolvedValue(image);
 });
@@ -302,6 +303,28 @@ it("leaves ordinary fenced and inline code alone without loading Mermaid", async
   expect(screen.getByText("const x = 1;").tagName).toBe("CODE");
   expect(screen.getByText("mermaid").tagName).toBe("CODE");
   expect(renderer).not.toHaveBeenCalled();
+});
+
+it("wraps code blocks until told not to, for every block at once, and remembers it", async () => {
+  const text = "```sh\nfirst\n```\n\n```sh\nsecond\n```";
+  const pres = () => [...document.querySelectorAll("pre")];
+  const wraps = (pre: HTMLElement) => pre.classList.contains("whitespace-pre-wrap");
+  const first = render(<Markdown text={text} />);
+  await settle();
+  expect(pres().map(wraps)).toEqual([true, true]);
+
+  const buttons = screen.getAllByRole("button", { name: "Wrap long lines" });
+  fireEvent.click(buttons[0]);
+  expect(pres().map(wraps)).toEqual([false, false]);
+  expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false"]);
+  first.unmount();
+
+  // A reload: a fresh mount reads the choice back.
+  render(<Markdown text={text} />);
+  await settle();
+  expect(pres().map(wraps)).toEqual([false, false]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Wrap long lines" })[1]);
+  expect(pres().map(wraps)).toEqual([true, true]);
 });
 
 it("debounces streaming text and renders an unfinished fence", async () => {
