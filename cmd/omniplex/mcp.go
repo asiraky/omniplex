@@ -182,6 +182,14 @@ var orchestrationTools = []agentTool{
 		required: []string{"id"},
 	},
 	{
+		name:        "thread_close",
+		description: "Stop a thread you delegated and every thread it delegated, then clean up their workspaces. A worktree a thread was given is deprovisioned: its directory, ports and database go; its branch stays. A shared folder is left alone. Uncommitted changes in a worktree are lost, so have the thread commit (and push) first. When teardown fails it returns an error starting cleanup_failed.",
+		properties: map[string]any{
+			"id": str("The delegated thread's id."),
+		},
+		required: []string{"id"},
+	},
+	{
 		name:        "task_status",
 		description: "Where one delegated thread stands: its status, pending questions and approvals, and its last reply once done.",
 		properties: map[string]any{

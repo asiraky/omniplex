@@ -753,7 +753,7 @@ func (s *Server) taskStatus(ctx context.Context, t toolThread, body []byte) (str
 	return b.String(), nil
 }
 
-// ---- thread_send, thread_interrupt ----
+// ---- thread_send, thread_interrupt, thread_close ----
 
 func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (string, error) {
 	var a struct {
@@ -807,14 +807,7 @@ func (s *Server) threadInterrupt(ctx context.Context, t toolThread, body []byte)
 	if err != nil {
 		return "", err
 	}
-	// Dropped first, so the stop it makes is never news.
-	s.orch.abandon(meta.ID)
-	if actor, ok := s.mgr.Peek(meta.ID); ok {
-		if err := actor.Cancel(ctx); err != nil && !errors.Is(err, thread.ErrClosed) {
-			return "", err
-		}
-	}
-	n, err := s.stopDescendants(ctx, meta.ID)
+	n, err := s.stopTree(ctx, meta.ID)
 	if err != nil {
 		return "", err
 	}
@@ -822,6 +815,82 @@ func (s *Server) threadInterrupt(ctx context.Context, t toolThread, body []byte)
 		return fmt.Sprintf("Stopped %s.", meta.ID), nil
 	}
 	return fmt.Sprintf("Stopped %s and the %d %s it delegated.", meta.ID, n, plural(n, "thread", "threads")), nil
+}
+
+// stopTree stops id and everything under it, and returns how many threads
+// were under it. Its stop, and theirs, is no one's news.
+func (s *Server) stopTree(ctx context.Context, id string) (int, error) {
+	// Dropped first, so the stop it makes is never news.
+	s.orch.abandon(id)
+	if actor, ok := s.mgr.Peek(id); ok {
+		if err := actor.Cancel(ctx); err != nil && !errors.Is(err, thread.ErrClosed) {
+			return 0, err
+		}
+	}
+	return s.stopDescendants(ctx, id)
+}
+
+// cleanupFailed is a teardown that did not finish, named for the caller to
+// report.
+func cleanupFailed(meta store.ThreadMeta, err error) error {
+	return &toolError{code: http.StatusConflict, msg: fmt.Sprintf("cleanup_failed: %s (%s) in %s: %v", meta.ID, cmp.Or(meta.Title, "untitled"), meta.Cwd, err)}
+}
+
+// threadClose stops a delegated thread and its descendants, then cleans up
+// their workspaces, deepest first: a descendant sharing the child's worktree
+// is a borrowed thread on that path, and keeps it from being removed until
+// it is released.
+func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (string, error) {
+	var a struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(body, &a); err != nil {
+		return "", err
+	}
+	meta, err := s.steerable(ctx, t, a.ID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	defer s.mgr.NotifyList()
+	desc, err := s.mgr.Descendants(ctx, meta.ID)
+	if err != nil {
+		return "", err
+	}
+	// Descendants is breadth first, so backwards is deepest first. The
+	// request's context bounds each wait: a caller that leaves stops
+	// waiting, and the teardown carries on without it.
+	for i := len(desc) - 1; i >= 0; i-- {
+		if _, err := s.mgr.CleanupWait(ctx, desc[i].ID); err != nil {
+			return "", cleanupFailed(desc[i], fmt.Errorf("%w; %s was stopped but its workspace was left in place", err, meta.ID))
+		}
+	}
+	td, err := s.mgr.CleanupWait(ctx, meta.ID)
+	if err != nil {
+		return "", cleanupFailed(meta, err)
+	}
+
+	var b strings.Builder
+	switch {
+	case meta.Phase == "closed":
+		fmt.Fprintf(&b, "%s was already closed; its workspace %s was left as it was.", meta.ID, meta.Cwd)
+	case td.Removed:
+		fmt.Fprintf(&b, "Closed %s: removed its worktree %s", meta.ID, meta.Cwd)
+		if meta.Branch != "" {
+			fmt.Fprintf(&b, " (branch %s kept)", meta.Branch)
+		}
+		b.WriteString(".")
+	case td.KeptFor != "":
+		fmt.Fprintf(&b, "Closed %s, but kept %s: %s still uses it.", meta.ID, meta.Cwd, td.KeptFor)
+	default:
+		fmt.Fprintf(&b, "Closed %s; it worked in %s, which is not a worktree it was given, so nothing was deleted.", meta.ID, meta.Cwd)
+	}
+	if n := len(desc); n > 0 {
+		fmt.Fprintf(&b, " The %d %s it delegated %s closed with it.", n, plural(n, "thread", "threads"), plural(n, "was", "were"))
+	}
+	return b.String(), nil
 }
 
 // stopDescendants stops every thread under id, all the way down, and drops
