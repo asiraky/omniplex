@@ -347,7 +347,7 @@ describe("Sidebar", () => {
         button: 0,
         ctrlKey: false,
       });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder threads" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder list" }));
     };
 
     it("swaps the row's controls for a grip, and a tap opens nothing until Done", async () => {
@@ -443,7 +443,7 @@ describe("Sidebar", () => {
         button: 0,
         ctrlKey: false,
       });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder threads" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder list" }));
 
       expect(dropOn("b", files([one]))).toBe(true);
       expect(props.onDropFiles).not.toHaveBeenCalled();
@@ -576,7 +576,7 @@ describe("Sidebar", () => {
         ctrlKey: false,
       });
       act(() => vi.advanceTimersByTime(50));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Reorder threads" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Reorder list" }));
       rest(row("a"));
       expect(card()).toBeNull();
     });
@@ -905,7 +905,7 @@ describe("Sidebar", () => {
         button: 0,
         ctrlKey: false,
       });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder threads" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder list" }));
 
       // "c" sits between them in the whole list; it is not in this run.
       fireEvent.keyDown(screen.getByRole("button", { name: "Move thread Thread b" }), {
@@ -1260,7 +1260,7 @@ describe("Sidebar: agents", () => {
         button: 0,
         ctrlKey: false,
       });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder threads" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Reorder list" }));
     };
 
     it("sits between the pinned threads by position, and leaves the Agents section", () => {

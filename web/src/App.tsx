@@ -91,8 +91,8 @@ export function App() {
   const { threads: withPins, setPinned } = usePinThread(wire, renamed);
   const { threads, move: moveThread } = useThreadOrder(wire, withPins);
   // The agents likewise: pins and moves show at once.
-  const { agents: pinnedAgents, setPinned: setAgentPinned } = usePinAgent(wire, wire.agents);
-  const { agents, move: moveAgent } = useAgentOrder(wire, pinnedAgents);
+  const { agents: withAgentPins, setPinned: setAgentPinned } = usePinAgent(wire, wire.agents);
+  const { agents, move: moveAgent } = useAgentOrder(wire, withAgentPins);
   const screens = useScreens();
   const panel = usePanel(threadStore);
   const scroll = useScrollMemory(wire.resume);

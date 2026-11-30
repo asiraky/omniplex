@@ -148,6 +148,9 @@ func TestOpenBackfillsAgentPositionInTheOldOrder(t *testing.T) {
 			('tie-b', 'p1', 'tie-b', 'h', 2),
 			('tie-a', 'p1', 'tie-a', 'h', 2),
 			('oldest', 'p1', 'oldest', 'h', 1)`,
+		`INSERT INTO threads (id, cwd, harness, created_at, updated_at, phase) VALUES
+			('t-old', '/w', 'h', 1, 1, 'idle'),
+			('t-new', '/w', 'h', 2, 1, 'idle')`,
 	} {
 		if _, err := raw.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -167,6 +170,16 @@ func TestOpenBackfillsAgentPositionInTheOldOrder(t *testing.T) {
 	for i := 1; i < len(list); i++ {
 		if list[i].Position <= list[i-1].Position {
 			t.Fatalf("backfill left positions that do not order on their own: %+v", list)
+		}
+	}
+	// The threads were backfilled from 0 too; no agent may share a number
+	// with one, or a drop between the two has no midpoint to land on.
+	threads, _ := s.ListThreads(context.Background())
+	for _, a := range list {
+		for _, th := range threads {
+			if a.Position >= th.Position {
+				t.Fatalf("agent %s at %v is not above thread %s at %v", a.ID, a.Position, th.ID, th.Position)
+			}
 		}
 	}
 

@@ -34,7 +34,7 @@ export interface Orderable {
 }
 
 /** The server's ORDER BY, so a list sorted here agrees with a list sent. */
-export function comparePositions(a: Orderable, b: Orderable): number {
+function comparePositions(a: Orderable, b: Orderable): number {
   return (
     a.position - b.position || b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
   );

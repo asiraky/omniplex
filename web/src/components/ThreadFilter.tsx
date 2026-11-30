@@ -91,7 +91,7 @@ export function ThreadFilter({
             rare enough not to earn an icon of its own in the header. */}
         <DropdownMenuItem onSelect={onReorder} className="text-[13px]">
           <ArrowUpDownIcon className="text-muted-foreground" />
-          Reorder threads
+          Reorder list
         </DropdownMenuItem>
         {choosing && (
           <>

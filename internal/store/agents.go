@@ -189,7 +189,10 @@ func (s *Store) initAgents() error {
 	// position with its backfill in one transaction, as threads' is: the
 	// duplicate column is the only "already done" signal, so a crash between
 	// the two would otherwise skip the backfill forever. Ranked oldest first,
-	// the order the list had before the user could arrange it.
+	// the order the list had before the user could arrange it, and stacked
+	// just above the threads: their own backfill numbered from 0 as well, and
+	// an agent sharing a thread's number would leave no midpoint between the
+	// two to drop a third row into.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -201,7 +204,8 @@ func (s *Store) initAgents() error {
 		}
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE agents SET position = (
+	if _, err := tx.Exec(`UPDATE agents SET position =
+		(SELECT COALESCE(MIN(position), 0) FROM threads) - (SELECT COUNT(*) FROM agents) + (
 		SELECT COUNT(*) FROM agents a
 		WHERE a.created_at < agents.created_at OR (a.created_at = agents.created_at AND a.id < agents.id))`); err != nil {
 		return fmt.Errorf("backfill position: %w", err)
