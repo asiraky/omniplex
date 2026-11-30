@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -101,7 +103,14 @@ type oversized struct {
 // file in the checkout, every time.
 func captureCheckpoint(ctx context.Context, root, threadID, turnID, edge string) (checkpoint, error) {
 	ref := checkpointRef(threadID, turnID, edge)
-	index := checkpointIndexPath(ctx, root, threadID)
+	// A sparse checkout keeps no index: add -A leaves alone every path
+	// outside the sparse patterns, so a kept one would go on holding the blob
+	// HEAD had for such a path when the index was built, whatever HEAD has
+	// since.
+	index := ""
+	if sparse, _ := runGit(ctx, root, "config", "--bool", "core.sparseCheckout"); strings.TrimSpace(string(sparse)) != "true" {
+		index = checkpointIndexPath(ctx, root, threadID)
+	}
 	cp, err := writeCheckpoint(ctx, root, ref, index, true)
 	if err != nil && index != "" && ctx.Err() == nil {
 		// A kept index that git will not read — a stale lock from a server
@@ -206,25 +215,20 @@ func writeCheckpoint(ctx context.Context, root, ref, indexPath string, seed bool
 	}
 	untracked = append(untracked, splitNUL(string(others))...)
 
+	skipped, err := oversizedUntracked(ctx, root, untracked)
+	if err != nil {
+		return checkpoint{}, err
+	}
 	// The oversized are kept out of the index rather than added and then
 	// dropped, which would hash them all the same. One an earlier snapshot
 	// took while it was small leaves the index here.
-	skipped := map[string]oversized{}
-	var drop []byte
 	pathspec := []byte(".\x00")
-	for _, rel := range untracked {
-		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= maxSnapshotFileSize {
-			continue
-		}
-		skipped[rel] = oversized{size: info.Size(), modTime: info.ModTime()}
-		drop = append(append(drop, rel...), 0)
+	names := slices.Sorted(maps.Keys(skipped))
+	for _, rel := range names {
 		pathspec = append(append(append(pathspec, ":(exclude,literal)"...), rel...), 0)
 	}
-	if len(drop) > 0 {
-		if err := scratchIn(drop, "update-index", "-z", "--force-remove", "--stdin"); err != nil {
-			return checkpoint{}, err
-		}
+	if err := forceRemove(scratchIn, names); err != nil {
+		return checkpoint{}, err
 	}
 	if err := scratchIn(pathspec, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 		return checkpoint{}, err
@@ -233,8 +237,14 @@ func writeCheckpoint(ctx context.Context, root, ref, indexPath string, seed bool
 	if err != nil {
 		return checkpoint{}, err
 	}
-	commit, err := runGitEnv(ctx, root, env, "commit-tree", strings.TrimSpace(string(tree)),
-		"-m", "omniplex checkpoint "+ref)
+	message := "omniplex checkpoint " + ref
+	if len(names) > 0 {
+		message += "\n"
+		for _, rel := range names {
+			message += "\n" + skippedLine + strconv.Quote(rel)
+		}
+	}
+	commit, err := runGitEnv(ctx, root, env, "commit-tree", strings.TrimSpace(string(tree)), "-m", message)
 	if err != nil {
 		return checkpoint{}, err
 	}
@@ -301,11 +311,7 @@ func alignWithHead(ctx context.Context, root string, hasHead bool,
 	if len(ignored) == 0 {
 		return extra, nil
 	}
-	var drop []byte
-	for _, rel := range ignored {
-		drop = append(append(drop, rel...), 0)
-	}
-	if err := scratchIn(drop, "update-index", "-z", "--force-remove", "--stdin"); err != nil {
+	if err := forceRemove(scratchIn, ignored); err != nil {
 		return nil, err
 	}
 	gone := make(map[string]bool, len(ignored))
@@ -313,6 +319,71 @@ func alignWithHead(ctx context.Context, root string, hasHead bool,
 		gone[rel] = true
 	}
 	return slices.DeleteFunc(extra, func(rel string) bool { return gone[rel] }), nil
+}
+
+// forceRemove takes paths out of the scratch index, whether or not they are
+// still on disk.
+func forceRemove(scratchIn func([]byte, ...string) error, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	return scratchIn([]byte(strings.Join(paths, "\x00")+"\x00"), "update-index", "-z", "--force-remove", "--stdin")
+}
+
+// oversizedUntracked is every regular file among untracked that is over
+// maxSnapshotFileSize, with its stat data. A file the person has staged is
+// not untracked to them, whatever the scratch index says, and is taken
+// whatever its size, as a tracked one is.
+func oversizedUntracked(ctx context.Context, root string, untracked []string) (map[string]oversized, error) {
+	out := map[string]oversized{}
+	for _, rel := range untracked {
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= maxSnapshotFileSize {
+			continue
+		}
+		out[rel] = oversized{size: info.Size(), modTime: info.ModTime()}
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	args := []string{"ls-files", "-z", "--cached", "--"}
+	for rel := range out {
+		args = append(args, ":(literal)"+rel)
+	}
+	staged, err := runGit(ctx, root, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range splitNUL(string(staged)) {
+		delete(out, rel)
+	}
+	return out, nil
+}
+
+// skippedLine starts each line of a snapshot's commit message that names a
+// file it left out for its size, quoted as Go would quote it.
+const skippedLine = "skipped for size: "
+
+// skippedIn is the set of files the snapshot at rev left out for their size,
+// read back from its commit message. Without it, a file the snapshot left out
+// is indistinguishable from one that was not there.
+func skippedIn(ctx context.Context, root, rev string) (map[string]bool, error) {
+	raw, err := runGit(ctx, root, "cat-file", "commit", rev)
+	if err != nil {
+		return nil, err
+	}
+	_, message, _ := strings.Cut(string(raw), "\n\n")
+	out := map[string]bool{}
+	for line := range strings.Lines(message) {
+		quoted, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), skippedLine)
+		if !ok {
+			continue
+		}
+		if rel, err := strconv.Unquote(quoted); err == nil {
+			out[rel] = true
+		}
+	}
+	return out, nil
 }
 
 // ignoredPaths is the subset of paths the checkout's ignore rules cover,
@@ -549,7 +620,8 @@ func checkpointExists(ctx context.Context, root, ref string) bool {
 // started: every file in that turn's base snapshot gets its content and mode
 // back, and every file the snapshot did not have is deleted, unless the
 // snapshot's own ignore rules cover it: ignored files were never captured, so
-// they are left alone. The checkout as it stood is
+// they are left alone, and so is a file the snapshot left out for its size,
+// which a restore cannot bring back either. The checkout as it stood is
 // saved first under the turn's pre-rewind ref, which is what makes a restore
 // done by mistake recoverable with git.
 //
@@ -602,6 +674,13 @@ func restoreCheckpoint(ctx context.Context, root, threadID, turnID string) error
 	if gone, err = dropIgnoredByBase(ctx, root, env, gone); err != nil {
 		return fmt.Errorf("checking which files the snapshot ignored: %w", err)
 	}
+	// Nor is one the base left out for its size: it was there, only too big
+	// to take.
+	tooBig, err := skippedIn(ctx, root, base)
+	if err != nil {
+		return err
+	}
+	gone = slices.DeleteFunc(gone, func(rel string) bool { return tooBig[rel] })
 
 	// Deletions first: a file that was a directory then, or a directory
 	// that was a file, has to be out of the way before the other is written.

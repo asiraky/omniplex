@@ -788,3 +788,97 @@ func TestUnreadableKeptIndexStartsAgain(t *testing.T) {
 		t.Errorf("snapshot after starting again differs from the first")
 	}
 }
+
+// A file a snapshot left out for its size was there all the same: the turn's
+// diff does not call it deleted, and rewinding the turn does not delete it.
+func TestFilesTooBigForASnapshotAreNeitherShownDeletedNorRewoundAway(t *testing.T) {
+	ctx := context.Background()
+	_, wt, _ := gitRepo(t)
+	big := int64(maxSnapshotFileSize + 1)
+	write(t, wt, "grows.log", "small\n")
+	writeSized(t, wt, "shrinks.webm", big)
+	if _, err := captureCheckpoint(ctx, wt, "th", "t1", "base"); err != nil {
+		t.Fatal(err)
+	}
+	writeSized(t, wt, "grows.log", big)
+	write(t, wt, "shrinks.webm", "trimmed\n")
+	if _, err := captureCheckpoint(ctx, wt, "th", "t1", "end"); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := changesForScope(ctx, turnScope(ctx, diffScope{root: wt}, "th", "t1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changes.Warning != "" {
+		t.Fatalf("unexpected warning: %s", changes.Warning)
+	}
+	for _, f := range changes.Files {
+		if f.Path == "grows.log" {
+			t.Errorf("grows.log listed as %s", f.Status)
+		}
+	}
+
+	if err := restoreCheckpoint(ctx, wt, "th", "t1"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"grows.log": "small\n", "shrinks.webm": "trimmed\n"} {
+		if got, err := os.ReadFile(filepath.Join(wt, name)); err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v; want %q", name, got, err, want)
+		}
+	}
+}
+
+// Staging a file is choosing to keep it in Git, so the cap does not apply.
+func TestStagedBigFilesAreTaken(t *testing.T) {
+	ctx := context.Background()
+	_, wt, _ := gitRepo(t)
+	writeSized(t, wt, "model.bin", maxSnapshotFileSize+1)
+	gitRun(t, wt, "add", "model.bin")
+
+	cp, err := captureCheckpoint(ctx, wt, "th", "t1", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitOut(t, wt, "ls-tree", "-r", "--name-only", cp.oid), "model.bin") || len(cp.skipped) != 0 {
+		t.Errorf("staged model.bin was skipped: %v", cp.skipped)
+	}
+}
+
+// A sparse checkout's index marks the files it left off disk, and add -A never
+// looks at those again. A kept index would hold on to the blob HEAD had when
+// it was built.
+func TestKeptIndexInASparseCheckoutFollowsHead(t *testing.T) {
+	ctx := context.Background()
+	_, wt, _ := gitRepo(t)
+	write(t, wt, "in/a.txt", "a\n")
+	write(t, wt, "out/b.txt", "b\n")
+	gitRun(t, wt, "add", ".")
+	gitRun(t, wt, "commit", "-m", "start")
+	gitRun(t, wt, "sparse-checkout", "set", "in")
+	if _, err := captureCheckpoint(ctx, wt, "th", "t0", "end"); err != nil {
+		t.Fatal(err)
+	}
+
+	// HEAD moves on a file the checkout does not have on disk.
+	newer := filepath.Join(t.TempDir(), "b.txt")
+	if err := os.WriteFile(newer, []byte("b, changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blob := strings.TrimSpace(gitOut(t, wt, "hash-object", "-w", newer))
+	gitRun(t, wt, "update-index", "--cacheinfo", "100644,"+blob+",out/b.txt")
+	gitRun(t, wt, "commit", "-m", "change out/b.txt")
+
+	kept, err := captureCheckpoint(ctx, wt, "th", "t1", "end")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := writeCheckpoint(ctx, wt, checkpointRef("th", "t1", "fresh"), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := treeOf(t, wt, kept.oid), treeOf(t, wt, fresh.oid); got != want {
+		t.Errorf("kept-index tree differs from fresh:\nkept  %s\nfresh %s",
+			gitOut(t, wt, "ls-tree", "-r", kept.oid), gitOut(t, wt, "ls-tree", "-r", fresh.oid))
+	}
+}

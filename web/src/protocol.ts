@@ -287,11 +287,6 @@ export interface ComposerItem {
   inline?: boolean;
 }
 
-/**
- * What one turn changed on disk, measured between the snapshots bracketing it.
- * A turn that changed nothing has none: the server does not report an empty
- * list, because "0 files changed" is noise on every turn that was a question.
- */
 /** A file left out of a turn's snapshots for its size. */
 export interface SkippedFile {
   path: string;
@@ -299,6 +294,11 @@ export interface SkippedFile {
   size: number;
 }
 
+/**
+ * What one turn changed on disk, measured between the snapshots bracketing it.
+ * A turn that changed nothing has none: the server does not report an empty
+ * list, because "0 files changed" is noise on every turn that was a question.
+ */
 export interface TurnDiff {
   turnId: string;
   files: ChangedFile[];
