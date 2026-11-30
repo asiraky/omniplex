@@ -39,6 +39,8 @@ interface Props {
   threadId: string;
   request: PendingElicitation;
   onResolve(action: "accept" | "decline" | "cancel", value?: unknown): void;
+  /** Whose question this is, when it is not the open thread's own. */
+  source?: ReactNode;
   /** Brings the card into view and focuses the question on screen, for the
       transcript's record of it. */
   ref?: Ref<PromptHandle>;
@@ -60,7 +62,7 @@ const ADVANCE_MS = 180;
  * answers so far live outside the component, so switching threads and back
  * finds them where they were left.
  */
-export function ElicitationPrompt({ threadId, request, onResolve, ref }: Props) {
+export function ElicitationPrompt({ threadId, request, onResolve, source, ref }: Props) {
   const properties = request.schema?.properties ?? {};
   const keys = Object.keys(properties);
   const q = useQuestions(threadId, request.requestId, properties);
@@ -116,6 +118,7 @@ export function ElicitationPrompt({ threadId, request, onResolve, ref }: Props) 
             the actions keep Next and Continue in reach, however long the
             option list runs. */}
         <div className="px-4 pt-4">
+          {source}
           <AttentionLabel label="input needed">
             {keys.length > 1 && (
               <span className="text-muted-foreground ml-auto font-mono text-[10px] tabular-nums">

@@ -1,0 +1,109 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { elicitationDrafts } from "~/lib/elicitationDraft";
+import {
+  childPrompts,
+  pendingKey,
+  waitingChildren,
+  withoutRequest,
+  type ChildPending,
+  type ChildPrompt,
+} from "~/lib/childPrompts";
+import type { ThreadTree } from "~/threadTree";
+import { useLatest } from "~/useLatest";
+
+export interface ChildResolvers {
+  resolvePermissionIn(threadId: string, requestId: string, outcome: string, optionId: string): Promise<void>;
+  resolveElicitationIn(threadId: string, requestId: string, action: string, value: unknown): Promise<void>;
+}
+
+export interface ChildPromptControls {
+  /** One per direct child waiting on the user, oldest child first. */
+  prompts: ChildPrompt[];
+  resolvePermission(prompt: ChildPrompt, outcome: string, optionId: string): void;
+  resolveElicitation(prompt: ChildPrompt, action: string, value: unknown): void;
+}
+
+const EMPTY = new Map<string, ChildPending>();
+
+/**
+ * The open thread's children's approvals and questions, read for the children
+ * the list says are waiting and no others, and answered in the child.
+ *
+ * A child is read again when its list entry moves (see pendingKey), and once
+ * more after an answer to it lands, for a request that was queued behind the
+ * one answered. Reads are keyed by child, and a child has one parent, so
+ * moving between threads never shows one thread's children under another.
+ */
+export function useChildPrompts(tree: ThreadTree, parentId: string | null, resolve: ChildResolvers): ChildPromptControls {
+  const waiting = useMemo(() => waitingChildren(tree, parentId), [tree, parentId]);
+  const [loaded, setLoaded] = useState<ReadonlyMap<string, ChildPending>>(EMPTY);
+  // The key each child was last asked at, so a list broadcast that did not
+  // touch it asks nothing; and a counter per child, so a read overtaken by a
+  // newer one is dropped when it lands.
+  const asked = useRef(new Map<string, string>());
+  const reads = useRef(new Map<string, number>());
+
+  const read = useCallback(async (id: string) => {
+    const n = (reads.current.get(id) ?? 0) + 1;
+    reads.current.set(id, n);
+    try {
+      const response = await fetch(`/api/threads/${encodeURIComponent(id)}/pending`);
+      if (!response.ok) throw new Error(`pending failed (${response.status})`);
+      const body = (await response.json()) as Partial<ChildPending>;
+      if (reads.current.get(id) !== n) return;
+      const pending: ChildPending = {
+        pendingPermissions: body.pendingPermissions ?? [],
+        pendingElicitations: body.pendingElicitations ?? [],
+      };
+      elicitationDrafts.keepOnly(id, pending.pendingElicitations.map((e) => e.requestId));
+      setLoaded((prev) => new Map(prev).set(id, pending));
+    } catch (error) {
+      // Asked again when the child's entry next moves.
+      if (reads.current.get(id) === n) asked.current.delete(id);
+      console.warn("loading a delegated thread's requests failed", error);
+    }
+  }, []);
+
+  // A string, so the effect reruns when what is waiting moves and not on every
+  // list broadcast that hands over equal entries.
+  const wanted = waiting.map((t) => `${t.id}=${pendingKey(t)}`).join(" ");
+  const waitingNow = useLatest(waiting);
+  useEffect(() => {
+    for (const t of waitingNow.current) {
+      const key = pendingKey(t);
+      if (asked.current.get(t.id) === key) continue;
+      asked.current.set(t.id, key);
+      void read(t.id);
+    }
+  }, [wanted, read, waitingNow]);
+
+  const answered = useCallback(
+    (prompt: ChildPrompt, send: Promise<void>) => {
+      const id = prompt.child.id;
+      // Gone from view at once; the read after the answer lands brings back
+      // anything still pending, this one too if the answer failed.
+      setLoaded((prev) => {
+        const cur = prev.get(id);
+        return cur ? new Map(prev).set(id, withoutRequest(cur, prompt.request.requestId)) : prev;
+      });
+      void send.then(() => read(id));
+    },
+    [read],
+  );
+
+  const { resolvePermissionIn, resolveElicitationIn } = resolve;
+  const resolvePermission = useCallback(
+    (prompt: ChildPrompt, outcome: string, optionId: string) =>
+      answered(prompt, resolvePermissionIn(prompt.child.id, prompt.request.requestId, outcome, optionId)),
+    [answered, resolvePermissionIn],
+  );
+  const resolveElicitation = useCallback(
+    (prompt: ChildPrompt, action: string, value: unknown) =>
+      answered(prompt, resolveElicitationIn(prompt.child.id, prompt.request.requestId, action, value)),
+    [answered, resolveElicitationIn],
+  );
+
+  const prompts = useMemo(() => childPrompts(waiting, loaded), [waiting, loaded]);
+  return { prompts, resolvePermission, resolveElicitation };
+}
