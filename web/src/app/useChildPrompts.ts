@@ -70,6 +70,21 @@ export function useChildPrompts(tree: ThreadTree, parentId: string | null, resol
   const wanted = waiting.map((t) => `${t.id}=${pendingKey(t)}`).join(" ");
   const waitingNow = useLatest(waiting);
   useEffect(() => {
+    // A child that stopped waiting is forgotten, with any read of it still on
+    // the way: what it waited on is settled, and showing it again while the
+    // child's next request is read would offer an answer to nothing.
+    const now = new Set(waitingNow.current.map((t) => t.id));
+    for (const id of asked.current.keys()) if (!now.has(id)) asked.current.delete(id);
+    for (const [id, n] of reads.current) if (!now.has(id)) reads.current.set(id, n + 1);
+    setLoaded((prev) => {
+      let next: Map<string, ChildPending> | undefined;
+      for (const id of prev.keys()) {
+        if (now.has(id)) continue;
+        next ??= new Map(prev);
+        next.delete(id);
+      }
+      return next ?? prev;
+    });
     for (const t of waitingNow.current) {
       const key = pendingKey(t);
       if (asked.current.get(t.id) === key) continue;
