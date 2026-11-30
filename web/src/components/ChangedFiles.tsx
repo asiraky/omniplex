@@ -3,6 +3,7 @@ import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   FileDiffIcon,
+  FileExclamationPointIcon,
   FolderIcon,
   TriangleAlertIcon,
 } from "lucide-react";
@@ -10,8 +11,9 @@ import { useMemo, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
+import { formatBytes } from "~/lib/artefacts";
 import { buildTree, collectDirs, fileName, type TreeNode } from "~/lib/tree";
-import type { ChangedFile, DiffTurn, TurnDiff } from "~/protocol";
+import type { ChangedFile, DiffTurn, SkippedFile, TurnDiff } from "~/protocol";
 
 // A preview stands in for a list too long to show: one file per area of the
 // tree, so the three shown say as much as three can about where the work went.
@@ -242,6 +244,34 @@ function Row({
   );
 }
 
+// ---- files too big to snapshot ----
+
+/**
+ * The untracked files this turn made or changed that were too big to put in
+ * the snapshots. There is no diff for them, so they are named and sized, and
+ * that is all: nothing here opens the panel.
+ */
+function SkippedNote({ skipped, className }: { skipped: SkippedFile[]; className?: string }) {
+  return (
+    <div className={cn("text-muted-foreground flex items-start gap-2", className)}>
+      <FileExclamationPointIcon className="mt-px size-3.5 shrink-0" />
+      <p className="min-w-0 flex-1">
+        Too large to diff (over 10 MB):{" "}
+        {skipped.map((f, i) => (
+          <span key={f.path} className="inline-flex max-w-full min-w-0 items-baseline gap-1 align-bottom">
+            <span title={f.path} className="text-muted-foreground/90 min-w-0 truncate font-mono">
+              {fileName(f.path)}
+            </span>
+            <span className="shrink-0 tabular-nums whitespace-nowrap">
+              ({formatBytes(f.size)}){i < skipped.length - 1 && ","}
+            </span>
+          </span>
+        ))}
+      </p>
+    </div>
+  );
+}
+
 // ---- the card ----
 
 /**
@@ -269,7 +299,10 @@ export function ChangedFiles({
   latest: boolean;
   onOpenDiff: (path?: string, turn?: DiffTurn) => void;
 }) {
-  const files = diff.files;
+  // An empty Go slice can arrive as null, and a card of only skipped files
+  // has no changed ones.
+  const files = useMemo(() => diff.files ?? [], [diff.files]);
+  const skipped = diff.skipped ?? [];
   // The panel opens on what this turn changed, not on the checkout as it
   // stands: a file the next turn touched again would otherwise show both.
   const openTurnDiff = (path?: string) => onOpenDiff(path, { id: diff.turnId, number: turnNumber, diff });
@@ -303,7 +336,12 @@ export function ChangedFiles({
       </div>
     );
   }
-  if (files.length === 0) return null;
+  if (files.length === 0) {
+    if (skipped.length === 0) return null;
+    return (
+      <SkippedNote skipped={skipped} className="mt-1 rounded-lg border border-dashed px-3 py-2 text-[12px]" />
+    );
+  }
 
   return (
     <div className="bg-card/50 mt-1 rounded-xl border p-1.5">
@@ -400,6 +438,7 @@ export function ChangedFiles({
           </div>
         )
       )}
+      {skipped.length > 0 && <SkippedNote skipped={skipped} className="px-2 py-1 text-[11px]" />}
     </div>
   );
 }

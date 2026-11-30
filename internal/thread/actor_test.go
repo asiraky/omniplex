@@ -3184,3 +3184,90 @@ func TestQueueIntoAnIdleThreadStartsATurn(t *testing.T) {
 		t.Fatalf("harness got %q", in.Text)
 	}
 }
+
+// The sent message is drawn from turn.started, so viewers have to get it while
+// the turn's baseline is still being taken. The harness must not get the
+// prompt until that baseline exists, or its first edits land inside the
+// picture the turn is measured against.
+func TestTurnStartsBeforeItsBaselineAndPromptsAfter(t *testing.T) {
+	gate := make(chan struct{})
+	asked := make(chan string, 1)
+	original := takeBaseline
+	takeBaseline = func(_ *checkpointer, ctx context.Context, turnID string) bool {
+		asked <- turnID
+		select {
+		case <-gate:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	t.Cleanup(func() { takeBaseline = original })
+
+	actor, fa, _ := newTestActor(t)
+	sub := actor.Subscribe()
+	defer actor.Unsubscribe(sub)
+
+	type outcome struct {
+		res PromptResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := actor.Prompt(context.Background(), "hello", nil)
+		done <- outcome{res, err}
+	}()
+
+	var turnID string
+	select {
+	case turnID = <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the turn never asked for a baseline")
+	}
+
+	// The baseline is held. turn.started must already be out.
+	started := false
+drain:
+	for {
+		select {
+		case ev := <-sub.Ch:
+			if ev.Type != proto.TurnStarted {
+				continue
+			}
+			var p proto.TurnStartedPayload
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.TurnID != turnID || p.Prompt != "hello" {
+				t.Fatalf("turn.started = %+v, want turn %s prompting hello", p, turnID)
+			}
+			started = true
+		default:
+			break drain
+		}
+	}
+	if !started {
+		t.Fatal("turn.started waited for the baseline")
+	}
+	select {
+	case in := <-fa.thread().prompts:
+		t.Fatalf("the harness got %+v before the baseline settled", in)
+	case got := <-done:
+		t.Fatalf("Prompt returned %+v before the baseline settled", got)
+	default:
+	}
+
+	close(gate)
+	select {
+	case in := <-fa.thread().prompts:
+		if in.TurnID != turnID {
+			t.Fatalf("harness prompted for turn %q, want %q", in.TurnID, turnID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the harness never got the prompt once the baseline settled")
+	}
+	got := <-done
+	if got.err != nil || got.res.TurnID != turnID {
+		t.Fatalf("Prompt = %+v, %v; want turn %s", got.res, got.err, turnID)
+	}
+}

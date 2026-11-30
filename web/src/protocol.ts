@@ -292,6 +292,13 @@ export interface ComposerItem {
  * A turn that changed nothing has none: the server does not report an empty
  * list, because "0 files changed" is noise on every turn that was a question.
  */
+/** A file left out of a turn's snapshots for its size. */
+export interface SkippedFile {
+  path: string;
+  /** Bytes. */
+  size: number;
+}
+
 export interface TurnDiff {
   turnId: string;
   files: ChangedFile[];
@@ -300,6 +307,11 @@ export interface TurnDiff {
   truncated?: boolean;
   /** Why the turn's changes could not be measured, when they could not be. */
   error?: string;
+  /**
+   * Untracked files over the size cap that this turn created or changed. They
+   * are left out of the snapshots, so the card lists them without a diff.
+   */
+  skipped?: SkippedFile[];
 }
 
 export interface TurnRecovery {

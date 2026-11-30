@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,7 +49,7 @@ func TestDiffCheckpointsCoversEveryKindOfChange(t *testing.T) {
 	gitRun(t, worktree, "add", ".")
 	gitRun(t, worktree, "commit", "-m", "before the turn")
 
-	before, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "base"))
+	before, err := captureCheckpoint(ctx, worktree, "s1", "t1", "base")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestDiffCheckpointsCoversEveryKindOfChange(t *testing.T) {
 	gitRun(t, worktree, "add", "committed.txt")
 	gitRun(t, worktree, "commit", "-m", "during the turn")
 
-	after, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "end"))
+	after, err := captureCheckpoint(ctx, worktree, "s1", "t1", "end")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +106,7 @@ func TestCaptureCheckpointLeavesTheWorkingStateAlone(t *testing.T) {
 	statusBefore := gitOut(t, worktree, "status", "--porcelain")
 	headBefore := gitOut(t, worktree, "rev-parse", "HEAD")
 
-	if _, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "base")); err != nil {
+	if _, err := captureCheckpoint(ctx, worktree, "s1", "t1", "base"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -132,12 +133,12 @@ func TestCaptureCheckpointOnRepoWithNoCommits(t *testing.T) {
 	gitRun(t, dir, "init", "-b", "main")
 	write(t, dir, "first.txt", "hello\n")
 
-	before, err := captureCheckpoint(ctx, dir, checkpointRef("s1", "t1", "base"))
+	before, err := captureCheckpoint(ctx, dir, "s1", "t1", "base")
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, dir, "second.txt", "world\n")
-	after, err := captureCheckpoint(ctx, dir, checkpointRef("s1", "t1", "end"))
+	after, err := captureCheckpoint(ctx, dir, "s1", "t1", "end")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,13 +161,13 @@ func TestCaptureCheckpointSkipsIgnoredFiles(t *testing.T) {
 	gitRun(t, worktree, "add", ".gitignore")
 	gitRun(t, worktree, "commit", "-m", "ignore junk")
 
-	before, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "base"))
+	before, err := captureCheckpoint(ctx, worktree, "s1", "t1", "base")
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, worktree, "junk/big.bin", "noise\n")
 	write(t, worktree, "real.txt", "work\n")
-	after, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "end"))
+	after, err := captureCheckpoint(ctx, worktree, "s1", "t1", "end")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +186,11 @@ func TestCaptureCheckpointSkipsIgnoredFiles(t *testing.T) {
 func TestDiffCheckpointsWithNoChanges(t *testing.T) {
 	ctx := context.Background()
 	_, worktree, _ := gitRepo(t)
-	before, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "base"))
+	before, err := captureCheckpoint(ctx, worktree, "s1", "t1", "base")
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "end"))
+	after, err := captureCheckpoint(ctx, worktree, "s1", "t1", "end")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,15 +209,16 @@ func TestDiffCheckpointsWithNoChanges(t *testing.T) {
 func TestDropCheckpointsRemovesOnlyThisThread(t *testing.T) {
 	ctx := context.Background()
 	_, worktree, _ := gitRepo(t)
-	for _, ref := range []string{
-		checkpointRef("keep-me", "t1", "base"),
-		checkpointRef("drop-me", "t1", "base"),
-		checkpointRef("drop-me", "t2", "end"),
+	for _, snap := range [][3]string{
+		{"keep-me", "t1", "base"},
+		{"drop-me", "t1", "base"},
+		{"drop-me", "t2", "end"},
 	} {
-		if _, err := captureCheckpoint(ctx, worktree, ref); err != nil {
+		if _, err := captureCheckpoint(ctx, worktree, snap[0], snap[1], snap[2]); err != nil {
 			t.Fatal(err)
 		}
 	}
+	kept, dropped := checkpointIndexPath(ctx, worktree, "keep-me"), checkpointIndexPath(ctx, worktree, "drop-me")
 
 	if err := dropCheckpoints(ctx, worktree, "drop-me"); err != nil {
 		t.Fatal(err)
@@ -229,22 +231,13 @@ func TestDropCheckpointsRemovesOnlyThisThread(t *testing.T) {
 	if !strings.Contains(remaining, "keep-me") {
 		t.Errorf("keep-me was taken with it: %q", remaining)
 	}
-}
-
-// The scratch index is a temp file, and a server that runs for weeks must not
-// leave one behind per turn.
-func TestCaptureCheckpointCleansUpItsScratchIndex(t *testing.T) {
-	ctx := context.Background()
-	_, worktree, _ := gitRepo(t)
-
-	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "omniplex-checkpoint-index-*"))
-	if _, err := captureCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "base")); err != nil {
-		t.Fatal(err)
+	// The scratch index is kept between snapshots, so a thread that is done
+	// with them must not leave it behind.
+	if _, err := os.Stat(dropped); err == nil {
+		t.Errorf("drop-me's scratch index survived at %s", dropped)
 	}
-	after, _ := filepath.Glob(filepath.Join(os.TempDir(), "omniplex-checkpoint-index-*"))
-
-	if len(after) > len(before) {
-		t.Errorf("left %d scratch index files behind", len(after)-len(before))
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("keep-me's scratch index was taken with it: %v", err)
 	}
 }
 
@@ -419,7 +412,7 @@ func turnDiffOf(t *testing.T, actor *Actor, turnID string) *proto.TurnDiffPayloa
 func TestPurgeCheckpointsClearsAThreadsRefs(t *testing.T) {
 	ctx := context.Background()
 	_, worktree, _ := gitRepo(t)
-	if _, err := captureCheckpoint(ctx, worktree, checkpointRef("gone", "t1", "base")); err != nil {
+	if _, err := captureCheckpoint(ctx, worktree, "gone", "t1", "base"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -536,17 +529,17 @@ func TestSeededCheckpointMatchesOneBuiltFromHead(t *testing.T) {
 			gitRun(t, worktree, "commit", "-m", "before the turn")
 			change(t, worktree)
 
-			fresh, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "fresh"), false)
+			fresh, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "fresh"), "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			seeded, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "seeded"), true)
+			seeded, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "seeded"), "", true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := treeOf(t, worktree, seeded), treeOf(t, worktree, fresh); got != want {
+			if got, want := treeOf(t, worktree, seeded.oid), treeOf(t, worktree, fresh.oid); got != want {
 				t.Errorf("seeded tree differs from fresh:\nseeded %s\nfresh  %s",
-					gitOut(t, worktree, "ls-tree", "-r", seeded), gitOut(t, worktree, "ls-tree", "-r", fresh))
+					gitOut(t, worktree, "ls-tree", "-r", seeded.oid), gitOut(t, worktree, "ls-tree", "-r", fresh.oid))
 			}
 		})
 	}
@@ -578,7 +571,7 @@ func TestSeededCheckpointHashesOnlyWhatChanged(t *testing.T) {
 		if err := os.WriteFile(reads, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "end"), seed); err != nil {
+		if _, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", "t1", "end"), "", seed); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(reads)
@@ -599,5 +592,199 @@ func TestSeededCheckpointHashesOnlyWhatChanged(t *testing.T) {
 	// probe has stopped measuring anything.
 	if got := readsOf(false); !slices.Contains(got, "stable.txt") {
 		t.Errorf("fresh capture read %v, want stable.txt among them", got)
+	}
+}
+
+// A kept scratch index is a shortcut, never a different answer: whatever
+// happens to the checkout between two snapshots, the next one from the index
+// the last one left is the snapshot a fresh index would have produced.
+func TestKeptIndexMatchesAFreshOneAcrossSnapshots(t *testing.T) {
+	ctx := context.Background()
+	_, worktree, _ := gitRepo(t)
+	write(t, worktree, "tracked.txt", "original\n")
+	gitRun(t, worktree, "add", ".")
+	gitRun(t, worktree, "commit", "-m", "start")
+
+	steps := []struct {
+		name   string
+		change func()
+	}{
+		{"untracked files appear", func() {
+			write(t, worktree, "notes.txt", "notes\n")
+			write(t, worktree, "dist/bundle.js", "built\n")
+		}},
+		// The index still holds dist/ from the last snapshot; a fresh one
+		// would never pick it up now that it is ignored.
+		{"a captured directory becomes ignored", func() {
+			write(t, worktree, ".gitignore", "dist/\n")
+		}},
+		{"an untracked file is edited and another deleted", func() {
+			write(t, worktree, "notes.txt", "more notes\n")
+			if err := os.Remove(filepath.Join(worktree, "tracked.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// HEAD gains an ignored file the index has never seen: add -A would
+		// leave it out unless the index is put back in step with HEAD.
+		{"an ignored file is force-committed", func() {
+			write(t, worktree, "dist/keep.js", "kept\n")
+			gitRun(t, worktree, "add", "-f", "dist/keep.js")
+			gitRun(t, worktree, "commit", "-m", "force a build file in")
+		}},
+		{"a captured untracked file is committed", func() {
+			gitRun(t, worktree, "add", "notes.txt")
+			gitRun(t, worktree, "commit", "-m", "keep the notes")
+		}},
+	}
+	for i, step := range steps {
+		step.change()
+		kept, err := captureCheckpoint(ctx, worktree, "s1", fmt.Sprintf("t%d", i), "end")
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		fresh, err := writeCheckpoint(ctx, worktree, checkpointRef("s1", fmt.Sprintf("t%d", i), "fresh"), "", false)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got, want := treeOf(t, worktree, kept.oid), treeOf(t, worktree, fresh.oid); got != want {
+			t.Errorf("%s: kept-index tree differs from fresh:\nkept  %s\nfresh %s", step.name,
+				gitOut(t, worktree, "ls-tree", "-r", kept.oid), gitOut(t, worktree, "ls-tree", "-r", fresh.oid))
+		}
+	}
+}
+
+// The point of keeping the index: an untracked file an earlier snapshot read
+// is not read again until it changes. The person's index has no stat data for
+// it, so without the kept one every snapshot reads every untracked file.
+func TestKeptIndexRereadsOnlyChangedUntrackedFiles(t *testing.T) {
+	ctx := context.Background()
+	_, worktree, _ := gitRepo(t)
+	reads := filepath.Join(t.TempDir(), "reads")
+	gitRun(t, worktree, "config", "filter.probe.clean", "printf '%s\\n' %f >> '"+reads+"'; cat")
+	write(t, worktree, ".gitattributes", "*.txt filter=probe\n")
+	gitRun(t, worktree, "add", ".")
+	gitRun(t, worktree, "commit", "-m", "start")
+	past := time.Now().Add(-time.Hour)
+	for _, f := range []string{"stable.txt", "changed.txt"} {
+		write(t, worktree, f, "original\n")
+		if err := os.Chtimes(filepath.Join(worktree, f), past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	readsOf := func(turn string) []string {
+		t.Helper()
+		if err := os.WriteFile(reads, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := captureCheckpoint(ctx, worktree, "s1", turn, "end"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(reads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := strings.Fields(string(got))
+		slices.Sort(files)
+		return slices.Compact(files)
+	}
+
+	if got := readsOf("t1"); !slices.Contains(got, "stable.txt") {
+		t.Fatalf("first capture read %v, want stable.txt among them", got)
+	}
+	write(t, worktree, "changed.txt", "changed\n")
+	if got := readsOf("t2"); !slices.Equal(got, []string{"changed.txt"}) {
+		t.Errorf("second capture read %v, want only changed.txt", got)
+	}
+}
+
+// writeSized makes a file of size bytes without writing them: a sparse file
+// stats at its full size, which is all the cap looks at.
+func writeSized(t *testing.T, dir, name string, size int64) {
+	t.Helper()
+	write(t, dir, name, "")
+	if err := os.Truncate(filepath.Join(dir, name), size); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An untracked file over the cap is never read into a snapshot, and the card
+// names it only when the turn created or changed it.
+func TestOversizedUntrackedFilesAreSkippedAndReported(t *testing.T) {
+	ctx := context.Background()
+	_, wt, _ := gitRepo(t)
+	big := int64(maxSnapshotFileSize + 1)
+	writeSized(t, wt, "tracked.bin", big)
+	write(t, wt, "grows.log", "small\n")
+	gitRun(t, wt, "add", "tracked.bin")
+	gitRun(t, wt, "commit", "-m", "a big file the person chose to track")
+	writeSized(t, wt, "recordings/old.webm", big)
+
+	base, err := captureCheckpoint(ctx, wt, "s1", "t1", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The turn: a new recording, a log that grows past the cap, and a big
+	// tracked file edited. The old recording is left alone.
+	writeSized(t, wt, "recordings/new.webm", big+5)
+	writeSized(t, wt, "grows.log", big+7)
+	writeSized(t, wt, "tracked.bin", big+9)
+	end, err := captureCheckpoint(ctx, wt, "s1", "t1", "end")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tree := gitOut(t, wt, "ls-tree", "-r", "--name-only", end.oid)
+	for _, left := range []string{"recordings/old.webm", "recordings/new.webm", "grows.log"} {
+		if strings.Contains(tree, left) {
+			t.Errorf("%s is in the snapshot:\n%s", left, tree)
+		}
+	}
+	if !strings.Contains(tree, "tracked.bin") {
+		t.Errorf("the tracked big file was left out:\n%s", tree)
+	}
+
+	changes, err := diffCheckpoints(ctx, wt, base, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SkippedFile{{Path: "grows.log", Size: big + 7}, {Path: "recordings/new.webm", Size: big + 5}}
+	if !slices.Equal(changes.Skipped, want) {
+		t.Errorf("skipped = %v, want %v", changes.Skipped, want)
+	}
+	// The log is gone from the later snapshot, but not from the checkout.
+	paths := make([]string, 0, len(changes.Files))
+	for _, f := range changes.Files {
+		paths = append(paths, f.Path+":"+f.Status)
+	}
+	if !slices.Equal(paths, []string{"tracked.bin:modified"}) {
+		t.Errorf("files = %v, want only tracked.bin modified", paths)
+	}
+}
+
+// A kept index git will no longer read costs one slow snapshot, not the
+// turn's card.
+func TestUnreadableKeptIndexStartsAgain(t *testing.T) {
+	ctx := context.Background()
+	_, wt, _ := gitRepo(t)
+	write(t, wt, "notes.txt", "notes\n")
+	first, err := captureCheckpoint(ctx, wt, "s1", "t1", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := checkpointIndexPath(ctx, wt, "s1")
+	if err := os.WriteFile(index, []byte("not an index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index+".lock", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := captureCheckpoint(ctx, wt, "s1", "t1", "end")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if treeOf(t, wt, again.oid) != treeOf(t, wt, first.oid) {
+		t.Errorf("snapshot after starting again differs from the first")
 	}
 }

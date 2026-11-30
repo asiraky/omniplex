@@ -400,7 +400,7 @@ func TestRestoreCheckpointPutsBackExactlyTheBase(t *testing.T) {
 	gitRun(t, wt, "add", "staged.txt")
 	write(t, wt, "build.log", "old log\n")
 
-	if _, err := captureCheckpoint(ctx, wt, checkpointRef("th", "t1", "base")); err != nil {
+	if _, err := captureCheckpoint(ctx, wt, "th", "t1", "base"); err != nil {
 		t.Fatal(err)
 	}
 

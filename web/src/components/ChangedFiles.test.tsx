@@ -79,4 +79,45 @@ describe("ChangedFiles", () => {
     touched.rerender(wrap(<ChangedFiles diff={diff} turnNumber={2} latest={false} onOpenDiff={() => {}} />));
     expect(summary().getAttribute("aria-expanded")).toBe("true");
   });
+
+  describe("files too big to snapshot", () => {
+    const video = { path: "recordings/demo/raw.webm", size: 152_000_000 };
+    const note = () => screen.queryByText(/Too large to diff/);
+
+    it("draws a card of only skipped files as the note, with nothing to open", () => {
+      const onOpenDiff = vi.fn();
+      render(
+        <ChangedFiles
+          diff={{ turnId: "t3", files: [], additions: 0, deletions: 0, skipped: [video] }}
+          turnNumber={3}
+          latest
+          onOpenDiff={onOpenDiff}
+        />,
+      );
+      expect(note()).toBeTruthy();
+      const name = screen.getByTitle(video.path);
+      expect(name.textContent).toBe("raw.webm");
+      expect(screen.getByText(/152 MB/)).toBeTruthy();
+      expect(screen.queryByRole("button")).toBeNull();
+      fireEvent.click(name);
+      expect(onOpenDiff).not.toHaveBeenCalled();
+    });
+
+    it("notes skipped files under the changed ones, open or closed, without counting them", () => {
+      render(<ChangedFiles diff={{ ...diff, skipped: [video] }} turnNumber={2} latest={false} onOpenDiff={() => {}} />);
+      expect(summary().getAttribute("aria-expanded")).toBe("false");
+      expect(note()).toBeTruthy();
+      expect(screen.getByTitle(video.path)).toBeTruthy();
+
+      fireEvent.click(summary());
+      expect(summary().getAttribute("aria-expanded")).toBe("true");
+      expect(note()).toBeTruthy();
+      expect(fileButton("README.md")).toBeTruthy();
+    });
+
+    it("has no note when nothing was skipped", () => {
+      render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={() => {}} />);
+      expect(note()).toBeNull();
+    });
+  });
 });

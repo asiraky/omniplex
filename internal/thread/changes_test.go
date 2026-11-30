@@ -261,12 +261,12 @@ func turnFixture(t *testing.T) (*Manager, string, string) {
 		t.Fatal(err)
 	}
 	const turn = "0b6c1f9e-3d2a-4c55-9a8e-7f00c0ffee01"
-	if _, err := captureCheckpoint(ctx, meta.Cwd, checkpointRef(id, turn, "base")); err != nil {
+	if _, err := captureCheckpoint(ctx, meta.Cwd, id, turn, "base"); err != nil {
 		t.Fatal(err)
 	}
 	write(t, meta.Cwd, "keep.txt", "one\ntwo\nthree\nfour\nfive\n")
 	write(t, meta.Cwd, "turn-new.txt", "made\nduring\n")
-	if _, err := captureCheckpoint(ctx, meta.Cwd, checkpointRef(id, turn, "end")); err != nil {
+	if _, err := captureCheckpoint(ctx, meta.Cwd, id, turn, "end"); err != nil {
 		t.Fatal(err)
 	}
 	write(t, meta.Cwd, "new.txt", "fresh\nlater\n")
@@ -353,7 +353,7 @@ func TestTurnChangesExplainMissingSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A turn that was cut short has a start but no end.
-	if _, err := captureCheckpoint(ctx, meta.Cwd, checkpointRef(id, "half", "base")); err != nil {
+	if _, err := captureCheckpoint(ctx, meta.Cwd, id, "half", "base"); err != nil {
 		t.Fatal(err)
 	}
 	gitRun(t, meta.Cwd, "update-ref", "-d", checkpointRef(id, turn, "base"))
