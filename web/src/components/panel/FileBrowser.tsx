@@ -208,7 +208,9 @@ function FileView({ path, loadFile, line }: { path: string; loadFile: (path: str
               <td className="text-muted-foreground/50 w-[1%] min-w-10 pr-3 pl-2 text-right align-top select-none">
                 {i + 1}
               </td>
-              <td className="pr-3 break-words whitespace-pre-wrap">{text}</td>
+              {/* `anywhere`, not `break-word`: only it lets a table cell shrink below its
+                  longest token, so a long URL breaks instead of widening the table. */}
+              <td className="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</td>
             </tr>
           ))}
         </tbody>
