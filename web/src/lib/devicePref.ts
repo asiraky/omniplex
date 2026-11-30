@@ -12,6 +12,9 @@ export interface Pref {
   // Every mounted reader moves together, including ones in other tabs, so a
   // toggle never disagrees with what it controls on the same screen.
   listeners: Set<(value: boolean) => void>;
+  // A choice storage refused to keep. It holds for this page and outranks
+  // storage, so a reader mounted after a failed write agrees with the rest.
+  unsaved?: boolean;
   set: (value: boolean) => void;
 }
 
@@ -23,8 +26,10 @@ export function pref(key: string, fallback: boolean): Pref {
     set: (value) => {
       try {
         localStorage.setItem(key, value ? "1" : "0");
+        p.unsaved = undefined;
       } catch {
-        /* Not persisted. The choice still applies for this page. */
+        // Not persisted. The choice still applies for this page.
+        p.unsaved = value;
       }
       for (const listener of p.listeners) listener(value);
     },
@@ -33,6 +38,7 @@ export function pref(key: string, fallback: boolean): Pref {
 }
 
 function read(p: Pref): boolean {
+  if (p.unsaved !== undefined) return p.unsaved;
   try {
     const raw = localStorage.getItem(p.key);
     return raw === null ? p.fallback : raw === "1";
@@ -48,6 +54,8 @@ export function useBoolPref(p: Pref): [boolean, (value: boolean) => void] {
 
   useEffect(() => {
     p.listeners.add(setValue);
+    // A set between this reader's render and now reached no listener of its.
+    setValue(read(p));
     const onStorage = (e: StorageEvent) => {
       // A null key is another tab clearing storage outright.
       if (e.key === p.key || e.key === null) setValue(read(p));

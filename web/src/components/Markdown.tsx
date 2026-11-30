@@ -1,13 +1,14 @@
 import type { Element, Text } from "hast";
 import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
 import { lazy, memo, Suspense, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 
 import { useCopy } from "~/lib/clipboard";
 import { fileIconFor } from "~/lib/fileIcons";
 import { closeOpenFence, splitMarkdownBlocks } from "~/lib/markdownBlocks";
 import { CHAT_PLUGINS, DOCUMENT_PLUGINS } from "~/lib/markdownPlugins";
-import { useCodeWrap } from "~/lib/markdownPrefs";
+import { codePreClass, useCodeWrap } from "~/lib/markdownPrefs";
 import { useOpenPath } from "~/lib/openPath";
 import { detectPath } from "~/lib/paths";
 import { cn } from "~/lib/utils";
@@ -31,6 +32,12 @@ function codeLang(node: Element | undefined): string {
   return list.find((c) => c.startsWith("language-"))?.slice("language-".length) ?? "";
 }
 
+// 24px to sit in the code block's header; on touch each takes taps across
+// 44px tall and 40px wide, clipped at the block's edge. 40, not 44: the next
+// button along is 8px to its right.
+const HEADER_BUTTON =
+  "hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:40px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2";
+
 function CopyButton({ text }: { text: string }) {
   const { copied, copy } = useCopy();
 
@@ -39,33 +46,45 @@ function CopyButton({ text }: { text: string }) {
       type="button"
       onClick={() => void copy(text)}
       aria-label={copied ? "Copied" : "Copy code"}
-      // 24px to sit in the code block's header; on touch it takes taps
-      // across 44px tall and 40px wide, clipped at the block's edge. 40, not
-      // 44: in a diagram's header the expand button is 8px to its right.
-      className="text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:40px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2"
+      className={cn(HEADER_BUTTON, "text-muted-foreground")}
     >
       {copied ? <CheckIcon className="text-success size-3" /> : <CopyIcon className="size-3" />}
     </button>
   );
 }
 
-// The device-wide preference, not this block's: flipping it here flips every
-// code block on every screen, the same switch as in Settings.
-function WrapButton() {
-  const [wrap, setWrap] = useCodeWrap();
+// The nearest ancestor that scrolls vertically, or the page.
+function scrollerOf(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
 
+/**
+ * The device-wide preference, not this block's: flipping it here flips every
+ * code block on every screen, the same switch as in Settings. Every block
+ * above reflows with it, so the tapped button is held where it was on screen
+ * rather than left to jump by however much those blocks grew or shrank.
+ */
+function WrapButton({ wrap, setWrap }: { wrap: boolean; setWrap: (wrap: boolean) => void }) {
   return (
     <button
       type="button"
-      onClick={() => setWrap(!wrap)}
+      onClick={(e) => {
+        const button = e.currentTarget;
+        const before = button.getBoundingClientRect().top;
+        flushSync(() => setWrap(!wrap));
+        const moved = button.getBoundingClientRect().top - before;
+        if (!moved) return;
+        const scroller = scrollerOf(button);
+        if (scroller) scroller.scrollTop += moved;
+        else window.scrollBy(0, moved);
+      }}
       aria-label="Wrap long lines"
       aria-pressed={wrap}
       title={wrap ? "Wrapping long lines" : "Wrap long lines"}
-      // As Copy, with taps 40px wide: Copy sits 8px to its right.
-      className={cn(
-        "hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:40px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2",
-        wrap ? "text-foreground bg-accent/60" : "text-muted-foreground",
-      )}
+      className={cn(HEADER_BUTTON, wrap ? "text-foreground bg-accent/60" : "text-muted-foreground")}
     >
       <WrapTextIcon className="size-3" />
     </button>
@@ -76,24 +95,15 @@ function WrapButton() {
 // rendered DOM alone no longer says it is code, or that it is a diagram.
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const mermaid = lang.toLowerCase() === "mermaid";
-  const [wrap] = useCodeWrap();
+  const [wrap, setWrap] = useCodeWrap();
   const source = (
     <div data-speak-as="code-block" className="bg-muted/60 my-2 overflow-hidden rounded-lg border">
       <div className="text-muted-foreground flex items-center gap-2 border-b px-2.5 py-1">
         <span className="min-w-0 flex-1 truncate font-mono text-[10px]">{lang || "text"}</span>
-        <WrapButton />
+        <WrapButton wrap={wrap} setWrap={setWrap} />
         <CopyButton text={code} />
       </div>
-      {/* Wrapped, a token longer than the line (a URL, a hash) breaks
-          anywhere rather than pushing the block wider than its column. */}
-      <pre
-        className={cn(
-          "p-2.5 font-mono text-[12px] leading-relaxed",
-          wrap
-            ? "whitespace-pre-wrap [overflow-wrap:anywhere]"
-            : "scroll-thin overflow-x-auto overscroll-x-contain",
-        )}
-      >
+      <pre className={codePreClass(wrap)}>
         <code>{code}</code>
       </pre>
     </div>
@@ -101,7 +111,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   return mermaid ? (
     <div data-speak-as="diagram" className="contents">
       <Suspense fallback={source}>
-        <MermaidDiagram code={code} copyButton={<CopyButton text={code} />} />
+        <MermaidDiagram code={code} copyButton={<CopyButton text={code} />} wrap={wrap} />
       </Suspense>
     </div>
   ) : source;

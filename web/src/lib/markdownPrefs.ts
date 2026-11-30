@@ -9,3 +9,14 @@ const CODE_WRAP = pref("omniplex.markdownCodeWrap", true);
 export function useCodeWrap(): [boolean, (wrap: boolean) => void] {
   return useBoolPref(CODE_WRAP);
 }
+
+/**
+ * A code block's `pre`, wrapped or scrolling sideways. Wrapped, a token longer
+ * than the line (a URL, a hash) breaks anywhere rather than pushing the block
+ * wider than its column.
+ */
+export function codePreClass(wrap: boolean): string {
+  return wrap
+    ? "p-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]"
+    : "scroll-thin overflow-x-auto overscroll-x-contain p-2.5 font-mono text-[12px] leading-relaxed";
+}
