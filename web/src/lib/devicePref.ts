@@ -57,8 +57,12 @@ export function useBoolPref(p: Pref): [boolean, (value: boolean) => void] {
     // A set between this reader's render and now reached no listener of its.
     setValue(read(p));
     const onStorage = (e: StorageEvent) => {
-      // A null key is another tab clearing storage outright.
-      if (e.key === p.key || e.key === null) setValue(read(p));
+      // A null key is another tab clearing storage outright. Either way that
+      // tab's write is newer than a choice this page could not save.
+      if (e.key === p.key || e.key === null) {
+        p.unsaved = undefined;
+        setValue(read(p));
+      }
     };
     window.addEventListener("storage", onStorage);
     return () => {

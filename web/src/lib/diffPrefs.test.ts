@@ -46,6 +46,13 @@ describe("diff preferences", () => {
     act(() => a.result.current[1](true));
     const later = renderHook(() => useDiffSplit());
     expect(later.result.current[0]).toBe(true);
+
+    // Another tab's write is newer than the choice this page could not keep.
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "omniplex.diffSplit" }));
+    });
+    expect(a.result.current[0]).toBe(false);
+    expect(later.result.current[0]).toBe(false);
     // A write that lands clears it, so no later test inherits this page's choice.
     vi.restoreAllMocks();
     act(() => a.result.current[1](false));

@@ -33,10 +33,10 @@ function codeLang(node: Element | undefined): string {
 }
 
 // 24px to sit in the code block's header; on touch each takes taps across
-// 44px tall and 40px wide, clipped at the block's edge. 40, not 44: the next
-// button along is 8px to its right.
+// 44px tall and 32px wide, clipped at the block's edge. 32, not 44: Wrap and
+// Copy sit 32px apart centre to centre, so their tap areas meet, not overlap.
 const HEADER_BUTTON =
-  "hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:40px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2";
+  "hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring hit-44 relative flex size-6 [--hit-w:32px] shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2";
 
 function CopyButton({ text }: { text: string }) {
   const { copied, copy } = useCopy();
@@ -73,11 +73,17 @@ function WrapButton({ wrap, setWrap }: { wrap: boolean; setWrap: (wrap: boolean)
       type="button"
       onClick={(e) => {
         const button = e.currentTarget;
+        const scroller = scrollerOf(button);
+        // At the bottom, a transcript's pin holds the view, and a move from
+        // here would read to it as the reader scrolling away.
+        if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2) {
+          setWrap(!wrap);
+          return;
+        }
         const before = button.getBoundingClientRect().top;
         flushSync(() => setWrap(!wrap));
         const moved = button.getBoundingClientRect().top - before;
         if (!moved) return;
-        const scroller = scrollerOf(button);
         if (scroller) scroller.scrollTop += moved;
         else window.scrollBy(0, moved);
       }}
