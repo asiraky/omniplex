@@ -12,9 +12,9 @@ import (
 
 // ErrBadPosition refuses a position that cannot be ordered. JSON cannot carry
 // NaN or Inf, but a value that compares false against everything would leave
-// the thread with no place in the list, so it is checked here rather than
-// trusted to the wire.
-var ErrBadPosition = errors.New("a thread position must be a finite number")
+// the thread or agent with no place in the list, so it is checked here
+// rather than trusted to the wire.
+var ErrBadPosition = errors.New("a position must be a finite number")
 
 // SetThreadPosition moves one thread in the user's order. The client sends
 // the midpoint of the neighbours it was dropped between, so one move is one

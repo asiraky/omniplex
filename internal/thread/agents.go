@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -400,6 +401,38 @@ func (m *Manager) ArchiveAgent(ctx context.Context, id string) error {
 		}
 	}
 	if err := m.store.ArchiveAgent(ctx, id); err != nil {
+		return err
+	}
+	m.notifyAgents()
+	return nil
+}
+
+// SetAgentPinned pins an agent among the pinned threads, or unpins it. Pure
+// sidebar metadata like a thread's pin: one row and the agents broadcast,
+// nothing near the live thread or its harness. lockAgent is not taken, as
+// it can be held across a thread start; an archive landing between the check
+// and the write pins an agent nobody lists, which is harmless.
+func (m *Manager) SetAgentPinned(ctx context.Context, id string, pinned bool) error {
+	if _, err := m.liveAgent(ctx, id); err != nil {
+		return err
+	}
+	if err := m.store.SetAgentPinned(ctx, id, pinned); err != nil {
+		return err
+	}
+	m.notifyAgents()
+	return nil
+}
+
+// SetAgentPosition moves an agent in the user's order, which threads share,
+// on the same terms as SetAgentPinned.
+func (m *Manager) SetAgentPosition(ctx context.Context, id string, position float64) error {
+	if math.IsNaN(position) || math.IsInf(position, 0) {
+		return ErrBadPosition
+	}
+	if _, err := m.liveAgent(ctx, id); err != nil {
+		return err
+	}
+	if err := m.store.SetAgentPosition(ctx, id, position); err != nil {
 		return err
 	}
 	m.notifyAgents()

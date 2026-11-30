@@ -15,6 +15,7 @@ func TestOnlyPolledReadsSkipTheCommandLedger(t *testing.T) {
 		"resolve_permission", "cancel",
 		"set_thread_pinned", "rename_thread", "set_thread_position",
 		"add_project", "delete_project",
+		"set_agent_pinned", "set_agent_position",
 	} {
 		if pollingCommand(mutation) {
 			t.Fatalf("%q changes something and must keep its replay guarantee", mutation)

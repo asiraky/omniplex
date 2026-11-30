@@ -22,6 +22,8 @@ var agentCommands = map[string]bool{
 	"agent_preamble":      true,
 	"agent_log":           true,
 	"agent_compaction":    true,
+	"set_agent_pinned":    true,
+	"set_agent_position":  true,
 }
 
 // agentReadCommand reports the agent commands that only read. They skip the
@@ -42,6 +44,16 @@ type agentArgs struct {
 type saveAgentArgs struct {
 	AgentID string `json:"agentId"`
 	thread.AgentPatch
+}
+
+type setAgentPinnedArgs struct {
+	AgentID string `json:"agentId"`
+	Pinned  bool   `json:"pinned"`
+}
+
+type setAgentPositionArgs struct {
+	AgentID  string  `json:"agentId"`
+	Position float64 `json:"position"`
 }
 
 type agentNewThreadArgs struct {
@@ -131,6 +143,32 @@ func (s *Server) agentCommand(ctx context.Context, name string, raw json.RawMess
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+
+	case "set_agent_pinned":
+		a, err := decode[setAgentPinnedArgs](raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := needAgent(a.AgentID); err != nil {
+			return nil, err
+		}
+		if err := mgr.SetAgentPinned(ctx, a.AgentID, a.Pinned); err != nil {
+			return nil, err
+		}
+		return map[string]any{"pinned": a.Pinned}, nil
+
+	case "set_agent_position":
+		a, err := decode[setAgentPositionArgs](raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := needAgent(a.AgentID); err != nil {
+			return nil, err
+		}
+		if err := mgr.SetAgentPosition(ctx, a.AgentID, a.Position); err != nil {
+			return nil, err
+		}
+		return map[string]any{"position": a.Position}, nil
 
 	case "agent_new_thread":
 		a, err := decode[agentNewThreadArgs](raw)

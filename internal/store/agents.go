@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS agents (
   restart_pending INTEGER NOT NULL DEFAULT 0,
   log_version     INTEGER NOT NULL DEFAULT 0,
   raw_log         INTEGER NOT NULL DEFAULT 0,
+  pinned          INTEGER NOT NULL DEFAULT 0,
+  position        REAL NOT NULL DEFAULT 0,
   created_at      INTEGER NOT NULL,
   archived_at     INTEGER NOT NULL DEFAULT 0
 );
@@ -120,10 +122,17 @@ type Agent struct {
 	// changed, so a client knows to read the log again.
 	LogVersion int64 `json:"logVersion"`
 	// Epoch is how many times the live thread has compacted.
-	Epoch      int   `json:"epoch"`
-	RawLog     bool  `json:"rawLog,omitempty"`
-	CreatedAt  int64 `json:"createdAt"`
-	ArchivedAt int64 `json:"-"`
+	Epoch  int  `json:"epoch"`
+	RawLog bool `json:"rawLog,omitempty"`
+	// Pinned puts the agent in the sidebar's Pinned section, among the
+	// pinned threads. Like a thread's pin it is the user's marker only.
+	Pinned bool `json:"pinned,omitempty"`
+	// Position is the agent's place in the user's sidebar order, in the same
+	// number space as threads' (ThreadMeta.Position), so a pinned agent can
+	// sit between two pinned threads. Never omitted: zero is a place.
+	Position   float64 `json:"position"`
+	CreatedAt  int64   `json:"createdAt"`
+	ArchivedAt int64   `json:"-"`
 }
 
 // AgentRevision is one saved version of an agent's prompt or compaction
@@ -171,14 +180,39 @@ type ArchivedAgentThread struct {
 }
 
 func (s *Store) initAgents() error {
-	_, err := s.db.Exec(agentsSchema)
-	return err
+	if _, err := s.db.Exec(agentsSchema); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`ALTER TABLE agents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
+	}
+	// position with its backfill in one transaction, as threads' is: the
+	// duplicate column is the only "already done" signal, so a crash between
+	// the two would otherwise skip the backfill forever. Ranked oldest first,
+	// the order the list had before the user could arrange it.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE agents ADD COLUMN position REAL NOT NULL DEFAULT 0`); err != nil {
+		if strings.Contains(err.Error(), "duplicate column name") {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE agents SET position = (
+		SELECT COUNT(*) FROM agents a
+		WHERE a.created_at < agents.created_at OR (a.created_at = agents.created_at AND a.id < agents.id))`); err != nil {
+		return fmt.Errorf("backfill position: %w", err)
+	}
+	return tx.Commit()
 }
 
 // agentColumns reads an agent with its derived numbers. The epoch counts the
 // live thread's compactions; epoch 0 is not one.
 const agentColumns = `a.id, a.project_id, a.name, a.harness, a.instance, a.model, a.effort, a.mode, a.folder_id, a.workspace,
-	a.compact_at, a.kickoff, a.thread_id, a.live_prompt_rev, a.live_compact_rev, a.restart_pending, a.log_version, a.raw_log, a.created_at, a.archived_at,
+	a.compact_at, a.kickoff, a.thread_id, a.live_prompt_rev, a.live_compact_rev, a.restart_pending, a.log_version, a.raw_log, a.pinned, a.position, a.created_at, a.archived_at,
 	COALESCE((SELECT MAX(n) FROM agent_revisions r WHERE r.agent_id = a.id AND r.kind = 'prompt'), 0),
 	COALESCE((SELECT MAX(n) FROM agent_revisions r WHERE r.agent_id = a.id AND r.kind = 'compact'), 0),
 	COALESCE((SELECT MAX(epoch) FROM compactions c WHERE c.thread_id = a.thread_id AND a.thread_id != ''), 0)`
@@ -186,7 +220,7 @@ const agentColumns = `a.id, a.project_id, a.name, a.harness, a.instance, a.model
 func scanAgent(sc interface{ Scan(...any) error }) (Agent, error) {
 	var a Agent
 	err := sc.Scan(&a.ID, &a.ProjectID, &a.Name, &a.Harness, &a.Instance, &a.Model, &a.Effort, &a.Mode, &a.FolderID, &a.Workspace,
-		&a.CompactAt, &a.Kickoff, &a.ThreadID, &a.LivePromptRev, &a.LiveCompactRev, &a.RestartPending, &a.LogVersion, &a.RawLog, &a.CreatedAt, &a.ArchivedAt,
+		&a.CompactAt, &a.Kickoff, &a.ThreadID, &a.LivePromptRev, &a.LiveCompactRev, &a.RestartPending, &a.LogVersion, &a.RawLog, &a.Pinned, &a.Position, &a.CreatedAt, &a.ArchivedAt,
 		&a.PromptRev, &a.CompactRev, &a.Epoch)
 	return a, err
 }
@@ -206,6 +240,15 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent, prompt, compact, compa
 		a.Workspace = "local"
 	}
 	now := proto.NowMillis()
+	// A new agent lands above every thread and agent, as a new thread does
+	// (CreateThread): the private threads' top is read first, the rest
+	// inside the INSERT.
+	floor := 1.0
+	if s.mem != nil {
+		if err := s.mem.db.QueryRowContext(ctx, `SELECT `+topPosition).Scan(&floor); err != nil {
+			return Agent{}, err
+		}
+	}
 	s.mu.Lock()
 	err := func() error {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -221,9 +264,9 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent, prompt, compact, compa
 			return fmt.Errorf("%w: project %s", ErrNotFound, a.ProjectID)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO agents (id, project_id, name, harness, instance, model, effort, mode, folder_id, workspace, compact_at, kickoff, raw_log, created_at)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			a.ID, a.ProjectID, a.Name, a.Harness, a.Instance, a.Model, a.Effort, a.Mode, a.FolderID, a.Workspace, a.CompactAt, a.Kickoff, a.RawLog, now); err != nil {
+			`INSERT INTO agents (id, project_id, name, harness, instance, model, effort, mode, folder_id, workspace, compact_at, kickoff, raw_log, pinned, created_at, position)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT MIN(`+topPosition+`, ?) - 1))`,
+			a.ID, a.ProjectID, a.Name, a.Harness, a.Instance, a.Model, a.Effort, a.Mode, a.FolderID, a.Workspace, a.CompactAt, a.Kickoff, a.RawLog, a.Pinned, now, floor); err != nil {
 			return err
 		}
 		for _, r := range []struct{ kind, body, reason string }{{RevisionPrompt, prompt, "Initial brief"}, {RevisionCompact, compact, compactReason}} {
@@ -251,10 +294,10 @@ func (s *Store) Agent(ctx context.Context, id string) (Agent, error) {
 	return a, err
 }
 
-// ListAgents returns every agent not archived, oldest first, which is the
-// order the sidebar lists them in.
+// ListAgents returns every agent not archived in the user's order, the
+// tiebreak the same as threads'.
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+agentColumns+` FROM agents a WHERE a.archived_at = 0 ORDER BY a.created_at, a.id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentColumns+` FROM agents a WHERE a.archived_at = 0 ORDER BY a.position ASC, a.created_at DESC, a.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -367,6 +410,17 @@ func (s *Store) SetAgentLiveSettings(ctx context.Context, threadID string, model
 // ArchiveAgent takes an agent out of the list. Its rows stay.
 func (s *Store) ArchiveAgent(ctx context.Context, id string) error {
 	return s.execOne(ctx, `UPDATE agents SET archived_at=? WHERE id=? AND archived_at = 0`, proto.NowMillis(), id)
+}
+
+// SetAgentPinned pins an agent to the sidebar's Pinned section, or unpins it.
+func (s *Store) SetAgentPinned(ctx context.Context, id string, pinned bool) error {
+	return s.execOne(ctx, `UPDATE agents SET pinned=? WHERE id=?`, pinned, id)
+}
+
+// SetAgentPosition moves one agent in the user's order: the caller has
+// worked out the midpoint of its new neighbours, so it is one row written.
+func (s *Store) SetAgentPosition(ctx context.Context, id string, position float64) error {
+	return s.execOne(ctx, `UPDATE agents SET position=? WHERE id=?`, position, id)
 }
 
 // SetAgentThread records the agent's live thread; "" for none. A restart
