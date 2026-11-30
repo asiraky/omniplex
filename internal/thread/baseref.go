@@ -317,6 +317,54 @@ func trackRemote(ctx context.Context, root, base, remote string, res baseResolut
 	return res, nil
 }
 
+// adoptRemoteBranch makes a requested branch that lives only on a remote into a
+// local branch tracking it, and returns a note for the workspace card when it
+// did. Whatever makes the worktree next — omniplex itself, a compatibility hook
+// or a contract hook — then finds a branch to check out, where otherwise each
+// would create a new one from the base and quietly fork the work already
+// pushed. It is done once, here, rather than taught to every hook. Unlike a
+// base, the branch is meant to track its remote namesake: it is that branch.
+//
+// Nothing here can fail a provision. A branch on no remote, an unreachable
+// remote, or a name that reads as a git option all leave things as they were,
+// and the branch is created from the base as it always was.
+func adoptRemoteBranch(ctx context.Context, root, branch string) string {
+	if branch == "" || strings.HasPrefix(branch, "-") || hasLocalBranch(ctx, root, branch) {
+		return ""
+	}
+	names := remotes(ctx, root)
+	fetched := false
+	remote := remoteHolding(ctx, root, branch, names)
+	if remote != "" {
+		// Already known here, but perhaps from long ago; the worktree should
+		// start where the remote is now.
+		fetchBranch(ctx, root, remote, branch, baseRefreshTimeout)
+	} else {
+		for _, r := range originFirst(names) {
+			if fetchBranch(ctx, root, r, branch, baseFetchTimeout) && hasRemoteRef(ctx, root, r+"/"+branch) {
+				remote, fetched = r, true
+				break
+			}
+		}
+	}
+	if remote == "" {
+		return ""
+	}
+	start := remote + "/" + branch
+	unlock := lockRepo(ctx, root)
+	// Another provision may have made it while this one was fetching.
+	created := hasLocalBranch(ctx, root, branch) || gitOK(ctx, root, "branch", "--track", branch, start)
+	unlock()
+	if !created {
+		return fmt.Sprintf("branch %q is on %q but a local branch could not be made from it; starting a new one from the base", branch, remote)
+	}
+	verb := "found on"
+	if fetched {
+		verb = "fetched from"
+	}
+	return fmt.Sprintf("branch %q was %s %q; checking it out", branch, verb, remote)
+}
+
 // fetchBranch updates one remote-tracking ref from its remote, within timeout.
 // The repository lock is held for the fetch alone: it writes refs another
 // provision may be writing too, and nothing else may run under the lock.

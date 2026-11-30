@@ -67,6 +67,11 @@ func (m *Manager) provision(meta store.ThreadMeta, f project.Folder, a *Actor) {
 		base = f.Path
 	}
 	result := provisionResult{Cwd: base, Branch: meta.Branch}
+	// Only a branch the caller named can already exist somewhere; an
+	// auto-named one is new by construction and must not pay for a fetch.
+	if meta.WorkspaceMode == "managed" && meta.Branch != "" {
+		emitNote(ctx, a, adoptRemoteBranch(ctx, f.Path, meta.Branch))
+	}
 	if meta.ProvisionScript != "" {
 		var err error
 		result, err = m.runProvisionHook(ctx, meta, f, a)
@@ -334,15 +339,15 @@ func (m *Manager) resolveBase(ctx context.Context, meta store.ThreadMeta, f proj
 	if err != nil {
 		return res, err
 	}
-	emitBaseNote(ctx, a, res)
+	emitNote(ctx, a, res.Note)
 	return res, nil
 }
 
-func emitBaseNote(ctx context.Context, a *Actor, res baseResolution) {
-	if a == nil || res.Note == "" {
+func emitNote(ctx context.Context, a *Actor, note string) {
+	if a == nil || note == "" {
 		return
 	}
-	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceHookOutput, proto.WorkspaceHookOutputPayload{Hook: "provision", Stream: "stdout", Chunk: "note: " + res.Note + "\n"}))
+	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceHookOutput, proto.WorkspaceHookOutputPayload{Hook: "provision", Stream: "stdout", Chunk: "note: " + note + "\n"}))
 }
 
 // workspaceTarget names the thread's branch and the readable directory its
@@ -618,8 +623,9 @@ func writeJSON(path string, v any) error {
 // cleanup releases a thread. removeWorktree decides whether the checkout on
 // disk goes with it; nothing infers that from the workspace mode any more,
 // because the mode says who created the directory and not whether the user
-// wants it gone.
-func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, purge, removeWorktree bool) {
+// wants it gone. What it did is returned for a caller that waits; one that
+// runs it in the background has the thread's events and the log instead.
+func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, purge, removeWorktree bool) (Teardown, error) {
 	ctx := context.Background()
 	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupStarted, map[string]any{"purge": purge, "removeWorktree": removeWorktree}))
 	_ = m.store.SetPhase(ctx, meta.ID, "cleaning")
@@ -639,17 +645,19 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 	// script; running that script would be running a worktree-teardown hook
 	// over the directory the user works in.
 	var err error
+	var done Teardown
 	// The caller checked this before starting; teardown runs outside its lock,
 	// so it is checked again here, as late as it can be. A thread that moved
 	// in while this one was shutting down keeps its files.
 	if removeWorktree && meta.WorkspaceMode != "local" {
 		if holder, shared := m.otherThreadIn(ctx, meta.ID, meta.Cwd); shared {
 			m.logf("keeping %s: %q is still there", meta.Cwd, holder)
-			removeWorktree = false
+			removeWorktree, done.KeptFor = false, holder
 		}
 	}
 	stage := "deprovision"
 	if removeWorktree && meta.WorkspaceMode != "local" {
+		done.Removed = true
 		if meta.DeprovisionScript != "" {
 			err = m.runDeprovisionHook(ctx, meta, f, a)
 		} else {
@@ -667,7 +675,7 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 		}
 		_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupFailed, proto.WorkspaceFailedPayload{Hook: stage, Error: err.Error()}))
 		m.notifyList()
-		return
+		return Teardown{}, fmt.Errorf("%w: %s: %v", ErrCleanupFailed, stage, err)
 	}
 	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupFinished, map[string]any{}))
 	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceReleased, map[string]any{}))
@@ -690,6 +698,7 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 	}
 	m.lifecycle.Unlock()
 	m.notifyList()
+	return done, nil
 }
 
 func (m *Manager) runDeprovisionHook(ctx context.Context, meta store.ThreadMeta, f project.Folder, a *Actor) error {
