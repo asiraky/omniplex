@@ -52,7 +52,7 @@ describe("placeSends", () => {
 
   it("draws an unanswered send on an idle thread as a bubble", () => {
     const a = send("a");
-    const placed = placeSends([a], { phase: "idle", items: [], queuedPrompts: [] });
+    const placed = placeSends([a], { phase: "idle", items: [], turns: [], queuedPrompts: [] });
     expect(placed.bubbles).toEqual([a]);
     expect(placed.cards).toEqual([]);
     expect(placed.landed).toEqual([]);
@@ -61,7 +61,7 @@ describe("placeSends", () => {
   it("draws it as a queued card while a turn runs or the thread is still being set up", () => {
     const a = send("a");
     for (const phase of ["turn", "provisioning", "creating"] as const) {
-      const placed = placeSends([a], { phase, items: [], queuedPrompts: [] });
+      const placed = placeSends([a], { phase, items: [], turns: [], queuedPrompts: [] });
       expect(placed.cards).toEqual([a]);
       expect(placed.bubbles).toEqual([]);
     }
@@ -74,17 +74,33 @@ describe("placeSends", () => {
     const placed = placeSends([a, b, c], {
       phase: "idle",
       items: [userItem("prompt:t1", "a"), userItem("prompt:t2")],
+      turns: [],
       queuedPrompts: [queued("q1", "b"), queued("q2")],
     });
     expect(placed.bubbles).toEqual([c]);
     expect(placed.landed).toEqual([a, b]);
   });
 
+  it("holds a send still waiting on its answer whose copy ran into a failed turn, for the failure on its way", () => {
+    const waiting = send("a");
+    const acked = send("b", "acked");
+    const failedTurn = { id: "t1", done: true, stopReason: "error" } as Turn;
+    const placed = placeSends([waiting, acked], {
+      phase: "idle",
+      items: [{ ...userItem("prompt:t1", "a"), turnId: "t1" }, { ...userItem("prompt:t2", "b"), turnId: "t1" }],
+      turns: [failedTurn],
+      queuedPrompts: [],
+    });
+    expect(placed.bubbles).toEqual([]);
+    expect(placed.cards).toEqual([]);
+    expect(placed.landed).toEqual([acked]);
+  });
+
   it("draws only the first unanswered send on an idle thread as a bubble, and queues the rest", () => {
     const a = send("a");
     const b = send("b");
     const c = send("c");
-    const placed = placeSends([a, b, c], { phase: "idle", items: [], queuedPrompts: [] });
+    const placed = placeSends([a, b, c], { phase: "idle", items: [], turns: [], queuedPrompts: [] });
     expect(placed.bubbles).toEqual([a]);
     expect(placed.cards).toEqual([b, c]);
   });

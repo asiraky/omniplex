@@ -53,11 +53,11 @@ export function AttachingSends({
   fallback,
 }: {
   outbox: Outbox;
-  threadId: string;
+  threadId: string | null;
   fallback: ReactNode;
 }) {
   const sends = useSends(outbox, threadId);
-  if (sends.length === 0) return fallback;
+  if (!threadId || sends.length === 0) return fallback;
   return (
     <div aria-busy="true" className="flex min-h-0 flex-1 flex-col">
       <SentPrompts sends={sends} threadId={threadId} style={{ paddingBottom: ATTACHING_RESERVE }} />

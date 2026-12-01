@@ -10,6 +10,7 @@ import type { CardEdits, CardOutcome, ComposerItem, Delivery, ThreadState } from
 
 import { prependDraft } from "./draftStore";
 import type { OutboxSend } from "./outbox";
+import { landedCopy, ranIntoError } from "./sendLanding";
 import type { ComposerDrafts } from "./useComposerDrafts";
 import type { Wire } from "./useWire";
 
@@ -115,13 +116,51 @@ export function useThreadCommands({
   const retryId = useCallback(
     ({ threadId, commandId }: OutboxSend) => {
       const state = threadStore.get();
-      if (state?.threadId !== threadId) return commandId;
-      const item = state.items.find((it) => it.commandId === commandId);
-      const turn = item?.turnId ? state.turns.find((t) => t.id === item.turnId) : undefined;
-      return turn?.done && turn.stopReason === "error" ? uuid() : commandId;
+      return state?.threadId === threadId && ranIntoError(state, commandId) ? uuid() : commandId;
     },
     [threadStore],
   );
+
+  // A send that failed for want of an answer may have reached the server all
+  // the same: the connection died after it arrived. Once the thread shows the
+  // server's copy, the failure was wrong, so its note goes and its text comes
+  // back out of the composer, leaving the copy as the one thing on screen.
+  // Not one the harness refused: that failure stands.
+  useEffect(() => {
+    // Each goes out of the composer while the ones before it are still in
+    // the outbox, as the composer counts them. Dropping one tells the outbox's
+    // listeners, this among them, at once: that call has nothing to do.
+    let busy = false;
+    const check = () => {
+      const state = threadStore.get();
+      if (busy || !state) return;
+      const wrong = outbox
+        .get()
+        .filter(
+          (e) =>
+            e.threadId === state.threadId &&
+            e.status === "failed" &&
+            landedCopy(state, e.commandId) &&
+            !ranIntoError(state, e.commandId),
+        );
+      busy = true;
+      try {
+        for (const e of wrong) {
+          withdrawFailedSend(e);
+          outbox.drop(e.commandId);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    check();
+    const offState = threadStore.subscribe(check);
+    const offOutbox = outbox.subscribe(check);
+    return () => {
+      offState();
+      offOutbox();
+    };
+  }, [outbox, threadStore, withdrawFailedSend]);
 
   // A send the last page never heard back about goes again, under its id:
   // the server's ledger replays its result if it did arrive, and runs it if

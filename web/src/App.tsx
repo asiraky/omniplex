@@ -725,7 +725,7 @@ export function App() {
                 onAddAccount={addAccount}
                 dictate={wire.hasElevenLabsKey}
               />
-            ) : activeId ? (
+            ) : (
               // A new thread's first message stays on screen while it attaches.
               <AttachingSends
                 outbox={store.outbox}
@@ -733,20 +733,12 @@ export function App() {
                 fallback={
                   <EmptyState
                     restoring={nav.restoring}
-                    attaching
+                    attaching={!!activeId}
                     hasThreads={threads.length > 0}
                     onNewThreadIn={newThreadIn}
                     onNew={startBlank}
                   />
                 }
-              />
-            ) : (
-              <EmptyState
-                restoring={nav.restoring}
-                attaching={false}
-                hasThreads={threads.length > 0}
-                onNewThreadIn={newThreadIn}
-                onNew={startBlank}
               />
             )}
           </main>

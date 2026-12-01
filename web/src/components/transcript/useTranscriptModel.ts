@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
+import { ranIntoError } from "~/app/sendLanding";
 import type { Item, QueuedPrompt } from "~/protocol";
 import { buildRows, promptKey, reuseRows, sendRow, type LocalSend, type Row } from "~/rows";
 
@@ -28,7 +29,9 @@ const NO_SENDS: readonly LocalSend[] = [];
 /**
  * The prompts this client sent, split by where they stand. One whose
  * commandId is on an item or a queued prompt has `landed`: the server's copy
- * draws it now. The rest draw from the outbox, where the server will put
+ * draws it now, and the outbox can let it go. All but one that is still
+ * waiting on its answer in a turn the harness refused (ranIntoError): that
+ * one's failure is on its way, and it is held for it. The rest draw from the outbox, where the server will put
  * them: an idle thread starts a turn with its first prompt, so that one is
  * the prompt at the tail (`bubbles`); anything else, a later send, a running
  * turn or a harness still being got ready, queues it, so as a queued card
@@ -36,7 +39,7 @@ const NO_SENDS: readonly LocalSend[] = [];
  */
 export function placeSends(
   sends: readonly LocalSend[],
-  state: Pick<TranscriptState, "phase" | "items" | "queuedPrompts">,
+  state: Pick<TranscriptState, "phase" | "items" | "turns" | "queuedPrompts">,
 ) {
   if (sends.length === 0) return { bubbles: NO_SENDS, cards: NO_SENDS, landed: NO_SENDS };
   const seen = new Set<string>();
@@ -44,7 +47,10 @@ export function placeSends(
   for (const q of state.queuedPrompts ?? []) if (q.commandId) seen.add(q.commandId);
   const shown: LocalSend[] = [];
   const found: LocalSend[] = [];
-  for (const s of sends) (seen.has(s.commandId) ? found : shown).push(s);
+  for (const s of sends) {
+    if (!seen.has(s.commandId)) shown.push(s);
+    else if (s.status !== "pending" || !ranIntoError(state, s.commandId)) found.push(s);
+  }
   const landed = found.length ? found : NO_SENDS;
   if (shown.length === 0) return { bubbles: NO_SENDS, cards: NO_SENDS, landed };
   // Only the first send starts a turn on an idle thread; any sent after it
@@ -111,10 +117,10 @@ export function useTranscriptModel(
   /** What this client sent to the thread that the outbox still holds. */
   sends: readonly LocalSend[] = NO_SENDS,
 ) {
-  const { phase, items, queuedPrompts } = state;
+  const { phase, items, turns, queuedPrompts } = state;
   const { bubbles, cards, landed } = useMemo(
-    () => placeSends(sends, { phase, items, queuedPrompts: queuedPrompts ?? [] }),
-    [sends, phase, items, queuedPrompts],
+    () => placeSends(sends, { phase, items, turns, queuedPrompts: queuedPrompts ?? [] }),
+    [sends, phase, items, turns, queuedPrompts],
   );
 
   // The provisioner is holding the transcript while it works, or while it

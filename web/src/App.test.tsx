@@ -1130,9 +1130,11 @@ describe("composer drafts", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("retries under the same id when the thread shows the send's turn did not fail", async () => {
+  // The answer never came, but the server did run it: the failure was wrong,
+  // and the server's copy is the one thing left on screen.
+  it("takes a failed message back out of the composer once the thread shows the server ran it", async () => {
     command.mockImplementation(async (name: string, _args: unknown, id?: string) => {
-      if (name === "prompt" && promptsSent().length === 1) throw new CommandTimeout(name, id!);
+      if (name === "prompt") throw new CommandTimeout(name, id!);
       return {} as any;
     });
     await boot();
@@ -1140,6 +1142,7 @@ describe("composer drafts", () => {
 
     await send("hello");
     await waitFor(() => expect(composer().value).toBe("hello"));
+    expect(screen.getByRole("alert")).toBeTruthy();
     const [first] = promptsSent();
     await act(async () =>
       events.onState("a", {
@@ -1152,10 +1155,39 @@ describe("composer drafts", () => {
       }),
     );
 
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+    expect(composer().value).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByText("hello")).toHaveLength(1);
+    expect(promptsSent()).toHaveLength(1);
+  });
 
-    const [, retried] = promptsSent();
-    expect(commandIdOf(retried)).toBe(commandIdOf(first));
+  // The harness refused it: the thread shows its copy in a failed turn before
+  // the answer says so. The answer still puts it back, with its note.
+  it("puts back a message the harness refused, though its copy showed first", async () => {
+    let refuse!: () => void;
+    command.mockImplementation((name: string) =>
+      name === "prompt"
+        ? new Promise((_, reject) => (refuse = () => reject(new Error("harness refused"))))
+        : Promise.resolve({} as any),
+    );
+    await boot();
+    await open("a");
+
+    await send("hello");
+    const [first] = promptsSent();
+    await act(async () =>
+      events.onState("a", {
+        ...state("a", "default"),
+        items: [
+          { id: "prompt:t1", kind: "message", role: "user", contentKind: "text", text: "hello", turnId: "t1", commandId: commandIdOf(first) },
+        ],
+        turns: [{ id: "t1", prompt: "hello", done: true, stopReason: "error", error: "harness refused" }],
+      }),
+    );
+    await act(async () => refuse());
+
+    await waitFor(() => expect(composer().value).toBe("hello"));
+    expect(screen.getByRole("alert").textContent).toContain("Not sent: harness refused.");
   });
 
   it("keeps every thread's draft across a reload", async () => {
