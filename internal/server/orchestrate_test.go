@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +19,7 @@ import (
 	"github.com/asiraky/omniplex/internal/artefact"
 	"github.com/asiraky/omniplex/internal/auth"
 	"github.com/asiraky/omniplex/internal/project"
+	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/push"
 	"github.com/asiraky/omniplex/internal/store"
@@ -693,6 +697,440 @@ func TestMapAnswers(t *testing.T) {
 	} {
 		if _, err := mapAnswers(fields, raw(in)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: err = %v, want %q", in, err, want)
+		}
+	}
+}
+
+// delegateRepo is a project with one git folder whose base branch is main,
+// checked out on a branch work that is a commit ahead of it. A parent in that
+// folder therefore sits on a different commit from the folder's base, and an
+// existing branch issue/8-old sits on a third.
+type delegateRepo struct {
+	*orchRig
+	parent          string
+	root            string
+	main, work, old string // commits
+}
+
+func newDelegateRepo(t *testing.T) delegateRepo {
+	t.Helper()
+	r := newOrchRig(t)
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		return gitIn(t, root, args...)
+	}
+	git("init", "-b", "main")
+	git("commit", "--allow-empty", "-m", "main")
+	d := delegateRepo{orchRig: r, root: root, main: git("rev-parse", "HEAD")}
+	git("checkout", "-b", "issue/8-old")
+	git("commit", "--allow-empty", "-m", "old")
+	d.old = git("rev-parse", "HEAD")
+	git("checkout", "-b", "work", "main")
+	git("commit", "--allow-empty", "-m", "work")
+	d.work = git("rev-parse", "HEAD")
+
+	ctx := context.Background()
+	id := fmt.Sprintf("p%d", time.Now().UnixNano())
+	now := proto.NowMillis()
+	f := project.NewFolder(id+"a", root)
+	f.BaseBranch = "main"
+	p := project.Project{ID: id, Name: "Kiosk", Home: t.TempDir(), Folders: []project.Folder{f}, CreatedAt: now, UpdatedAt: now}
+	if err := r.st.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	a, err := r.mgr.CreateProject(ctx, thread.CreateProjectOptions{ProjectID: p.ID, FolderID: f.ID, Harness: "orch", Instance: "orch", Model: "test-model", Mode: "edits", AgentSettingsExplicit: true, Workspace: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.parent = a.ID
+	return d
+}
+
+// worktree delegates with args and waits for the child's worktree, returning
+// the child's meta and the commit its worktree checked out.
+func (d delegateRepo) worktree(args map[string]any) (store.ThreadMeta, string) {
+	d.t.Helper()
+	args["prompt"], args["workspace"] = "go", "worktree"
+	meta := d.provisioned(d.started(d.ok(d.parent, "delegate_task", args)))
+	head, err := thread.HeadCommit(context.Background(), meta.Cwd)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return meta, head
+}
+
+// started is the thread id a delegate_task reply names.
+func (d delegateRepo) started(reply string) string {
+	id, _, _ := strings.Cut(strings.TrimPrefix(reply, "Started delegated thread "), " ")
+	return id
+}
+
+// provisioned waits for a delegated thread's worktree to be made.
+func (d delegateRepo) provisioned(id string) store.ThreadMeta {
+	d.t.Helper()
+	var meta store.ThreadMeta
+	eventually(d.t, "the worktree of "+id, func() bool {
+		var err error
+		if meta, err = d.st.Thread(context.Background(), id); err != nil {
+			d.t.Fatal(err)
+		}
+		if meta.Phase == "provision_failed" {
+			d.t.Fatalf("provisioning %s failed", id)
+		}
+		return meta.Phase != "creating" && meta.Phase != "provisioning" && meta.Cwd != d.root
+	})
+	return meta
+}
+
+// hook writes a script into the repository and makes it the folder's
+// provision or deprovision hook.
+func (d delegateRepo) hook(kind, name, script string) {
+	d.t.Helper()
+	if err := os.WriteFile(filepath.Join(d.root, name), []byte(script), 0o755); err != nil {
+		d.t.Fatal(err)
+	}
+	ctx := context.Background()
+	pm, err := d.st.Thread(ctx, d.parent)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	p, err := d.st.Project(ctx, pm.ProjectID)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	if kind == "provision" {
+		p.Folders[0].Provision = name
+	} else {
+		p.Folders[0].Deprovision = name
+	}
+	if err := d.st.UpdateFolder(ctx, p.ID, p.Folders[0]); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func TestDelegateOnANamedBranchFromABase(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"branch": " issue/7-x ", "base": "main"})
+	if meta.WorkspaceMode != "managed" || meta.Branch != "issue/7-x" || meta.BaseRef != "main" {
+		t.Fatalf("child is %s on %q from %q, want managed on issue/7-x from main", meta.WorkspaceMode, meta.Branch, meta.BaseRef)
+	}
+	if head != d.main {
+		t.Fatalf("worktree is at %s, want main %s", head, d.main)
+	}
+}
+
+func TestDelegateOnANamedBranchStartsFromTheFoldersBaseNotTheParent(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"branch": "issue/7-x"})
+	if meta.Branch != "issue/7-x" || meta.BaseRef != "" {
+		t.Fatalf("child is on %q from %q, want issue/7-x from the folder default", meta.Branch, meta.BaseRef)
+	}
+	if head != d.main {
+		t.Fatalf("worktree is at %s, want the folder's base main %s, not the parent's %s", head, d.main, d.work)
+	}
+}
+
+func TestDelegateOnAnExistingBranchChecksItOut(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"branch": "issue/8-old", "base": "main"})
+	if meta.Branch != "issue/8-old" || head != d.old {
+		t.Fatalf("child is on %q at %s, want issue/8-old at %s", meta.Branch, head, d.old)
+	}
+}
+
+func TestDelegateFromABaseAlone(t *testing.T) {
+	d := newDelegateRepo(t)
+	meta, head := d.worktree(map[string]any{"base": "main"})
+	if meta.BaseRef != "main" || meta.Branch == "main" || meta.Branch == "work" {
+		t.Fatalf("child is on %q from %q, want a new branch from main", meta.Branch, meta.BaseRef)
+	}
+	if head != d.main {
+		t.Fatalf("worktree is at %s, want main %s", head, d.main)
+	}
+}
+
+func TestDelegateWithNoBranchOrBaseStartsFromTheParent(t *testing.T) {
+	d := newDelegateRepo(t)
+	_, head := d.worktree(map[string]any{})
+	if head != d.work {
+		t.Fatalf("worktree is at %s, want the parent's %s", head, d.work)
+	}
+}
+
+func TestDelegateRefusesBadBranchArgs(t *testing.T) {
+	d := newDelegateRepo(t)
+	for name, args := range map[string]map[string]any{
+		"branch when shared":  {"branch": "issue/7-x"},
+		"base when shared":    {"base": "main", "workspace": "shared"},
+		"invalid branch":      {"branch": "has space", "workspace": "worktree"},
+		"branch like a flag":  {"branch": "-D", "workspace": "worktree"},
+		"previous-branch ref": {"branch": "@{-1}", "workspace": "worktree"},
+		"base like a flag":    {"base": "--orphan", "workspace": "worktree"},
+	} {
+		args["prompt"] = "go"
+		if got := d.call(d.parent, "delegate_task", args); got.code != http.StatusBadRequest {
+			t.Errorf("%s: %d %q, want 400", name, got.code, got.text)
+		}
+	}
+	all, err := d.st.ListThreads(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if m.ParentID == d.parent {
+			t.Fatalf("a refused delegation still made thread %s", m.ID)
+		}
+	}
+}
+
+// gitIn runs git in dir and returns its trimmed output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (d delegateRepo) phase(id string) string {
+	d.t.Helper()
+	m, err := d.st.Thread(context.Background(), id)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return m.Phase
+}
+
+// listsWorktree reports whether git still lists a worktree at path.
+func (d delegateRepo) listsWorktree(path string) bool {
+	d.t.Helper()
+	want, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		want = path
+	}
+	for _, line := range strings.Split(gitIn(d.t, d.root, "worktree", "list", "--porcelain"), "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			if got, err := filepath.EvalSymlinks(p); err == nil && got == want || p == path {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d delegateRepo) gone(meta store.ThreadMeta) {
+	d.t.Helper()
+	if _, err := os.Stat(meta.Cwd); !os.IsNotExist(err) {
+		d.t.Fatalf("worktree %s is still there: %v", meta.Cwd, err)
+	}
+	if d.listsWorktree(meta.Cwd) {
+		d.t.Fatalf("git still lists the worktree %s", meta.Cwd)
+	}
+	if p := d.phase(meta.ID); p != "closed" {
+		d.t.Fatalf("%s is %s, want closed", meta.ID, p)
+	}
+}
+
+func TestThreadCloseRemovesAWorktreeAndKeepsItsBranch(t *testing.T) {
+	d := newDelegateRepo(t)
+	first, _ := d.worktree(map[string]any{"branch": "issue/9-x", "base": "main"})
+	gitIn(t, first.Cwd, "commit", "--allow-empty", "-m", "child's work")
+	work := gitIn(t, first.Cwd, "rev-parse", "HEAD")
+
+	d.ok(d.parent, "thread_close", map[string]any{"id": first.ID})
+	d.gone(first)
+	if got := gitIn(t, d.root, "rev-parse", "refs/heads/issue/9-x"); got != work {
+		t.Fatalf("issue/9-x is at %s, want the child's commit %s", got, work)
+	}
+	if text := d.ok(d.parent, "thread_close", map[string]any{"id": first.ID}); !strings.Contains(text, "already closed") {
+		t.Fatalf("closing it again = %q, want it reported as already closed", text)
+	}
+
+	// The branch is picked up again, and the first child, closed and
+	// released, does not keep the second's worktree from going.
+	second, head := d.worktree(map[string]any{"branch": "issue/9-x", "base": "main"})
+	if second.Cwd != first.Cwd {
+		t.Fatalf("second worktree is at %s, want the first's path %s", second.Cwd, first.Cwd)
+	}
+	if head != work {
+		t.Fatalf("second worktree is at %s, want the existing branch's %s", head, work)
+	}
+	d.ok(d.parent, "thread_close", map[string]any{"id": second.ID})
+	d.gone(second)
+	if got := gitIn(t, d.root, "rev-parse", "refs/heads/issue/9-x"); got != work {
+		t.Fatalf("issue/9-x is at %s after the second close, want %s", got, work)
+	}
+}
+
+func TestThreadCloseLeavesASharedFolderAlone(t *testing.T) {
+	d := newDelegateRepo(t)
+	if err := os.WriteFile(filepath.Join(d.root, "notes.txt"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child := d.delegate(d.parent, "HOLD shared")
+	d.running("HOLD shared")
+
+	d.ok(d.parent, "thread_close", map[string]any{"id": child})
+	if att := d.digest(child).Attention; att != projection.AttentionClosed {
+		t.Fatalf("child's attention is %s, want closed", att)
+	}
+	if p := d.phase(child); p != "closed" {
+		t.Fatalf("child is %s, want closed", p)
+	}
+	if b, err := os.ReadFile(filepath.Join(d.root, "notes.txt")); err != nil || string(b) != "mine" {
+		t.Fatalf("the shared folder was touched: %q %v", b, err)
+	}
+	if got := gitIn(t, d.root, "rev-parse", "HEAD"); got != d.work {
+		t.Fatalf("the shared checkout moved to %s", got)
+	}
+	time.Sleep(3 * wakeWindow)
+	if w := d.wakes(d.parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q by a close it made", w)
+	}
+}
+
+func TestThreadCloseIsForAncestorsOnly(t *testing.T) {
+	d := newDelegateRepo(t)
+	child, _ := d.worktree(map[string]any{"branch": "issue/9-x"})
+	sibling := d.delegate(d.parent, "sibling")
+
+	for _, caller := range []string{sibling, child.ID} {
+		target := child.ID
+		if caller == child.ID {
+			target = d.parent
+		}
+		if got := d.call(caller, "thread_close", map[string]any{"id": target}); got.code != http.StatusForbidden {
+			t.Fatalf("thread_close from %s on %s = %d %q, want 403", caller, target, got.code, got.err)
+		}
+	}
+	if _, err := os.Stat(child.Cwd); err != nil {
+		t.Fatalf("the worktree went: %v", err)
+	}
+	for _, id := range []string{child.ID, d.parent} {
+		if p := d.phase(id); p == "closed" || p == "cleaning" {
+			t.Fatalf("%s is %s after a refused close", id, p)
+		}
+	}
+}
+
+func TestThreadCloseReportsAFailedDeprovision(t *testing.T) {
+	d := newDelegateRepo(t)
+	d.hook("deprovision", "deprovision.sh", "#!/bin/sh\necho no >&2\nexit 1\n")
+	child, _ := d.worktree(map[string]any{"branch": "issue/9-x"})
+
+	got := d.call(d.parent, "thread_close", map[string]any{"id": child.ID})
+	if got.code == http.StatusOK || !strings.HasPrefix(got.err, "cleanup_failed: ") || !strings.Contains(got.err, child.ID) {
+		t.Fatalf("thread_close = %d %q, want a cleanup_failed error naming %s", got.code, got.err, child.ID)
+	}
+	if _, err := os.Stat(child.Cwd); err != nil {
+		t.Fatalf("the worktree went: %v", err)
+	}
+	if !d.listsWorktree(child.Cwd) {
+		t.Fatal("git no longer lists the worktree")
+	}
+	if p := d.phase(child.ID); p != "cleanup_failed" {
+		t.Fatalf("child is %s, want cleanup_failed", p)
+	}
+}
+
+// A grandchild sharing the child's worktree borrows it: it is closed first,
+// and then does not keep the worktree from going.
+func TestThreadCloseClosesAGrandchildInTheWorktreeFirst(t *testing.T) {
+	d := newDelegateRepo(t)
+	child, _ := d.worktree(map[string]any{"branch": "issue/9-x"})
+	grandchild := d.delegate(child.ID, "HOLD grandchild")
+	d.running("HOLD grandchild")
+	gm, err := d.st.Thread(context.Background(), grandchild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gm.WorkspaceMode != "borrowed" || gm.Cwd != child.Cwd {
+		t.Fatalf("grandchild is %s in %s, want borrowed in %s", gm.WorkspaceMode, gm.Cwd, child.Cwd)
+	}
+
+	text := d.ok(d.parent, "thread_close", map[string]any{"id": child.ID})
+	if !strings.Contains(text, "1 thread") {
+		t.Fatalf("thread_close = %q, want it to count the grandchild", text)
+	}
+	d.gone(child)
+	if p := d.phase(grandchild); p != "closed" {
+		t.Fatalf("grandchild is %s, want closed", p)
+	}
+}
+
+// A descendant whose teardown fails stops the close there: the child's
+// worktree is not removed from under what is still in it.
+func TestThreadCloseStopsAtAFailedDescendant(t *testing.T) {
+	d := newDelegateRepo(t)
+	d.hook("deprovision", "deprovision.sh", "#!/bin/sh\nexit 1\n")
+	child, _ := d.worktree(map[string]any{"branch": "issue/9-x"})
+	grandchild := d.started(d.ok(child.ID, "delegate_task", map[string]any{"prompt": "go", "workspace": "worktree", "branch": "issue/10-y"}))
+	gm := d.provisioned(grandchild)
+
+	got := d.call(d.parent, "thread_close", map[string]any{"id": child.ID})
+	if !strings.HasPrefix(got.err, "cleanup_failed: ") || !strings.Contains(got.err, grandchild) {
+		t.Fatalf("thread_close = %d %q, want cleanup_failed naming %s", got.code, got.err, grandchild)
+	}
+	if p := d.phase(child.ID); p == "closed" || p == "cleaning" || p == "cleanup_failed" {
+		t.Fatalf("child is %s: its cleanup ran after a descendant's failed", p)
+	}
+	for _, cwd := range []string{child.Cwd, gm.Cwd} {
+		if _, err := os.Stat(cwd); err != nil {
+			t.Fatalf("worktree %s went: %v", cwd, err)
+		}
+	}
+}
+
+// A close that arrives while the worktree is still being made waits for it,
+// and then removes it, rather than finding nothing and leaving the provision
+// to make a worktree nobody owns.
+func TestThreadCloseWaitsForAWorktreeStillBeingMade(t *testing.T) {
+	d := newDelegateRepo(t)
+	flag := filepath.Join(t.TempDir(), "go")
+	d.hook("provision", "worktree-setup", fmt.Sprintf("#!/bin/sh\nwhile [ ! -e %q ]; do sleep 0.05; done\n", flag))
+	id := d.started(d.ok(d.parent, "delegate_task", map[string]any{"prompt": "go", "workspace": "worktree", "branch": "issue/9-x"}))
+	eventually(t, "the provision hook to start", func() bool { return d.phase(id) == "provisioning" })
+
+	closed := make(chan toolReply, 1)
+	go func() { closed <- d.call(d.parent, "thread_close", map[string]any{"id": id}) }()
+	select {
+	case got := <-closed:
+		t.Fatalf("thread_close returned while the worktree was being made: %d %q %q", got.code, got.text, got.err)
+	case <-time.After(400 * time.Millisecond):
+	}
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := <-closed
+	if got.code != http.StatusOK || !strings.Contains(got.text, "removed its worktree") {
+		t.Fatalf("thread_close = %d %q %q, want the worktree removed", got.code, got.text, got.err)
+	}
+	meta, err := d.st.Thread(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.gone(meta)
+}
+
+// A teardown that failed is cleanup_failed; a wait the caller gave up on, or
+// a cleanup already under way, is not, because that teardown is still going.
+func TestCloseErrorIsCleanupFailedOnlyForATeardownThatFailed(t *testing.T) {
+	meta := store.ThreadMeta{ID: "t1", Title: "child", Cwd: "/w"}
+	var te *toolError
+	for _, cause := range []error{fmt.Errorf("%w: deprovision: exit status 1", thread.ErrCleanupFailed), errors.New("restore: disk full")} {
+		if err := closeError(meta, cause, ""); !errors.As(err, &te) || !strings.HasPrefix(te.msg, "cleanup_failed: t1") {
+			t.Fatalf("closeError(%v) = %v, want cleanup_failed", cause, err)
+		}
+	}
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, thread.ErrCleanupRunning} {
+		err := closeError(meta, cause, "")
+		if errors.As(err, &te) || !errors.Is(err, cause) {
+			t.Fatalf("closeError(%v) = %v, want the cause and not cleanup_failed", cause, err)
 		}
 	}
 }

@@ -12,6 +12,7 @@
   "workspace": {
     "suggestedRoot": ".worktrees",
     "provision": "scripts/omniplex-provision.mjs",
+    "deprovision": "scripts/omniplex-deprovision.mjs",
     "provisionTimeoutSeconds": 600,
     "deprovisionTimeoutSeconds": 600
   }

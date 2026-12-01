@@ -1416,30 +1416,78 @@ func (m *Manager) RetryProvision(ctx context.Context, id string) error {
 	return nil
 }
 
+// ErrCleanupFailed is wrapped by CleanupWait when the teardown itself failed;
+// the thread is left in cleanup_failed, and cleaning up again retries it.
+var ErrCleanupFailed = errors.New("cleanup failed")
+
+// ErrCleanupRunning is a cleanup asked for while one is already under way.
+var ErrCleanupRunning = errors.New("workspace cleanup is already running")
+
+// Teardown is what a finished cleanup did to a thread's workspace.
+type Teardown struct {
+	// Removed is true when the checkout was torn down: the deprovision hook
+	// ran, or the worktree was removed.
+	Removed bool
+	// KeptFor names the thread still using the checkout when that is what
+	// kept it from going.
+	KeptFor string
+}
+
+// teardownResult is how the cleanup goroutine reports back to a caller that
+// waits for it.
+type teardownResult struct {
+	Teardown
+	err error
+}
+
 func (m *Manager) Cleanup(ctx context.Context, id string) error {
+	_, err := m.startCleanup(ctx, id)
+	return err
+}
+
+// CleanupWait is Cleanup that waits for the teardown to finish and says what
+// it did. A context that ends first returns its error; the teardown carries on.
+func (m *Manager) CleanupWait(ctx context.Context, id string) (Teardown, error) {
+	done, err := m.startCleanup(ctx, id)
+	if err != nil || done == nil {
+		return Teardown{}, err
+	}
+	select {
+	case r := <-done:
+		return r.Teardown, r.err
+	case <-ctx.Done():
+		return Teardown{}, ctx.Err()
+	}
+}
+
+// startCleanup is the part of Cleanup that runs under the lifecycle lock. The
+// channel delivers the outcome of a teardown it started in the background; it
+// is nil when everything was done before returning, because there was no
+// workspace to tear down or it was already gone.
+func (m *Manager) startCleanup(ctx context.Context, id string) (<-chan teardownResult, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
 	meta, err := m.store.Thread(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Closing a private chat is the end of it: there is no transcript on disk
 	// to come back to, so it goes rather than lingering closed.
 	if meta.Private {
-		return m.deleteUnprojected(ctx, id)
+		return nil, m.deleteUnprojected(ctx, id)
 	}
 	if meta.ProjectID == "" {
-		return m.closeLocked(ctx, id, "closed by user")
+		return nil, m.closeLocked(ctx, id, "closed by user")
 	}
 	if meta.Phase == "cleaning" {
-		return errors.New("workspace cleanup is already running")
+		return nil, ErrCleanupRunning
 	}
 	if meta.Phase == "closed" {
-		return nil
+		return nil, nil
 	}
 	f, err := m.threadFolder(ctx, meta)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Stop the harness first. A fresh, process-less actor keeps cleanup output attachable.
 	if live, ok := m.Peek(id); ok {
@@ -1449,13 +1497,18 @@ func (m *Manager) Cleanup(ctx context.Context, id string) error {
 	ad, env := m.cleanupAdapter(meta)
 	a, err := RestorePending(ctx, m.store, ad, meta, env, m.logf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m.adopt(a)
 	// "Clean up workspace" asks for exactly that, so a lease omniplex provisioned is
 	// released; a checkout it merely borrowed still is not omniplex's to delete.
-	go m.cleanup(meta, f, a, false, meta.WorkspaceMode == "managed")
-	return nil
+	// Buffered, so a waiter that gave up does not strand the goroutine.
+	done := make(chan teardownResult, 1)
+	go func() {
+		t, err := m.cleanup(meta, f, a, false, meta.WorkspaceMode == "managed")
+		done <- teardownResult{t, err}
+	}()
+	return done, nil
 }
 
 // Get returns an actor with its harness active. Commands use this path; a
@@ -1807,7 +1860,7 @@ func (m *Manager) Delete(ctx context.Context, id string, removeWorktree bool) er
 		return m.deleteUnprojected(ctx, id)
 	}
 	if meta.Phase == "cleaning" {
-		return errors.New("workspace cleanup is already running")
+		return ErrCleanupRunning
 	}
 	f, err := m.threadFolder(ctx, meta)
 	if err != nil {
@@ -1838,6 +1891,15 @@ func (m *Manager) Delete(ctx context.Context, id string, removeWorktree bool) er
 // still names that path, its transcript still refers to it, and it can be
 // resumed — "the last thread omniplex knows of" is the question, not "the last one
 // still running".
+//
+// Except a closed thread whose workspace was released. Its cleanup finished,
+// whether or not that removed anything, and a closed thread is never reopened
+// to work again — so it has let go of the path, and anything there now is
+// held by whoever is still in it, or by nobody. If it counted, a parent that
+// closed a child and delegated again on the branch could never close the
+// second child, because the first would hold the worktree that landed at the
+// same path forever. Only closed threads on this path are looked up, so the
+// extra query is rare.
 func (m *Manager) otherThreadIn(ctx context.Context, id, cwd string) (string, bool) {
 	if strings.TrimSpace(cwd) == "" {
 		return "", false
@@ -1854,6 +1916,13 @@ func (m *Manager) otherThreadIn(ctx context.Context, id, cwd string) (string, bo
 		}
 		if canonicalPath(s.Cwd) != target {
 			continue
+		}
+		if s.Phase == "closed" {
+			// An unreadable log is treated like an unreadable list: no
+			// permission to delete.
+			if released, err := m.store.HasEvent(ctx, s.ID, proto.WorkspaceReleased); err == nil && released {
+				continue
+			}
 		}
 		if s.Title == "" {
 			return "untitled thread", true

@@ -115,6 +115,8 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 		text, gone, err = s.threadWait(ctx, t, body)
 	case "thread_interrupt":
 		text, err = s.threadInterrupt(ctx, t, body)
+	case "thread_close":
+		text, err = s.threadClose(ctx, t, body)
 	case "task_status":
 		text, err = s.taskStatus(ctx, t, body)
 	case "thread_pending":

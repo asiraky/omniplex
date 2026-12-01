@@ -632,6 +632,19 @@ func (s *Store) ReadEvents(ctx context.Context, threadID string, afterSeq int64,
 	return out, rows.Err()
 }
 
+// HasEvent reports whether a thread's log holds at least one event of type typ.
+func (s *Store) HasEvent(ctx context.Context, threadID, typ string) (bool, error) {
+	if p := s.private(threadID); p != nil {
+		return p.HasEvent(ctx, threadID, typ)
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM events WHERE thread_id = ? AND type = ? LIMIT 1`, threadID, typ).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // toolBodyQuery is a seek on events_tool_body, which a test holds it to.
 const toolBodyQuery = `SELECT payload FROM events
 	WHERE thread_id = ? AND ` + toolCallKey + ` = ? AND ` + toolCallTypes + `

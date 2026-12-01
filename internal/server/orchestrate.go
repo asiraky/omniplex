@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os/exec"
 	"slices"
 	"sort"
 	"strconv"
@@ -288,6 +289,8 @@ type delegateArgs struct {
 	Effort    string `json:"effort"`
 	Mode      string `json:"mode"`
 	Workspace string `json:"workspace"`
+	Branch    string `json:"branch"`
+	Base      string `json:"base"`
 	Wait      bool   `json:"wait"`
 	Timeout   *int   `json:"timeout_seconds"`
 }
@@ -316,6 +319,13 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	}
 	if a.Workspace != "shared" && a.Workspace != "worktree" {
 		return "", false, badArgs("workspace is shared or worktree, not %q", a.Workspace)
+	}
+	a.Branch, a.Base = strings.TrimSpace(a.Branch), strings.TrimSpace(a.Base)
+	if (a.Branch != "" || a.Base != "") && a.Workspace != "worktree" {
+		return "", false, badArgs("branch and base only apply to workspace worktree; add workspace worktree, or drop them to share this thread's folder")
+	}
+	if strings.HasPrefix(a.Base, "-") {
+		return "", false, badArgs("base %q is not a ref: it cannot start with -; give a branch, tag or commit such as main", a.Base)
 	}
 	timeout, err := waitTimeout(a.Timeout)
 	if err != nil {
@@ -368,12 +378,33 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 			if !f.Git {
 				return "", false, badArgs("%s is not a git repository, so it cannot have a worktree; use workspace shared", f.Path)
 			}
-			head, err := thread.HeadCommit(ctx, parent.Cwd)
-			if err != nil {
-				return "", false, fmt.Errorf("read this thread's commit: %w", err)
+			o.Workspace, o.Branch, o.BaseRef = "managed", a.Branch, a.Base
+			switch {
+			case a.Branch != "":
+				if err := checkBranchName(ctx, f.Path, a.Branch); err != nil {
+					return "", false, err
+				}
+				// An empty BaseRef is the folder's base branch: a named
+				// branch is new work, not a fork of whatever this thread
+				// has checked out.
+				from := "the folder's base branch " + f.BaseBranch
+				if f.BaseBranch == "" {
+					from = "the repository's default branch"
+				}
+				if a.Base != "" {
+					from = a.Base
+				}
+				where = fmt.Sprintf("a worktree on branch %s (checked out if it already exists, else created from %s)", a.Branch, from)
+			case a.Base != "":
+				where = "a new worktree from " + a.Base
+			default:
+				head, err := thread.HeadCommit(ctx, parent.Cwd)
+				if err != nil {
+					return "", false, fmt.Errorf("read this thread's commit: %w", err)
+				}
+				o.BaseRef = head
+				where = "a new worktree from commit " + head[:min(12, len(head))]
 			}
-			o.Workspace, o.BaseRef = "managed", head
-			where = "a new worktree from commit " + head[:min(12, len(head))]
 		case parent.FolderID == "":
 			o.Workspace = "local"
 			where = "the project's folders, shared with this thread"
@@ -425,6 +456,23 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		return "", gone, err
 	}
 	return b.String() + "\n\n" + text, false, nil
+}
+
+// checkBranchName refuses a name git would not take as a branch. A leading
+// "-" is refused before git sees it, where it would read as an option.
+// --branch also expands @{-N} shorthands; a name that comes back changed was
+// one of those, not a branch name.
+func checkBranchName(ctx context.Context, dir, name string) error {
+	if strings.HasPrefix(name, "-") {
+		return badArgs("branch %q is not a valid branch name: it cannot start with -", name)
+	}
+	cmd := exec.CommandContext(ctx, "git", "check-ref-format", "--branch", name)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != name {
+		return badArgs("branch %q is not a valid branch name; use something like issue/291-orchestration (no spaces, ~ ^ : ? * [ \\ or ..)", name)
+	}
+	return nil
 }
 
 // ---- authorization ----
@@ -705,7 +753,7 @@ func (s *Server) taskStatus(ctx context.Context, t toolThread, body []byte) (str
 	return b.String(), nil
 }
 
-// ---- thread_send, thread_interrupt ----
+// ---- thread_send, thread_interrupt, thread_close ----
 
 func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (string, error) {
 	var a struct {
@@ -759,14 +807,7 @@ func (s *Server) threadInterrupt(ctx context.Context, t toolThread, body []byte)
 	if err != nil {
 		return "", err
 	}
-	// Dropped first, so the stop it makes is never news.
-	s.orch.abandon(meta.ID)
-	if actor, ok := s.mgr.Peek(meta.ID); ok {
-		if err := actor.Cancel(ctx); err != nil && !errors.Is(err, thread.ErrClosed) {
-			return "", err
-		}
-	}
-	n, err := s.stopDescendants(ctx, meta.ID)
+	n, err := s.stopTree(ctx, meta.ID)
 	if err != nil {
 		return "", err
 	}
@@ -774,6 +815,126 @@ func (s *Server) threadInterrupt(ctx context.Context, t toolThread, body []byte)
 		return fmt.Sprintf("Stopped %s.", meta.ID), nil
 	}
 	return fmt.Sprintf("Stopped %s and the %d %s it delegated.", meta.ID, n, plural(n, "thread", "threads")), nil
+}
+
+// stopTree stops id and everything under it, and returns how many threads
+// were under it. Its stop, and theirs, is no one's news.
+func (s *Server) stopTree(ctx context.Context, id string) (int, error) {
+	// Dropped first, so the stop it makes is never news.
+	s.orch.abandon(id)
+	if actor, ok := s.mgr.Peek(id); ok {
+		if err := actor.Cancel(ctx); err != nil && !errors.Is(err, thread.ErrClosed) {
+			return 0, err
+		}
+	}
+	return s.stopDescendants(ctx, id)
+}
+
+// closeError names a close that did not finish for the caller to report. A
+// teardown that could not start or did not finish is cleanup_failed; a wait
+// the caller gave up on, or a cleanup somebody else already started, is not,
+// because that teardown is still going.
+func closeError(meta store.ThreadMeta, err error, more string) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, thread.ErrCleanupRunning) {
+		return fmt.Errorf("closing %s: %w%s", meta.ID, err, more)
+	}
+	return &toolError{code: http.StatusConflict, msg: fmt.Sprintf("cleanup_failed: %s (%s) in %s: %v%s", meta.ID, cmp.Or(meta.Title, "untitled"), meta.Cwd, err, more)}
+}
+
+// threadClose stops a delegated thread and its descendants, then cleans up
+// their workspaces, deepest first: a descendant sharing the child's worktree
+// is a borrowed thread on that path, and keeps it from being removed until
+// it is released. Uncommitted work goes with a removed worktree; committing
+// it first is the caller's job.
+func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (string, error) {
+	var a struct {
+		ID string `json:"id"`
+	}
+	if err := decodeArgs(body, &a); err != nil {
+		return "", err
+	}
+	meta, err := s.steerable(ctx, t, a.ID)
+	if err != nil {
+		return "", err
+	}
+	wasClosed := meta.Phase == "closed"
+	// Stopped first, so a caller that gives up while this waits has still
+	// stopped the tree.
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	defer s.mgr.NotifyList()
+	// A worktree still being made is waited for: cleaning up under a running
+	// provision would find no worktree yet, and the provision would then make
+	// one nobody owns. A child that finishes provisioning starts its harness,
+	// so the tree is stopped again once it has, and only then listed.
+	if meta, err = s.awaitProvisioned(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	desc, err := s.mgr.Descendants(ctx, meta.ID)
+	if err != nil {
+		return "", err
+	}
+	for i, d := range desc {
+		if desc[i], err = s.awaitProvisioned(ctx, d.ID); err != nil {
+			return "", err
+		}
+	}
+	// Descendants is breadth first, so backwards is deepest first. The
+	// request's context bounds each wait: a caller that leaves stops
+	// waiting, and the teardown carries on without it.
+	for i := len(desc) - 1; i >= 0; i-- {
+		if _, err := s.mgr.CleanupWait(ctx, desc[i].ID); err != nil {
+			return "", closeError(desc[i], err, fmt.Sprintf("; %s was stopped but its workspace was left in place", meta.ID))
+		}
+	}
+	td, err := s.mgr.CleanupWait(ctx, meta.ID)
+	if err != nil {
+		return "", closeError(meta, err, "")
+	}
+
+	var b strings.Builder
+	switch {
+	case wasClosed:
+		fmt.Fprintf(&b, "%s was already closed; its workspace was not touched.", meta.ID)
+	case meta.Private:
+		fmt.Fprintf(&b, "Closed %s and deleted it: a private chat is not kept once closed.", meta.ID)
+	case td.Removed:
+		fmt.Fprintf(&b, "Closed %s: removed its worktree %s", meta.ID, meta.Cwd)
+		if meta.Branch != "" {
+			fmt.Fprintf(&b, " (branch %s kept)", meta.Branch)
+		}
+		b.WriteString(".")
+	case td.KeptFor != "":
+		fmt.Fprintf(&b, "Closed %s, but kept %s: %s still uses it.", meta.ID, meta.Cwd, td.KeptFor)
+	default:
+		fmt.Fprintf(&b, "Closed %s; it worked in %s, which is not a worktree it was given, so nothing was deleted.", meta.ID, meta.Cwd)
+	}
+	if n := len(desc); n > 0 {
+		fmt.Fprintf(&b, " The %d %s it delegated %s closed with it.", n, plural(n, "thread", "threads"), plural(n, "was", "were"))
+	}
+	return b.String(), nil
+}
+
+// awaitProvisioned waits until a thread's workspace is no longer being made,
+// and returns the thread as it then stands. Bounded by the caller's context.
+func (s *Server) awaitProvisioned(ctx context.Context, id string) (store.ThreadMeta, error) {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		meta, err := s.store.Thread(ctx, id)
+		if err != nil || (meta.Phase != "creating" && meta.Phase != "provisioning") {
+			return meta, err
+		}
+		select {
+		case <-ctx.Done():
+			return meta, fmt.Errorf("closing %s: stopped, but still waiting for its worktree to be made: %w", id, ctx.Err())
+		case <-tick.C:
+		}
+	}
 }
 
 // stopDescendants stops every thread under id, all the way down, and drops
