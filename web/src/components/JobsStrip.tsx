@@ -1,4 +1,5 @@
 import { ChevronUpIcon, ListIcon } from "lucide-react";
+import { useRef } from "react";
 
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
 import {
@@ -13,8 +14,6 @@ import type { ThreadMeta, ThreadState } from "~/protocol";
 import { liveJobCounts, liveJobsLabel } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
 import { childStatus, stripLabel } from "~/threadTree";
-
-const NOTHING_WAITS: ThreadMeta[] = [];
 
 /**
  * One line above the composer naming what is running beside the conversation:
@@ -36,7 +35,7 @@ export function JobsStrip({
   onOpen,
   onOpenWaiting,
   delegatedLive = 0,
-  needsYou = NOTHING_WAITS,
+  needsYou,
 }: {
   /** Opens the jobs panel. */
   onOpen: () => void;
@@ -44,21 +43,28 @@ export function JobsStrip({
   onOpenWaiting: (id: string) => void;
   /** Delegated threads still working. */
   delegatedLive?: number;
-  /** Delegated threads waiting on the user, in the jobs panel's order. */
-  needsYou?: ThreadMeta[];
+  /** Delegated threads waiting on the user, in the jobs panel's order:
+      `needsYouUnder`. */
+  needsYou: ThreadMeta[];
 }) {
   const { agents, shells, monitors, label: jobs } = useThread(useThreadStore(), stripFields, shallow);
+  // A pick from the list runs once the menu has gone. Closing hands focus
+  // back to the pill, which would take it straight off a card the pick has
+  // just focused.
+  const picked = useRef<(() => void) | null>(null);
   const waiting = needsYou.length;
   if (agents + shells + monitors + delegatedLive + waiting === 0) return null;
   const label = stripLabel(jobs, { live: delegatedLive, needsYou: waiting });
   const warn = waiting > 0;
   const pulsing = warn || agents > 0 || delegatedLive > 0;
   const tone = warn ? "bg-attention" : "bg-primary";
-  const list = waiting > 1;
+  const menu = waiting > 1;
+  const go = waiting === 1 ? () => onOpenWaiting(needsYou[0].id) : onOpen;
   const pill = (
     <button
       type="button"
-      onClick={list ? undefined : waiting === 1 ? () => onOpenWaiting(needsYou[0].id) : onOpen}
+      // With a menu, the trigger opens it.
+      onClick={menu ? undefined : go}
       className={cn(
         "bg-card/90 hover:text-foreground focus-visible:ring-ring flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-[12px] shadow-sm backdrop-blur outline-none focus-visible:ring-2",
         warn ? "border-attention/50 text-attention-foreground" : "text-muted-foreground",
@@ -71,23 +77,43 @@ export function JobsStrip({
         <span className={cn("relative inline-flex size-2 rounded-full", pulsing ? tone : "bg-primary/60")} />
       </span>
       <span className="truncate">{label}</span>
-      {list && <ChevronUpIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />}
+      {menu && <ChevronUpIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />}
     </button>
   );
   return (
     <div className="flex justify-center px-3 pb-1.5">
-      {list ? (
+      {menu ? (
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>{pill}</DropdownMenuTrigger>
-          <DropdownMenuContent side="top" align="center" className="w-72 max-w-[calc(100vw-1.5rem)]">
-            <DropdownMenuLabel className="text-muted-foreground text-[11px] font-medium">
-              Waiting on you
-            </DropdownMenuLabel>
+          <DropdownMenuContent
+            side="top"
+            align="center"
+            className="w-72 max-w-[calc(100vw-1.5rem)]"
+            onCloseAutoFocus={(e) => {
+              const run = picked.current;
+              if (!run) return;
+              picked.current = null;
+              e.preventDefault();
+              run();
+            }}
+          >
+            <DropdownMenuLabel className="text-muted-foreground text-[11px] font-medium">Needs you</DropdownMenuLabel>
             {needsYou.map((t) => (
-              <WaitingItem key={t.id} thread={t} onSelect={() => onOpenWaiting(t.id)} />
+              <WaitingItem
+                key={t.id}
+                thread={t}
+                onSelect={() => {
+                  picked.current = () => onOpenWaiting(t.id);
+                }}
+              />
             ))}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={onOpen} className="min-h-10 text-[13px]">
+            <DropdownMenuItem
+              onSelect={() => {
+                picked.current = onOpen;
+              }}
+              className="min-h-11 text-[13px]"
+            >
               <ListIcon />
               All jobs
             </DropdownMenuItem>

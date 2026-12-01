@@ -5,6 +5,7 @@ import {
   childStatus,
   delegatedWork,
   descendants,
+  needsYouUnder,
   rowMarks,
   sidebarThreads,
   stripLabel,
@@ -88,6 +89,30 @@ describe("rowMarks", () => {
     expect([...rowMarks(failed, null).childNeedsYou]).toEqual(["p"]);
     const retrying = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true, attention: "working" })]);
     expect([...rowMarks(retrying, null).childNeedsYou]).toEqual([]);
+  });
+
+  it("does not count a closed thread whose last turn failed", () => {
+    const closed = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true, attention: "closed" })]);
+    expect([...rowMarks(closed, null).childNeedsYou]).toEqual([]);
+  });
+});
+
+describe("needsYouUnder", () => {
+  it("names the thread that is asking, however deep, and not the ones between", () => {
+    const tree = threadTree([
+      t("p"),
+      t("a", { parentId: "p", attention: "working" }),
+      t("b", { parentId: "a", attention: "needs_prompt" }),
+      t("g", { parentId: "b", attention: "needs_permission" }),
+    ]);
+    expect(ids(needsYouUnder(tree, "p"))).toEqual(["g"]);
+    expect(ids(needsYouUnder(tree, "a"))).toEqual(["g"]);
+  });
+
+  it("finds nothing under a thread that delegated nothing, or no thread", () => {
+    const tree = threadTree([t("p"), t("c", { parentId: "p", attention: "needs_permission" })]);
+    expect(needsYouUnder(tree, "c")).toEqual([]);
+    expect(needsYouUnder(tree, null)).toEqual([]);
   });
 });
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { emptyState } from "~/apply";
@@ -17,7 +17,7 @@ function mount(props: Partial<React.ComponentProps<typeof JobsStrip>> = {}) {
   const onOpenWaiting = vi.fn();
   render(
     <ThreadStoreContext.Provider value={createThreadStore(emptyState("s1"))}>
-      <JobsStrip onOpen={onOpen} onOpenWaiting={onOpenWaiting} {...props} />
+      <JobsStrip onOpen={onOpen} onOpenWaiting={onOpenWaiting} needsYou={[]} {...props} />
     </ThreadStoreContext.Provider>,
   );
   return { onOpen, onOpenWaiting };
@@ -70,7 +70,7 @@ describe("JobsStrip", () => {
       "All jobs",
     ]);
     fireEvent.click(items[1]);
-    expect(onOpenWaiting).toHaveBeenCalledWith("b");
+    await waitFor(() => expect(onOpenWaiting).toHaveBeenCalledWith("b"));
     expect(onOpen).not.toHaveBeenCalled();
   });
 
@@ -80,7 +80,21 @@ describe("JobsStrip", () => {
     });
     openMenu("2 threads need you");
     fireEvent.click(await screen.findByRole("menuitem", { name: "All jobs" }));
-    expect(onOpen).toHaveBeenCalled();
+    await waitFor(() => expect(onOpen).toHaveBeenCalled());
     expect(onOpenWaiting).not.toHaveBeenCalled();
+  });
+
+  it("leaves focus where the pick put it, not back on the pill", async () => {
+    const card = document.createElement("button");
+    document.body.append(card);
+    mount({
+      onOpenWaiting: () => card.focus(),
+      needsYou: [thread("a", { attention: "needs_permission" }), thread("b", { attention: "needs_permission" })],
+    });
+    openMenu("2 threads need you");
+    fireEvent.click((await screen.findAllByRole("menuitem"))[0]);
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(card);
+    card.remove();
   });
 });
