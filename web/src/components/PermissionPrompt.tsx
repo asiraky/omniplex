@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, type Ref } from "react";
+import { useImperativeHandle, useRef, type ReactNode, type Ref } from "react";
 
 import { AttentionLabel } from "~/components/AttentionLabel";
 import { focusPromptCard, type PromptHandle } from "~/components/transcript/promptFocus";
@@ -10,10 +10,13 @@ import type { PendingPermission } from "~/protocol";
 export function PermissionPrompt({
   request,
   onResolve,
+  source,
   ref,
 }: {
   request: PendingPermission;
   onResolve: (outcome: string, optionId: string) => void;
+  /** Whose request this is, when it is not the open thread's own. */
+  source?: ReactNode;
   /** Brings the card into view and focuses its first option, for the
       transcript's record of the request. */
   ref?: Ref<PromptHandle>;
@@ -42,6 +45,7 @@ export function PermissionPrompt({
         aria-label="Permission request"
         className="attention-in bg-card ring-attention/25 rounded-2xl border p-4 shadow-lg ring-1"
       >
+        {source}
         <AttentionLabel label="permission">
           <span className="text-muted-foreground font-mono text-[11px]">{request.toolName}</span>
         </AttentionLabel>

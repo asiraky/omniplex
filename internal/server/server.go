@@ -438,6 +438,24 @@ func (s *Server) Handler() http.Handler {
 			r.PathValue("id"), time.Since(started).Milliseconds(), len(jobs), n)
 	})
 
+	// What a thread waits on a human for, so a parent's view can answer its
+	// children without loading each one's snapshot. Only a live actor has
+	// any: a stopped one cancelled them, so an idle thread is not woken.
+	mux.HandleFunc("GET /api/threads/{id}/pending", func(w http.ResponseWriter, r *http.Request) {
+		perms, elics := []projection.PendingPermission{}, []projection.PendingElicitation{}
+		if actor, ok := s.mgr.Peek(r.PathValue("id")); ok {
+			p, e, err := actor.Pending(r.Context())
+			switch {
+			case err == nil:
+				perms, elics = p, e
+			case !errors.Is(err, thread.ErrClosed):
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		writeJSON(w, map[string]any{"pendingPermissions": perms, "pendingElicitations": elics})
+	})
+
 	// One tool call's whole output; the timeline holds a preview of it.
 	mux.HandleFunc("GET /api/threads/{id}/items/{itemId}/content", s.handleToolContent)
 

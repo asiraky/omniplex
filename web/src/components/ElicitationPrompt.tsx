@@ -39,6 +39,8 @@ interface Props {
   threadId: string;
   request: PendingElicitation;
   onResolve(action: "accept" | "decline" | "cancel", value?: unknown): void;
+  /** Whose question this is, when it is not the open thread's own. */
+  source?: ReactNode;
   /** Brings the card into view and focuses the question on screen, for the
       transcript's record of it. */
   ref?: Ref<PromptHandle>;
@@ -60,7 +62,7 @@ const ADVANCE_MS = 180;
  * answers so far live outside the component, so switching threads and back
  * finds them where they were left.
  */
-export function ElicitationPrompt({ threadId, request, onResolve, ref }: Props) {
+export function ElicitationPrompt({ threadId, request, onResolve, source, ref }: Props) {
   const properties = request.schema?.properties ?? {};
   const keys = Object.keys(properties);
   const q = useQuestions(threadId, request.requestId, properties);
@@ -68,7 +70,9 @@ export function ElicitationPrompt({ threadId, request, onResolve, ref }: Props) 
   const field = key ? properties[key] : undefined;
   const last = q.step >= keys.length - 1;
 
-  useDigitKeys((n) => {
+  // Another thread's question leaves the composer alone: what is typed there
+  // goes to the open thread, digits first.
+  useDigitKeys(!source, (n) => {
     const step = q.questionForKey();
     const field = properties[keys[step]];
     if (!field) return false;
@@ -116,6 +120,7 @@ export function ElicitationPrompt({ threadId, request, onResolve, ref }: Props) 
             the actions keep Next and Continue in reach, however long the
             option list runs. */}
         <div className="px-4 pt-4">
+          {source}
           <AttentionLabel label="input needed">
             {keys.length > 1 && (
               <span className="text-muted-foreground ml-auto font-mono text-[10px] tabular-nums">
@@ -266,9 +271,10 @@ function useQuestions(
  * nor under a dialog or menu that owns the keyboard. The composer is the one
  * text box let through, while it is empty: it keeps focus after a send, which
  * is just when a question arrives, and with nothing in it a lone digit can
- * only be an answer. `onDigit` says whether the digit was used.
+ * only be an answer, to the open thread's own question; `fromComposer` says
+ * this is one. `onDigit` says whether the digit was used.
  */
-function useDigitKeys(onDigit: (n: number) => boolean) {
+function useDigitKeys(fromComposer: boolean, onDigit: (n: number) => boolean) {
   const latest = useLatest(onDigit);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -277,13 +283,14 @@ function useDigitKeys(onDigit: (n: number) => boolean) {
       if (!/^[1-9]$/.test(e.key)) return;
       const el = document.activeElement;
       const emptyComposer =
+        fromComposer &&
         el instanceof HTMLTextAreaElement && el.matches("[data-composer-input]") && el.value === "";
       if ((!emptyComposer && isEditable(el)) || keyboardLayerOpen()) return;
       if (latest.current(Number(e.key))) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [latest]);
+  }, [latest, fromComposer]);
 }
 
 function Question({

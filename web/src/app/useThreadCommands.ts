@@ -336,26 +336,40 @@ export function useThreadCommands({
     });
   }, [activeId, clientRef]);
 
+  // An answer to any thread's request, a child's from its parent included.
+  // Settles either way, once the server has it or the user has been told it
+  // did not get there, so the caller can read the thread's requests again.
+  const answerIn = useCallback(
+    (command: "resolve_permission" | "resolve_elicitation", payload: Record<string, unknown>): Promise<void> =>
+      (clientRef.current?.command(command, payload) ?? Promise.reject(new Error("Not connected"))).then(
+        () => undefined,
+        (e) => void toast.error("Could not send that answer", { description: e instanceof Error ? e.message : String(e) }),
+      ),
+    [clientRef],
+  );
+  const resolvePermissionIn = useCallback(
+    (threadId: string, requestId: string, outcome: string, optionId: string) =>
+      answerIn("resolve_permission", { threadId, requestId, outcome, optionId }),
+    [answerIn],
+  );
+  const resolveElicitationIn = useCallback(
+    (threadId: string, requestId: string, action: string, value: unknown) =>
+      answerIn("resolve_elicitation", { threadId, requestId, action, value }),
+    [answerIn],
+  );
+
   const resolvePermission = useCallback(
     (requestId: string, outcome: string, optionId: string) => {
-      if (activeId) {
-        clientRef.current
-          ?.command("resolve_permission", { threadId: activeId, requestId, outcome, optionId })
-          .catch((e) => toast.error("Could not send that answer", { description: e.message }));
-      }
+      if (activeId) void resolvePermissionIn(activeId, requestId, outcome, optionId);
     },
-    [activeId, clientRef],
+    [activeId, resolvePermissionIn],
   );
 
   const resolveElicitation = useCallback(
     (requestId: string, action: string, value: unknown) => {
-      if (activeId) {
-        clientRef.current
-          ?.command("resolve_elicitation", { threadId: activeId, requestId, action, value })
-          .catch((e) => toast.error("Could not send that answer", { description: e.message }));
-      }
+      if (activeId) void resolveElicitationIn(activeId, requestId, action, value);
     },
-    [activeId, clientRef],
+    [activeId, resolveElicitationIn],
   );
 
   // Unlike the two above, the card waits on the answer: applying it can fail
@@ -479,6 +493,8 @@ export function useThreadCommands({
     resumeQueue,
     resolvePermission,
     resolveElicitation,
+    resolvePermissionIn,
+    resolveElicitationIn,
     resolveCard,
     reconnectMcp,
     loadComposerItems,

@@ -84,13 +84,18 @@ export function descendants(tree: ThreadTree, id: string): Descendant[] {
   return out;
 }
 
+/** Blocked on an approval or an answer from the user. */
+export function waitsOnUser(t: ThreadMeta): boolean {
+  return t.attention === "needs_permission" || t.attention === "needs_answer";
+}
+
 /**
  * The thread is waiting on a person: a permission request, a question, or a
  * failure (its last turn, or its workspace). A busy thread whose last turn
  * failed has already moved on from it.
  */
 export function needsYou(t: ThreadMeta): boolean {
-  if (t.attention === "needs_permission" || t.attention === "needs_answer") return true;
+  if (waitsOnUser(t)) return true;
   if (t.attention === "failed") return true;
   return !!t.turnFailed && !busy(t);
 }

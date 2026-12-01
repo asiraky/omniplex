@@ -10,6 +10,7 @@ import { useOverlayHeight } from "~/app/useOverlayHeight";
 import type { PanelControls } from "~/app/usePanel";
 import type { RecentSkills } from "~/app/useRecentSkills";
 import type { ScheduleEditor } from "~/app/useScheduleEditor";
+import { useChildPrompts, type ChildPromptControls } from "~/app/useChildPrompts";
 import type { ThreadCommands } from "~/app/useThreadCommands";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { DraftPreset } from "~/app/useThreadSelection";
@@ -67,6 +68,8 @@ const FlowDialog = lazy(() =>
 const ScheduleDialog = lazy(() =>
   import("./ScheduleDialog").then((m) => ({ default: m.ScheduleDialog })),
 );
+// Shows only while a delegated thread waits on the user.
+const ChildPrompt = lazy(() => import("./ChildPrompt"));
 // Opens on "Edit from here", which most threads never see.
 const RewindSheet = lazy(() => import("./transcript/RewindSheet"));
 
@@ -264,6 +267,8 @@ export function ThreadView({
   const tree = useMemo(() => threadTree(threads), [threads]);
   const delegated = useMemo(() => delegatedCounts(tree, activeId), [tree, activeId]);
   const mentionable = useMemo(() => mentionCandidates(threads, meta), [threads, meta]);
+  // What its direct children wait on the user for, answered from here.
+  const childPrompts = useChildPrompts(tree, activeId, commands);
 
   return (
     <div ref={layoutRef} className="relative flex min-h-0 flex-1 flex-col">
@@ -387,6 +392,8 @@ export function ThreadView({
           delegatedLive={delegated.live}
           delegatedNeedsYou={delegated.needsYou}
           mentionable={mentionable}
+          childPrompts={childPrompts}
+          onOpenThread={onOpenThread}
         />
       </div>
     </div>
@@ -444,6 +451,8 @@ function ComposerDock({
   delegatedLive,
   delegatedNeedsYou,
   mentionable,
+  childPrompts,
+  onOpenThread,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -464,6 +473,9 @@ function ComposerDock({
   delegatedNeedsYou: number;
   /** The threads an `@` in the composer can name. */
   mentionable: ThreadMeta[];
+  /** What this thread's children wait on the user for. */
+  childPrompts: ChildPromptControls;
+  onOpenThread: (id: string) => void;
 }) {
   const state = useThread(useThreadStore(), dockFields, shallow);
   // Paired with the state's own thread id, not activeId: for a render after a
@@ -484,6 +496,9 @@ function ComposerDock({
   const cards = elicitations.filter(hasCard);
   const card = cards[0];
   const elicitation = elicitations.find((e) => !e.card);
+  // A child's request waits behind this thread's own, which holds this turn:
+  // one card at a time, so a question's digit keys answer one question.
+  const childPrompt = !pending && !elicitation ? childPrompts.prompts[0] : undefined;
   const workspace = workspaceStatus(state.phase);
   const editing = schedule.editing;
   return (
@@ -496,7 +511,7 @@ function ComposerDock({
             position={cards.length > 1 ? `1 of ${cards.length}` : undefined}
             // Folded to its one line when something that does hold the turn
             // needs the room.
-            defaultOpen={!pending && !elicitation}
+            defaultOpen={!pending && !elicitation && !childPrompt}
             resolve={(action, edits) => commands.resolveCard(card.requestId, action, edits)}
           />
         </Suspense>
@@ -524,6 +539,20 @@ function ComposerDock({
             onResolve={(action, value) =>
               commands.resolveElicitation(elicitation.requestId, action, value)
             }
+          />
+        </Suspense>
+      )}
+
+      {childPrompt && (
+        <Suspense fallback={null}>
+          <ChildPrompt
+            // A fresh card per request, like the thread's own question.
+            key={`${childPrompt.child.id}:${childPrompt.request.requestId}`}
+            prompt={childPrompt}
+            position={childPrompts.prompts.length > 1 ? `1 of ${childPrompts.prompts.length}` : undefined}
+            onOpen={onOpenThread}
+            onResolvePermission={childPrompts.resolvePermission}
+            onResolveElicitation={childPrompts.resolveElicitation}
           />
         </Suspense>
       )}
