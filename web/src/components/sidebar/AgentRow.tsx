@@ -34,6 +34,7 @@ export const AgentRow = memo(function AgentRow({
   thread,
   active,
   childNeedsYou = false,
+  childBusy = false,
   reordering,
   drag,
   accentOf,
@@ -49,6 +50,8 @@ export const AgentRow = memo(function AgentRow({
   active: boolean;
   /** Something the agent's thread delegated is waiting on the user. */
   childNeedsYou?: boolean;
+  /** Something the agent's thread delegated is still working. */
+  childBusy?: boolean;
   /** Reorder mode: a grip instead of the pin, and a tap that opens nothing. */
   reordering: boolean;
   /** How the row is dragged; absent while the list is held still. */
@@ -62,7 +65,9 @@ export const AgentRow = memo(function AgentRow({
   const now = useNow();
   const live = !!agent.threadId;
   const pending = needsYou(thread) || childNeedsYou;
-  const busy = !!thread && rowStatus(thread) === "busy";
+  // A turn that ended with delegated work still out is not done: it spins
+  // the same as one still running.
+  const busy = (!!thread && rowStatus(thread) === "busy") || childBusy;
   // Quiet unless it wants something or is working, like a read thread's row.
   const recede = !active && !pending && !busy;
   return (

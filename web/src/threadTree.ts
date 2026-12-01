@@ -101,25 +101,34 @@ export function needsYou(t: ThreadMeta): boolean {
   return !!t.turnFailed && !busy(t) && t.attention !== "closed";
 }
 
+/** What each sidebar row says about the threads it stands for. */
+export interface RowMarks {
+  /** The open thread is under this row. */
+  childActive: Set<string>;
+  /** A thread under this row needs the user. */
+  childNeedsYou: Set<string>;
+  /** A thread under this row is still working, so this one is not done
+      however its own turn ended. */
+  childBusy: Set<string>;
+}
+
 /**
  * What each sidebar row says about the threads under it: which rows hold the
- * open thread, and which hold one that needs the user. Worked out once per
- * list, so a row is handed two booleans rather than the tree.
+ * open thread, which hold one that needs the user, and which hold one still
+ * working. Worked out once per list, so a row is handed booleans rather than
+ * the tree.
  */
-export function rowMarks(
-  tree: ThreadTree,
-  activeId: string | null,
-): { childActive: Set<string>; childNeedsYou: Set<string> } {
-  const childActive = new Set<string>();
-  const childNeedsYou = new Set<string>();
-  if (tree.children.size === 0) return { childActive, childNeedsYou };
+export function rowMarks(tree: ThreadTree, activeId: string | null): RowMarks {
+  const marks: RowMarks = { childActive: new Set(), childNeedsYou: new Set(), childBusy: new Set() };
+  if (tree.children.size === 0) return marks;
   for (const t of tree.byId.values()) {
     const row = rowOf(tree, t.id);
     if (row === t.id) continue;
-    if (t.id === activeId) childActive.add(row);
-    if (needsYou(t)) childNeedsYou.add(row);
+    if (t.id === activeId) marks.childActive.add(row);
+    if (needsYou(t)) marks.childNeedsYou.add(row);
+    else if (busy(t)) marks.childBusy.add(row);
   }
-  return { childActive, childNeedsYou };
+  return marks;
 }
 
 const NOTHING_WAITS: ThreadMeta[] = [];

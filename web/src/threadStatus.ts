@@ -1,20 +1,24 @@
 /**
  * What a sidebar row says about its thread, reduced to the one thing the eye
- * needs from a list: is there something here I have not seen?
+ * needs from a list: is there something here for me?
  *
  * - `busy`: a turn, the workspace lifecycle, or a subagent or monitor the agent
  *   will come back from. Nobody needs to look; the row stays quiet. A live
  *   shell (a dev server) does not count — the server leaves it out.
- * - `new`: the agent has stopped and the log has moved past what anyone has
- *   read. A question or a permission request lands here too: whether the agent
- *   asked through a tool or in prose, it is the same "go and look".
+ * - `new`: done since you last looked, or waiting on you. Done is the server's
+ *   `doneSeq`: a request the person sent has settled, with nothing it delegated
+ *   still running. A pending question or permission request that nobody has
+ *   read lands here too.
+ * - `unread`: the log has moved past what anyone has read, but nothing is done
+ *   and nobody is waiting: a loop's tick, a progress note while children run.
+ *   Worth a heavier title, not a badge.
  * - `failed`: the workspace could not be set up or cleaned up.
  * - `quiet`: read, idle, nobody waiting.
  */
 
 import type { ThreadMeta } from "~/protocol";
 
-export type RowStatus = "busy" | "new" | "failed" | "quiet";
+export type RowStatus = "busy" | "new" | "unread" | "failed" | "quiet";
 
 /** A turn, the workspace lifecycle, or a subagent or monitor still out. */
 export function busy(s: ThreadMeta) {
@@ -30,13 +34,19 @@ export function unread(s: ThreadMeta) {
   return s.lastViewedSeq !== undefined && s.headSeq > s.lastViewedSeq;
 }
 
+/** Settled a request since the reader last looked. */
+function doneUnread(s: ThreadMeta) {
+  return s.lastViewedSeq !== undefined && (s.doneSeq ?? 0) > s.lastViewedSeq;
+}
+
 export function rowStatus(s: ThreadMeta): RowStatus {
   if (s.attention === "failed") return "failed";
   // A running thread's log moves with every token, so it is always unread;
-  // announcing that would light every busy row. It says `new` once it stops.
+  // announcing that would light every busy row.
   if (busy(s)) return "busy";
-  if (unread(s)) return "new";
-  return "quiet";
+  if (!unread(s)) return "quiet";
+  const waiting = s.attention === "needs_permission" || s.attention === "needs_answer";
+  return waiting || doneUnread(s) ? "new" : "unread";
 }
 
 /**

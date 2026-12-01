@@ -8,7 +8,8 @@ import { rowStatus } from "~/threadStatus";
 
 import { focusedDiff, useKeybindings, type AppKeyState, type KeyHandlers } from "./useKeybindings";
 
-/** Wants a look: failed, unread since it stopped, or waiting on an answer. */
+/** Wants a look: failed, done since you last looked, or waiting on you. Merely
+    unread (a loop's tick, a progress note) is not enough. */
 export function needsAttention(s: ThreadMeta): boolean {
   const status = rowStatus(s);
   return (

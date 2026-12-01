@@ -11,8 +11,9 @@ import { alertFor, alertToast } from "./backgroundAlerts";
 const toastId = (threadId: string) => `thread-alert:${threadId}`;
 
 /**
- * A toast when a thread you are not looking at finishes, fails, or needs you,
- * with a way straight to it. "Looking at" is the thread on screen with nothing
+ * A toast when a thread you are not looking at needs you, or is done with what
+ * you asked (its turn ended and nothing it delegated still runs; see
+ * `alertFor`), with a way straight to it. "Looking at" is the thread on screen with nothing
  * over it; behind a phone's open sidebar or a full-page screen, it counts as
  * elsewhere.
  *

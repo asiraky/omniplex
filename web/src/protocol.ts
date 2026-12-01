@@ -911,6 +911,15 @@ export interface ThreadMeta {
    */
   lastViewedSeq?: number;
   /**
+   * The head seq at which the thread last finished a request the person sent:
+   * its turn ended with no delegated thread or harness subagent still running.
+   * A turn nobody asked for (a loop tick, a schedule, a wake with child
+   * results) never moves it on its own; it can only settle a request still
+   * owed. Absent until the first. The "finished" toast and the `new` badge
+   * read this, not the end of a turn.
+   */
+  doneSeq?: number;
+  /**
    * The user's own sidebar order, smallest first, synced across paired
    * devices. New threads land on top; after that only the user moves one —
    * activity never does. Fractional: a move takes the midpoint of its new

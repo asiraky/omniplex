@@ -15,6 +15,8 @@ vi.mock("~/lib/alertSound", () => ({ playAlertSound: vi.fn() }));
 
 type Attention = ThreadMeta["attention"];
 const thread = (id: string, attention: Attention) => ({ id, title: id, attention }) as ThreadMeta;
+/** Idle, having just settled a request the person sent. */
+const done = (id: string) => ({ ...thread(id, "needs_prompt"), doneSeq: 1 }) as ThreadMeta;
 
 interface Props {
   threads: ThreadMeta[];
@@ -50,21 +52,28 @@ beforeEach(() => {
 describe("useBackgroundAlerts", () => {
   it("says nothing about the first list, whatever state it is in", () => {
     const { rerender } = setup({ threads: [], loaded: false });
-    rerender({ threads: [thread("a", "needs_permission"), thread("b", "needs_prompt")] });
+    rerender({ threads: [thread("a", "needs_permission"), done("b")] });
     expect(raised()).toHaveLength(0);
   });
 
   it("raises a toast when a thread in the background finishes", () => {
     const { rerender } = setup({ threads: [thread("a", "working")], activeId: "b" });
-    rerender({ threads: [thread("a", "needs_prompt")], activeId: "b" });
+    rerender({ threads: [done("a")], activeId: "b" });
     expect(toast.success).toHaveBeenCalledTimes(1);
+  });
+
+  it("says nothing when a turn ends without settling a request", () => {
+    const { rerender } = setup({ threads: [thread("a", "working")] });
+    rerender({ threads: [thread("a", "needs_prompt")] });
+    expect(raised()).toHaveLength(0);
+    expect(playAlertSound).not.toHaveBeenCalled();
   });
 
   it("keeps one toast per thread: a newer alert replaces the last", () => {
     const { rerender } = setup({ threads: [thread("a", "working"), thread("b", "working")] });
-    rerender({ threads: [thread("a", "needs_permission"), thread("b", "needs_prompt")] });
-    rerender({ threads: [thread("a", "working"), thread("b", "needs_prompt")] });
-    rerender({ threads: [thread("a", "needs_prompt"), thread("b", "needs_prompt")] });
+    rerender({ threads: [thread("a", "needs_permission"), done("b")] });
+    rerender({ threads: [thread("a", "working"), done("b")] });
+    rerender({ threads: [done("a"), done("b")] });
     const ids = raised().map((c) => (c[1] as { id: string }).id);
     expect(ids).toHaveLength(3);
     expect(ids[0]).toBe(ids[2]);
@@ -73,7 +82,7 @@ describe("useBackgroundAlerts", () => {
 
   it("stays quiet about the thread on screen", () => {
     const { rerender } = setup({ threads: [thread("a", "working")], activeId: "a" });
-    rerender({ threads: [thread("a", "needs_prompt")], activeId: "a" });
+    rerender({ threads: [done("a")], activeId: "a" });
     expect(raised()).toHaveLength(0);
   });
 
@@ -85,8 +94,8 @@ describe("useBackgroundAlerts", () => {
 
   it("does not alert later for a change it saw while on screen", () => {
     const { rerender } = setup({ threads: [thread("a", "working")], activeId: "a" });
-    rerender({ threads: [thread("a", "needs_prompt")], activeId: "a" });
-    rerender({ threads: [thread("a", "needs_prompt")], activeId: "b" });
+    rerender({ threads: [done("a")], activeId: "a" });
+    rerender({ threads: [done("a")], activeId: "b" });
     expect(raised()).toHaveLength(0);
   });
 
@@ -113,21 +122,21 @@ describe("useBackgroundAlerts", () => {
 
   it("takes the toast down when its thread goes away", () => {
     const { rerender } = setup({ threads: [thread("a", "working"), thread("b", "working")] });
-    rerender({ threads: [thread("a", "needs_prompt"), thread("b", "working")] });
+    rerender({ threads: [done("a"), thread("b", "working")] });
     rerender({ threads: [thread("b", "working")] });
     expect(toast.dismiss).toHaveBeenCalledWith("thread-alert:a");
   });
 
   it("chimes done for a thread that finished", () => {
     const { rerender } = setup({ threads: [thread("a", "working")] });
-    rerender({ threads: [thread("a", "needs_prompt")] });
+    rerender({ threads: [done("a")] });
     expect(playAlertSound).toHaveBeenCalledTimes(1);
     expect(playAlertSound).toHaveBeenCalledWith("done");
   });
 
   it("plays one sound for a list carrying two alerts, the one that needs you", () => {
     const { rerender } = setup({ threads: [thread("a", "working"), thread("b", "working")] });
-    rerender({ threads: [thread("a", "needs_prompt"), thread("b", "needs_permission")] });
+    rerender({ threads: [done("a"), thread("b", "needs_permission")] });
     expect(raised()).toHaveLength(2);
     expect(playAlertSound).toHaveBeenCalledTimes(1);
     expect(playAlertSound).toHaveBeenCalledWith("needs");
@@ -135,7 +144,7 @@ describe("useBackgroundAlerts", () => {
 
   it("plays no sound for a list that raised nothing", () => {
     const { rerender } = setup({ threads: [thread("a", "working")], activeId: "a" });
-    rerender({ threads: [thread("a", "needs_prompt")], activeId: "a" });
+    rerender({ threads: [done("a")], activeId: "a" });
     expect(playAlertSound).not.toHaveBeenCalled();
   });
 });

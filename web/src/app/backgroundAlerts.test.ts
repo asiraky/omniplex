@@ -15,26 +15,46 @@ const kind = (prev: Attention | null, next: Attention, extra?: Partial<ThreadMet
 describe("alertFor", () => {
   it("never alerts on a first sighting", () => {
     expect(kind(null, "needs_permission")).toBeNull();
-    expect(kind(null, "needs_prompt")).toBeNull();
+    expect(kind(null, "needs_prompt", { doneSeq: 5 })).toBeNull();
     expect(kind(null, "failed")).toBeNull();
   });
 
   it.each<[Attention, Attention, AlertKind]>([
     ["working", "needs_permission", "permission"],
     ["needs_prompt", "needs_permission", "permission"],
+    ["background", "needs_permission", "permission"],
     ["working", "needs_answer", "question"],
     ["needs_permission", "needs_answer", "question"],
     ["working", "failed", "failed"],
     ["needs_prompt", "failed", "failed"],
-    ["working", "needs_prompt", "finished"],
-    ["background", "needs_prompt", "finished"],
   ])("%s -> %s is %s", (prev, next, want) => {
     expect(kind(prev, next)).toBe(want);
   });
 
-  it("reports a turn that ended in an error as failed", () => {
-    expect(kind("working", "needs_prompt", { turnFailed: true })).toBe("failed");
-    expect(kind("background", "needs_prompt", { turnFailed: true })).toBe("failed");
+  it("says finished when the thread settles a request, and only then", () => {
+    const before = meta("working", { doneSeq: 3 });
+    expect(alertFor(before, meta("needs_prompt", { doneSeq: 9 }))?.kind).toBe("finished");
+    expect(alertFor(meta("working"), meta("needs_prompt", { doneSeq: 9 }))?.kind).toBe("finished");
+    // A sighting that missed the turn ending still owes the person the notice.
+    expect(alertFor(before, meta("working", { doneSeq: 9 }))?.kind).toBe("finished");
+  });
+
+  it("reports a settled request whose last turn errored as failed", () => {
+    const next = meta("needs_prompt", { doneSeq: 9, turnFailed: true });
+    expect(alertFor(meta("working", { doneSeq: 3 }), next)?.kind).toBe("failed");
+  });
+
+  it("says nothing when a turn ends without settling a request", () => {
+    // A loop tick, or a parent whose children are still out.
+    const prev = meta("working", { doneSeq: 3 });
+    expect(alertFor(prev, meta("needs_prompt", { doneSeq: 3 }))).toBeNull();
+    expect(alertFor(meta("working"), meta("needs_prompt"))).toBeNull();
+    expect(alertFor(prev, meta("needs_prompt", { doneSeq: 3, turnFailed: true }))).toBeNull();
+  });
+
+  it("puts a thread needing you ahead of it being done", () => {
+    const prev = meta("working", { doneSeq: 3 });
+    expect(alertFor(prev, meta("needs_answer", { doneSeq: 9 }))?.kind).toBe("question");
   });
 
   it.each<[Attention, Attention]>([
@@ -56,8 +76,8 @@ describe("alertFor", () => {
     expect(kind(prev, next)).toBeNull();
   });
 
-  it("does not repeat a failure when an idle thread's flag stays set", () => {
-    const idle = meta("needs_prompt", { turnFailed: true });
+  it("does not repeat a finish or failure the thread already reported", () => {
+    const idle = meta("needs_prompt", { turnFailed: true, doneSeq: 9 });
     expect(alertFor(idle, { ...idle })).toBeNull();
   });
 });
