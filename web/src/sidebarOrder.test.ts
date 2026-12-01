@@ -176,6 +176,11 @@ describe("sidebarOrder", () => {
       expect(sections([], view({ hidden: ["p1", "p2"] }))).toEqual([]);
     });
 
+    it("stay shown when their hidden project is the only one left", () => {
+      const only = sidebarSections([], [projects[0]], view({ hidden: ["p1"] }), [agent("ag1", "p1")]);
+      expect(only.flatMap((s) => s.agents?.map((a) => a.id) ?? [])).toEqual(["ag1"]);
+    });
+
     describe("pinned", () => {
       const placed = (id: string, projectId: string, position: number, pinned?: boolean) =>
         ({ ...thread(id, projectId, pinned), position, createdAt: 0 }) as ThreadMeta;

@@ -270,8 +270,11 @@ describe("Sidebar", () => {
     });
 
     it("stays on screen when the filter hides every thread", () => {
-      const projects = [{ id: "p1", name: "repo", folders: [] }] as unknown as Project[];
-      localStorage.setItem("omniplex.projectFilter", JSON.stringify(["p1"]));
+      const projects = [
+        { id: "p1", name: "repo", folders: [] },
+        { id: "p2", name: "other", folders: [] },
+      ] as unknown as Project[];
+      localStorage.setItem("omniplex.projectFilter", JSON.stringify(["p1", "p2"]));
       try {
         const props = renderSidebar({ projects });
         expect(screen.getByText(/hidden by the filter/)).toBeTruthy();

@@ -76,10 +76,12 @@ const MIN_WIDTH = 208;
 const MAX_WIDTH = 480;
 const DEFAULT_WIDTH = 288;
 
-// The footer's controls share one look: the same muted ink, and a 44px tall
-// hit area on touch that never grows past the box sideways, so a neighbour's
-// target is never under the thumb.
+// The footer's touch target: 44px tall on a coarse pointer, and never wider
+// than the box (0px means the box's own width), so neighbours that touch at
+// the sidebar's narrowest still never share a thumb.
 const FOOTER_HIT = "hit-44 relative [--hit-w:0px]";
+// Muted ink for every footer control but the dot, which has its own colour,
+// and an open terminal, which is lit.
 const FOOTER_INK = "text-muted-foreground hover:text-foreground";
 const FOOTER_CONTROL = `${FOOTER_HIT} ${FOOTER_INK}`;
 
@@ -717,13 +719,11 @@ function SidebarPanel({
 
       <Separator />
 
-      {/* Six controls, one box each: 44px for a thumb, 32px for a pointer,
-          spread edge to edge so the gaps between them are equal. A touch
-          screen wide enough for md (an iPad) keeps a 44px tall hit area but
-          no wider than the box, so neighbours' targets never overlap, even at
-          the sidebar's narrowest. md:px-2 is what lets six 32px boxes fit
-          there. */}
-      <div className="flex items-center justify-between px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:px-2">
+      {/* Every control is IconButton's box, 44px for a thumb and 32px for a
+          pointer, spread edge to edge so the gaps between them are equal. The
+          docked sidebar's narrowest is 207px inside its border; md:px-1.5
+          leaves 195px of it for the 192px six boxes need. */}
+      <div className="flex items-center justify-between px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:px-1.5">
         {/* The shell on the box: always on screen, whatever the filter
             hides. */}
         <IconButton
@@ -764,23 +764,10 @@ function SidebarPanel({
         >
           <BlocksIcon />
         </IconButton>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={props.onShowAccess}
-              aria-label="How to reach this server"
-              // The dot stays a dot, in the same box as the icons beside it.
-              className={cn(
-                "focus-visible:ring-ring flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 md:size-8",
-                FOOTER_HIT,
-              )}
-            >
-              <StatusDot status={props.status} />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>How to reach this server</TooltipContent>
-        </Tooltip>
+        {/* The dot stays a dot, in the same box as the icons beside it. */}
+        <IconButton label="How to reach this server" onClick={props.onShowAccess} className={FOOTER_HIT}>
+          <StatusDot status={props.status} />
+        </IconButton>
         <IconButton label="Settings" shortcut="settings" onClick={props.onShowSettings} className={FOOTER_CONTROL}>
           <SettingsIcon />
         </IconButton>

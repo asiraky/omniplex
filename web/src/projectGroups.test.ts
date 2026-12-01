@@ -30,6 +30,10 @@ describe("visibleByProject", () => {
     expect(visibleByProject(threads, projects, new Set(["deleted"]))).toBe(threads);
   });
 
+  it("hides nothing once one project is left, as the menu has no box to tick it back", () => {
+    expect(visibleByProject(threads, [projects[0]], new Set(["p1"]))).toBe(threads);
+  });
+
   it("can hide everything, which the sidebar renders as its own empty state", () => {
     expect(visibleByProject(threads, projects, new Set(["p1", "p2"]))).toEqual([]);
   });

@@ -165,8 +165,9 @@ export function sidebarSections(
 const placeOf = ({ id, position, createdAt }: Orderable): Orderable => ({ id, position, createdAt });
 
 /** The agents the project filter leaves showing. */
-export function visibleAgents(agents: Agent[], projects: Project[], hidden: Set<string>): Agent[] {
-  if (hidden.size === 0) return agents;
+function visibleAgents(agents: Agent[], projects: Project[], hidden: Set<string>): Agent[] {
+  // As for threads: with one project there is no filter to undo.
+  if (hidden.size === 0 || projects.length < 2) return agents;
   const live = new Set(projects.map((p) => p.id));
   return agents.filter((a) => !(hidden.has(a.projectId) && live.has(a.projectId)));
 }

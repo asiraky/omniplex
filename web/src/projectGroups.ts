@@ -54,7 +54,10 @@ export function visibleByProject(
   projects: Project[],
   hidden: Set<string>,
 ): ThreadMeta[] {
-  if (hidden.size === 0 || projects.length === 0) return threads;
+  // One project is nothing to choose between: the filter menu offers no
+  // checkboxes then, so a project hidden earlier must not stay hidden with no
+  // way to see or undo it.
+  if (hidden.size === 0 || projects.length < 2) return threads;
   // A hidden id for a project that no longer exists hides nothing: otherwise
   // deleting a hidden project would strand threads behind a checkbox that is
   // no longer in the menu.
