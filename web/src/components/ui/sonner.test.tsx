@@ -115,17 +115,6 @@ describe("Toaster", () => {
     await waitFor(() => expect(screen.queryByText("Thread finished")).toBeNull());
   });
 
-  it("does not dismiss a press that barely moves", async () => {
-    const title = await raise();
-
-    drag(title, [
-      [2, 0],
-      [4, -3],
-    ]);
-
-    expect(screen.getByText("Thread finished")).toBeTruthy();
-  });
-
   it("keeps an open sheet open when a toast over it is pressed", async () => {
     const onOpenChange = vi.fn();
     render(

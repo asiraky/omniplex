@@ -281,7 +281,7 @@
 
 /* Sonner starts a swipe for a press on anything that is not a button, the
    close button's own icon included. */
-[data-close-button] > svg {
+[data-sonner-toaster] [data-close-button] > svg {
   pointer-events: none;
 }
 

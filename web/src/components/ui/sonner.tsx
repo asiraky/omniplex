@@ -20,7 +20,7 @@ import { useTheme } from "~/lib/theme"
 const AXIS_SLOP_PX = 10
 
 /** A primary press on the body of a toast that can be swiped away. */
-function toastPress(e: PointerEvent): boolean {
+function isSwipeablePress(e: PointerEvent): boolean {
   if (e.button !== 0 || !(e.target instanceof Element)) return false
   const toast = e.target.closest("[data-sonner-toast]")
   if (!toast || toast.getAttribute("data-dismissible") === "false") return false
@@ -38,7 +38,7 @@ function useSwipeGuard() {
     const starts = new Map<number, { x: number; y: number }>()
 
     const down = (e: PointerEvent) => {
-      if (!toastPress(e)) return
+      if (!isSwipeablePress(e)) return
       starts.set(e.pointerId, { x: e.clientX, y: e.clientY })
       // Sonner drops every move while any text on the page is selected,
       // reading it as someone picking out the toast's words. The toast's own
