@@ -324,7 +324,6 @@ func TestAMessageSentWhileTheWorkspaceIsPreparedRunsWhenTheAgentStarts(t *testin
 		t.Fatalf("the message started a turn with no agent to run it: %+v", res)
 	}
 	close(gate)
-	ready(t, st, a.ID)
 	waitFor(t, func() bool { return fa.thread() != nil })
 	select {
 	case in := <-fa.thread().prompts:

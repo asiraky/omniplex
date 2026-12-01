@@ -226,7 +226,7 @@ func (c *checkpointer) run() {
 	// base is the snapshot the turn now in flight will be measured against, and
 	// belongs to this goroutine alone. It is cleared as soon as it has been
 	// spent, so it can never be used for a turn it was not taken for.
-	var base string
+	var base checkpoint
 
 	for {
 		select {
@@ -248,11 +248,11 @@ func (c *checkpointer) run() {
 }
 
 // handle takes one snapshot, and answers with the baseline that is now standing.
-func (c *checkpointer) handle(job checkpointJob, base string) string {
+func (c *checkpointer) handle(job checkpointJob, base checkpoint) checkpoint {
 	ctx, cancel := context.WithTimeout(c.ctx, checkpointTimeout)
 	defer cancel()
 
-	oid, err := captureCheckpoint(ctx, c.root, checkpointRef(c.threadID, job.turnID, edgeFor(job.kind)))
+	snap, err := captureCheckpoint(ctx, c.root, c.threadID, job.turnID, edgeFor(job.kind))
 	if err != nil {
 		// Cancellation is a shutdown, not a fault worth telling a reader about.
 		if c.ctx.Err() == nil {
@@ -261,32 +261,32 @@ func (c *checkpointer) handle(job checkpointJob, base string) string {
 				c.report(job.turnID, TurnChanges{}, err)
 			}
 		}
-		return ""
+		return checkpoint{}
 	}
 
 	if job.kind == jobBaseline {
-		return oid
+		return snap
 	}
 
 	// No baseline: this turn cannot be measured, and guessing at one is how a
 	// card comes to describe somebody else's work.
-	if base == "" {
-		return ""
+	if base.oid == "" {
+		return checkpoint{}
 	}
 
-	changes, err := diffCheckpoints(ctx, c.root, base, oid)
+	changes, err := diffCheckpoints(ctx, c.root, base, snap)
 	switch {
 	case c.ctx.Err() != nil:
 		// Shutting down; reporting now would race the log closing behind us.
 	case err != nil:
 		c.logf("turn diff for %s: %v", c.threadID, err)
 		c.report(job.turnID, TurnChanges{}, err)
-	case len(changes.Files) > 0:
+	case len(changes.Files) > 0 || len(changes.Skipped) > 0:
 		c.report(job.turnID, changes, nil)
 		// A turn that changed nothing gets no card: "0 files changed" is noise
 		// on every turn that was only a question.
 	}
-	return ""
+	return checkpoint{}
 }
 
 // restoreNow is a restore job, bounded like a snapshot and killed only by stop.
@@ -313,6 +313,7 @@ func (c *checkpointer) report(turnID string, changes TurnChanges, err error) {
 		Additions: changes.Additions,
 		Deletions: changes.Deletions,
 		Truncated: changes.Truncated,
+		Skipped:   changes.Skipped,
 	}
 	if payload.Files == nil {
 		payload.Files = []proto.ChangedFile{}

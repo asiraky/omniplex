@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -372,6 +373,9 @@ type diffScope struct {
 	from    string
 	to      string
 	warning string
+	// skipped is what the head snapshot left out for its size. Missing from
+	// it, such a file would read as deleted.
+	skipped map[string]bool
 }
 
 // diffScope works out where to run Git and what to compare against. Failure to
@@ -501,7 +505,12 @@ func turnScope(ctx context.Context, scope diffScope, threadID, turnID string) di
 		}
 		oids = append(oids, strings.TrimSpace(string(raw)))
 	}
-	scope.base, scope.head = oids[0], oids[1]
+	skipped, err := skippedIn(ctx, scope.root, oids[1])
+	if err != nil {
+		scope.warning = "this turn's end snapshot cannot be read, so its changes cannot be shown"
+		return scope
+	}
+	scope.base, scope.head, scope.skipped = oids[0], oids[1], skipped
 	return scope
 }
 
@@ -567,7 +576,9 @@ func trackedChanges(ctx context.Context, scope diffScope) ([]ChangedFile, error)
 	if err != nil {
 		return nil, err
 	}
-	files := parseNameStatus(string(nameStatus))
+	files := slices.DeleteFunc(parseNameStatus(string(nameStatus)), func(f ChangedFile) bool {
+		return f.Status == "deleted" && scope.skipped[f.Path]
+	})
 	counts := parseNumstat(string(numstat))
 	for i := range files {
 		if c, ok := counts[files[i].Path]; ok {

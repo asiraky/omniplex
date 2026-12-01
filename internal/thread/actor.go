@@ -2023,23 +2023,21 @@ func (a *Actor) startCheckpoints() {
 	a.checkpoints = newCheckpointer(a.Cwd, a.ID, a.enqueueEmission, a.logf)
 }
 
+// takeBaseline is checkpointer.baseline behind a seam, so a test can hold a
+// baseline open and see what a turn does while it waits.
+var takeBaseline = (*checkpointer).baseline
+
 // startTurn opens a turn for a prompt and sends it to the harness. The caller
 // has already checked that the thread is open, activated, and idle.
 func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID string) (string, error) {
 	turnID := uuid.NewString()
 	a.turnActive = turnID
 
-	// The baseline this turn is measured against has to be a picture of the
-	// checkout from before the harness could touch it, so it is taken — and
-	// waited for — before the prompt goes out. The wait is bounded: a slow
-	// checkout should cost this turn its card, not the turn itself.
-	baseCtx, cancelBase := context.WithTimeout(ctx, checkpointBaselineWait)
-	if a.checkpoints.baseline(baseCtx, turnID) {
-		a.measuring = turnID
-	}
-	cancelBase()
-
-	// append records the phase change; no SetPhase needed here.
+	// turn.started is what draws the sent message, so it is recorded the
+	// moment the prompt is taken, ahead of the baseline below: a snapshot of a
+	// large checkout runs to seconds, and a message that sits invisible for
+	// that long looks lost. append records the phase change; no SetPhase
+	// needed here.
 	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID})); err != nil {
 		a.turnActive = ""
 		return "", err
@@ -2055,6 +2053,16 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 		_ = a.store.SetTitle(ctx, a.ID, title)
 		a.firstMessageLogged(ctx, prompt, images)
 	}
+
+	// The baseline this turn is measured against has to be a picture of the
+	// checkout from before the harness could touch it, so the harness does not
+	// hear the prompt until the baseline is taken. The wait is bounded: a slow
+	// checkout should cost this turn its card, not the turn itself.
+	baseCtx, cancelBase := context.WithTimeout(ctx, checkpointBaselineWait)
+	if takeBaseline(a.checkpoints, baseCtx, turnID) {
+		a.measuring = turnID
+	}
+	cancelBase()
 
 	// A turn a human asked for — a prompt, or a continue — is the agent's
 	// next chance to hear about work a restart killed. One that gets in ahead

@@ -591,6 +591,12 @@ type ChangedFile struct {
 	Untracked bool `json:"untracked,omitempty"`
 }
 
+// SkippedFile is an untracked file a snapshot left out for its size.
+type SkippedFile struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
 // TurnDiffPayload is what one turn changed, measured between the snapshots
 // bracketing it rather than read out of the tool calls: a formatter or a codemod
 // changes files without ever going through a tool we parse.
@@ -600,6 +606,10 @@ type TurnDiffPayload struct {
 	Additions int           `json:"additions"`
 	Deletions int           `json:"deletions"`
 	Truncated bool          `json:"truncated,omitempty"`
+	// Skipped are untracked files over the snapshot size cap that the turn
+	// created or changed. Snapshots leave them out, so they have no diff, and
+	// without this a turn that only wrote one would look like it did nothing.
+	Skipped []SkippedFile `json:"skipped,omitempty"`
 	// Error explains a turn whose changes could not be measured. An empty list
 	// and a failed snapshot are otherwise indistinguishable.
 	Error string `json:"error,omitempty"`

@@ -20,7 +20,7 @@ func TestRestoreCheckpointKeepsFilesTheBaseIgnored(t *testing.T) {
 	write(t, wt, ".env", "TOKEN=hunter2\n")
 	write(t, wt, "nested/secret.txt", "shh\n")
 
-	if _, err := captureCheckpoint(ctx, wt, checkpointRef("th", "t1", "base")); err != nil {
+	if _, err := captureCheckpoint(ctx, wt, "th", "t1", "base"); err != nil {
 		t.Fatal(err)
 	}
 

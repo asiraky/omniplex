@@ -287,6 +287,13 @@ export interface ComposerItem {
   inline?: boolean;
 }
 
+/** A file left out of a turn's snapshots for its size. */
+export interface SkippedFile {
+  path: string;
+  /** Bytes. */
+  size: number;
+}
+
 /**
  * What one turn changed on disk, measured between the snapshots bracketing it.
  * A turn that changed nothing has none: the server does not report an empty
@@ -300,6 +307,11 @@ export interface TurnDiff {
   truncated?: boolean;
   /** Why the turn's changes could not be measured, when they could not be. */
   error?: string;
+  /**
+   * Untracked files over the size cap that this turn created or changed. They
+   * are left out of the snapshots, so the card lists them without a diff.
+   */
+  skipped?: SkippedFile[];
 }
 
 export interface TurnRecovery {
