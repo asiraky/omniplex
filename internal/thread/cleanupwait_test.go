@@ -154,3 +154,39 @@ func TestAClosedButUnreleasedThreadStillHoldsItsWorktree(t *testing.T) {
 		t.Fatalf("the closed thread's worktree went: %v", err)
 	}
 }
+
+// A thread whose provision failed never left the folder root, so its cleanup
+// removes nothing and succeeds, where it used to try to remove the root,
+// refuse, and leave the thread uncloseable.
+func TestCleanupWaitAfterAFailedProvisionLeavesTheFolderAlone(t *testing.T) {
+	root, _, _ := gitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "provision.sh"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, p := testProject(t, root)
+	p.Folders[0].Provision = "provision.sh"
+	if err := putProject(context.Background(), st, p); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newManager(st, func(string, ...any) {}, &fakeAdapter{})
+	t.Cleanup(mgr.Shutdown)
+	id := managedThread(t, mgr, p.ID, "issue/5-never", "main")
+	waitFor(t, func() bool {
+		m, err := st.Thread(context.Background(), id)
+		return err == nil && m.Phase == "provision_failed"
+	})
+
+	got, err := mgr.CleanupWait(cleanupCtx(t), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Removed {
+		t.Fatalf("teardown = %+v, want nothing removed", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		t.Fatalf("the folder's checkout went: %v", err)
+	}
+	if after, _ := st.Thread(context.Background(), id); after.Phase != "closed" {
+		t.Fatalf("phase = %q, want closed", after.Phase)
+	}
+}

@@ -657,10 +657,14 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 	}
 	stage := "deprovision"
 	if removeWorktree && meta.WorkspaceMode != "local" {
-		done.Removed = true
+		// A thread whose provision failed never left the folder root, so
+		// there is no worktree of its own to remove. Its hook still runs, to
+		// free whatever the failed provision got as far as making.
+		ownWorktree := canonicalPath(meta.Cwd) != canonicalPath(f.Path)
+		done.Removed = ownWorktree
 		if meta.DeprovisionScript != "" {
 			err = m.runDeprovisionHook(ctx, meta, f, a)
-		} else {
+		} else if ownWorktree {
 			stage = "worktree-remove"
 			err = m.removeWorktree(ctx, meta, f, a)
 		}

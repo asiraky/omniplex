@@ -1889,12 +1889,13 @@ func (m *Manager) Delete(ctx context.Context, id string, removeWorktree bool) er
 // resumed — "the last thread omniplex knows of" is the question, not "the last one
 // still running".
 //
-// Except a closed thread whose workspace was released: its cleanup already
-// tore that checkout down, and anything at the path now is a new one that
-// merely landed in the same place, as a worktree for the same branch does. If
-// it counted, a parent that closed a child and delegated again on the branch
-// could never close the second child, because the first would hold its
-// worktree forever. Only closed threads on this path are looked up, so the
+// Except a closed thread whose workspace was released. Its cleanup finished,
+// whether or not that removed anything, and a closed thread is never reopened
+// to work again — so it has let go of the path, and anything there now is
+// held by whoever is still in it, or by nobody. If it counted, a parent that
+// closed a child and delegated again on the branch could never close the
+// second child, because the first would hold the worktree that landed at the
+// same path forever. Only closed threads on this path are looked up, so the
 // extra query is rare.
 func (m *Manager) otherThreadIn(ctx context.Context, id, cwd string) (string, bool) {
 	if strings.TrimSpace(cwd) == "" {
