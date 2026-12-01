@@ -373,9 +373,9 @@ type diffScope struct {
 	from    string
 	to      string
 	warning string
-	// tooBig is what the head snapshot left out for its size. Missing from
+	// skipped is what the head snapshot left out for its size. Missing from
 	// it, such a file would read as deleted.
-	tooBig map[string]bool
+	skipped map[string]bool
 }
 
 // diffScope works out where to run Git and what to compare against. Failure to
@@ -505,12 +505,12 @@ func turnScope(ctx context.Context, scope diffScope, threadID, turnID string) di
 		}
 		oids = append(oids, strings.TrimSpace(string(raw)))
 	}
-	tooBig, err := skippedIn(ctx, scope.root, oids[1])
+	skipped, err := skippedIn(ctx, scope.root, oids[1])
 	if err != nil {
 		scope.warning = "this turn's end snapshot cannot be read, so its changes cannot be shown"
 		return scope
 	}
-	scope.base, scope.head, scope.tooBig = oids[0], oids[1], tooBig
+	scope.base, scope.head, scope.skipped = oids[0], oids[1], skipped
 	return scope
 }
 
@@ -577,7 +577,7 @@ func trackedChanges(ctx context.Context, scope diffScope) ([]ChangedFile, error)
 		return nil, err
 	}
 	files := slices.DeleteFunc(parseNameStatus(string(nameStatus)), func(f ChangedFile) bool {
-		return f.Status == "deleted" && scope.tooBig[f.Path]
+		return f.Status == "deleted" && scope.skipped[f.Path]
 	})
 	counts := parseNumstat(string(numstat))
 	for i := range files {

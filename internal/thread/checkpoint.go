@@ -676,11 +676,11 @@ func restoreCheckpoint(ctx context.Context, root, threadID, turnID string) error
 	}
 	// Nor is one the base left out for its size: it was there, only too big
 	// to take.
-	tooBig, err := skippedIn(ctx, root, base)
+	baseSkipped, err := skippedIn(ctx, root, base)
 	if err != nil {
 		return err
 	}
-	gone = slices.DeleteFunc(gone, func(rel string) bool { return tooBig[rel] })
+	gone = slices.DeleteFunc(gone, func(rel string) bool { return baseSkipped[rel] })
 
 	// Deletions first: a file that was a directory then, or a directory
 	// that was a file, has to be out of the way before the other is written.
