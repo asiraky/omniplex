@@ -294,6 +294,24 @@ describe("outbox", () => {
     ]);
   });
 
+  it("never stores an acked send, and forgets a pending one as it is acked", () => {
+    const outbox = createOutbox();
+    persistOutbox(outbox);
+    outbox.add(entry("c1"));
+    outbox.add(entry("c2"));
+    expect(localStorage.getItem("omniplex.outbox.v1:c1")).not.toBeNull();
+
+    outbox.ack("c1");
+    outbox.handover(entry("c3"));
+    expect(localStorage.getItem("omniplex.outbox.v1:c1")).toBeNull();
+    expect(localStorage.getItem("omniplex.outbox.v1:c3")).toBeNull();
+    expect(ids(loadOutbox().entries)).toEqual(["c2"]);
+
+    // Dropping it later has nothing left to remove, and leaves the rest.
+    outbox.drop("c1");
+    expect(ids(loadOutbox().entries)).toEqual(["c2"]);
+  });
+
   it("keeps a send's steer or queue choice across a reload, and drops one it does not know", () => {
     const outbox = createOutbox();
     persistOutbox(outbox);

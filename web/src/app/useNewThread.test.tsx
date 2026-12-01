@@ -5,9 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompareRun, NewThreadInput } from "~/components/ThreadDraft";
 import { toast } from "~/lib/toast";
 
+import { createOutbox } from "./outbox";
 import { NEW_THREAD } from "./threadKeys";
 import type { ComposerDrafts } from "./useComposerDrafts";
-import { useCompareThreads } from "./useNewThread";
+import { useCompareThreads, useNewThread } from "./useNewThread";
 import type { Wire } from "./useWire";
 
 vi.mock("~/lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -118,5 +119,65 @@ describe("useCompareThreads", () => {
       "The message did not send to Opus 5, GPT-5.5",
       { description: "harness crashed" },
     );
+  });
+});
+
+describe("useNewThread", () => {
+  const input = { model: "opus", text: "fix the bug", workspace: "managed" } as NewThreadInput;
+
+  /** A server that answers create_thread at once with the given reply. */
+  function setupNew(reply: Reply) {
+    const outbox = createOutbox();
+    const client = { command: vi.fn(async () => reply) };
+    const wire = { clientRef: { current: client } } as unknown as Wire;
+    // What the outbox held when the thread opened: the view's first frame.
+    const select = vi.fn(() => outbox.get());
+    const store = {
+      attachments: {},
+      draftFiles: { current: new Map() },
+      outbox,
+      setDraft: vi.fn(),
+      setAttachments: vi.fn(),
+      uploadInto: vi.fn(),
+    } as unknown as ComposerDrafts;
+    const { result } = renderHook(() =>
+      useNewThread({ wire, store, select, openSchedule: vi.fn(), sendWhenUploaded: vi.fn() }),
+    );
+    return { start: result.current, client, outbox, select, store };
+  }
+
+  it("hands the message to the outbox, under the create's id, before the thread opens", async () => {
+    const { start, client, outbox, select } = setupNew({ threadId: "t1" });
+    await act(() => start(input));
+
+    const [, , commandId] = client.command.mock.calls[0] as unknown as [string, unknown, string];
+    expect(commandId).toEqual(expect.any(String));
+    const shown = [{ commandId, threadId: "t1", text: "fix the bug", attachments: [], status: "acked" }];
+    expect(select.mock.results[0].value).toMatchObject(shown);
+    expect(outbox.get()).toMatchObject(shown);
+  });
+
+  it("hands nothing over when the message did not send, and puts it back in the composer", async () => {
+    const { start, outbox, select, store } = setupNew({ threadId: "t1", promptError: "harness crashed" });
+    await act(() => start(input));
+
+    expect(select).toHaveBeenCalledExactlyOnceWith("t1");
+    expect(outbox.get()).toEqual([]);
+    expect(store.setDraft).toHaveBeenCalledWith("t1", "fix the bug");
+  });
+
+  it("hands nothing over for a thread started without a message, or one held for a schedule", async () => {
+    const empty = setupNew({ threadId: "t1" });
+    await act(() => empty.start({ ...input, text: "" }));
+    expect(empty.outbox.get()).toEqual([]);
+
+    const scheduled = setupNew({ threadId: "t2" });
+    await act(() => scheduled.start(input, true));
+    expect(scheduled.client.command).toHaveBeenCalledWith(
+      "create_thread",
+      { ...input, text: "" },
+      expect.any(String),
+    );
+    expect(scheduled.outbox.get()).toEqual([]);
   });
 });

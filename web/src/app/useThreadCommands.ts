@@ -80,13 +80,10 @@ export function useThreadCommands({
         ...(files.length ? { files } : {}),
         ...(delivery ? { delivery } : {}),
       };
-      // The previews are kept until the ack: a failure puts the pictures back.
-      const settle = () => {
-        const entry = outbox.ack(commandId);
-        if (!entry) return undefined;
-        for (const a of entry.attachments) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-        return entry;
-      };
+      // Acked, the entry stays drawn, previews and all, until the server's
+      // copy replaces it; dropping it then lets the previews go. A failure
+      // puts the pictures back.
+      const settle = () => outbox.ack(commandId);
       const client = clientRef.current;
       const reply = client
         ? client.command("prompt", args, commandId)

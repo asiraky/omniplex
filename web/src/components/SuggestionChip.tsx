@@ -37,8 +37,13 @@ export function SuggestionChip({
     [draftStore, threadId],
   );
   const empty = useSyncExternalStore(draftStore.subscribe, emptyDraft, emptyDraft);
+  // Acked is no longer in flight: the server has it.
   const inFlight = useCallback(
-    () => !!threadId && outbox.get().some((e) => e.threadId === threadId && e.status !== "failed"),
+    () =>
+      !!threadId &&
+      outbox
+        .get()
+        .some((e) => e.threadId === threadId && (e.status === "pending" || e.status === "waiting")),
     [outbox, threadId],
   );
   const sending = useSyncExternalStore(outbox.subscribe, inFlight, inFlight);

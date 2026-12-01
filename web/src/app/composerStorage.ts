@@ -477,7 +477,9 @@ export function loadOutbox(): { entries: OutboxEntry[]; lapsed: FailedSend[] } {
 export function persistOutbox(outbox: Outbox): () => void {
   let written: readonly OutboxEntry[] = [];
   const sync = () => {
-    const next = outbox.get();
+    // An acked send is the server's now: its key goes as it turns acked, as
+    // when an ack removed it, and it is never written.
+    const next = outbox.get().filter((e) => e.status !== "acked");
     const before = new Set(written);
     const kept = new Set(next.map((e) => e.commandId));
     const tab = thisTab();
