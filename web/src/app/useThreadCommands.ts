@@ -336,12 +336,9 @@ export function useThreadCommands({
     });
   }, [activeId, clientRef]);
 
-  // In any thread, not only the open one: a parent answers what its children
-  // are waiting on from its own view. Settles once the server has answered
-  // either way, so the caller can read the thread's requests again.
   // An answer to any thread's request, a child's from its parent included.
   // Settles either way, once the server has it or the user has been told it
-  // did not get there.
+  // did not get there, so the caller can read the thread's requests again.
   const answerIn = useCallback(
     (command: "resolve_permission" | "resolve_elicitation", payload: Record<string, unknown>): Promise<void> =>
       (clientRef.current?.command(command, payload) ?? Promise.reject(new Error("Not connected"))).then(

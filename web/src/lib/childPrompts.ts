@@ -29,9 +29,10 @@ export function waitingChildren(tree: ThreadTree, parentId: string | null): Thre
 }
 
 /**
- * When a child's pending requests were last worth reading. A new head seq
- * means something happened in the child (a request asked or answered), and
- * attention moving says the same; either reads it again. The list carries
+ * When a child's pending requests were last worth reading. The list entry
+ * moves when the child's attention does, and also when a request is asked
+ * or answered without moving it (the server re-sends the list then), which
+ * carries a new head seq. Either reads the child again; the list carries
  * both, so this costs nothing to watch.
  */
 export function pendingKey(t: ThreadMeta): string {

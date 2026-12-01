@@ -171,6 +171,19 @@ describe("useChildPrompts: when it reads again", () => {
     expect(shown(hook.result.current.prompts)).toEqual(["a:permission:new"]);
   });
 
+  // On a slow link a child that keeps moving would otherwise never show.
+  it("shows an older read that lands while a newer one is still out, then the newer", async () => {
+    const hook = mount(list());
+    hook.rerender({ tree: threadTree(list({ headSeq: 6 })), parentId: "p" });
+    hook.rerender({ tree: threadTree(list({ headSeq: 7 })), parentId: "p" });
+    const [first, , second, third] = reads;
+    await first.respond({ pendingPermissions: [permission("p1")] });
+    expect(shown(hook.result.current.prompts)).toEqual(["a:permission:p1"]);
+    await third.respond({ pendingPermissions: [permission("p3")] });
+    await second.respond({ pendingPermissions: [permission("p2")] });
+    expect(shown(hook.result.current.prompts)).toEqual(["a:permission:p3"]);
+  });
+
   it("does not undo an older read's failure into a retry once a newer read is out", async () => {
     const hook = mount(list());
     hook.rerender({ tree: threadTree(list({ headSeq: 6 })), parentId: "p" });
