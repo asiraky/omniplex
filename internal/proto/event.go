@@ -491,6 +491,9 @@ type PromptQueuedPayload struct {
 	// Held means it waits for a human to resume the queue, because it was
 	// queued behind a prompt that is held.
 	Held bool `json:"held,omitempty"`
+	// CommandID is the client command frame that sent the prompt; absent on
+	// prompts the server or harness originates.
+	CommandID string `json:"commandId,omitempty"`
 }
 
 type PromptSentPayload struct {
@@ -552,6 +555,9 @@ type TurnStartedPayload struct {
 	// what takes a prompt out of the queue: one event, so a crash cannot
 	// leave the log with neither the queued prompt nor its turn.
 	QueueID string `json:"queueId,omitempty"`
+	// CommandID is the client command frame that sent the prompt; absent on
+	// prompts the server or harness originates.
+	CommandID string `json:"commandId,omitempty"`
 }
 
 // TurnRecovery describes a turn started to continue work an earlier turn did

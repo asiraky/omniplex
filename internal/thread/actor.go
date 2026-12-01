@@ -239,6 +239,7 @@ type command struct {
 	recovery     *proto.TurnRecovery // prompt: set when the server started this turn itself
 	plan         *recoveryPlan       // prompt: the restart continuation Recover is sending
 	delivery     string              // prompt: proto.DeliverySteer, proto.DeliveryQueue, or the default
+	commandID    string              // prompt: the client command frame that sent it, if a client did
 	keepImages   bool                // edit_queued_prompt: leave the entry's attachments as they are
 	restoreFiles bool                // rewind: put the checkout back too
 	// agentSettings are the settings SaveAgent hands the agent's live
@@ -823,14 +824,17 @@ func (r PromptResult) Queued() bool { return r.QueueID != "" }
 // already stored on this host; each carries the path the harness reads it
 // from.
 func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptImage) (PromptResult, error) {
-	return a.PromptWith(ctx, text, images, proto.DeliveryDefault)
+	return a.PromptWith(ctx, text, images, proto.DeliveryDefault, "")
 }
 
 // PromptWith is Prompt with the sender's say on what happens mid-turn:
 // proto.DeliveryQueue waits for the turn to end even on a harness that could
 // read the message now. It changes nothing when the thread is idle.
-func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery string) (PromptResult, error) {
-	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery})
+// commandID is the client command frame that sent it, "" when no client did;
+// the prompt's turn.started or prompt.queued carries it so the client can
+// match its own copy of the send to the server's.
+func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery, commandID string) (PromptResult, error) {
+	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery, commandID: commandID})
 	if err != nil {
 		return PromptResult{}, err
 	}
@@ -1569,7 +1573,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			// be the first thing to run once the turn ends, jumping a queue
 			// someone has yet to look at. A steer goes to the running turn,
 			// not the queue.
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding()}))
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding(), CommandID: c.commandID}))
 			if !steer {
 				c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 				return false
@@ -1587,7 +1591,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			if held && a.queuedEntry(a.sendFirst) == nil {
 				a.sendFirst, held = queueID, false
 			}
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held}))
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID}))
 			c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 			return false
 		}
@@ -1602,7 +1606,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			// one, puts it back.
 			a.setRecovery(nil)
 		}
-		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "")
+		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "", c.commandID)
 		if err != nil {
 			// A usage limit takes the continuation over: whatever turn goes
 			// next past the held queue carries the note (followLimit).
@@ -2032,7 +2036,7 @@ var takeBaseline = (*checkpointer).baseline
 
 // startTurn opens a turn for a prompt and sends it to the harness. The caller
 // has already checked that the thread is open, activated, and idle.
-func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID string) (string, error) {
+func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID, commandID string) (string, error) {
 	turnID := uuid.NewString()
 	a.turnActive = turnID
 
@@ -2041,7 +2045,7 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 	// large checkout runs to seconds, and a message that sits invisible for
 	// that long looks lost. append records the phase change; no SetPhase
 	// needed here.
-	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID})); err != nil {
+	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID, CommandID: commandID})); err != nil {
 		a.turnActive = ""
 		return "", err
 	}
@@ -2231,7 +2235,7 @@ func (a *Actor) startsNext() bool {
 
 // startQueued starts a queued prompt's turn, and reports whether it did.
 func (a *Actor) startQueued(ctx context.Context, q projection.QueuedPrompt) bool {
-	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID); err != nil {
+	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID, q.CommandID); err != nil {
 		a.logf("queued prompt on %s: %v", a.ID, err)
 		// A harness that refused one prompt — a login that expired, a
 		// checkout that went away — refuses the next for the same reason,
@@ -2370,7 +2374,7 @@ func (a *Actor) sendQueued(ctx context.Context, queueID string, reply chan cmdRe
 		reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 		return
 	}
-	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID)
+	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID, q.CommandID)
 	if err != nil {
 		reply <- cmdResult{err: err}
 		return

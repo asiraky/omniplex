@@ -787,6 +787,124 @@ func TestFirstTurnRunsInAProvisionedWorkspace(t *testing.T) {
 	}
 }
 
+// payloadsOf decodes the payload of every logged event of type typ, in order.
+func payloadsOf[T any](t *testing.T, st *store.Store, threadID, typ string) []T {
+	t.Helper()
+	evs, err := st.ReadEvents(context.Background(), threadID, 0, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []T
+	for _, ev := range evs {
+		if ev.Type != typ {
+			continue
+		}
+		var p T
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// TestClientPromptCarriesItsCommandID: a prompt a client sent names its
+// command frame on whichever event first records it — turn.started on an
+// idle thread, prompt.queued mid-turn whether steered or queued — and a
+// queued prompt the actor later starts itself names it on its turn.started.
+// A prompt no client sent names none.
+func TestClientPromptCarriesItsCommandID(t *testing.T) {
+	actor, fa, st := newTestActorWith(t, &fakeAdapter{steer: true})
+	ctx := context.Background()
+
+	first, err := actor.PromptWith(ctx, "first", nil, proto.DeliveryDefault, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextInput(t, fa.thread())
+	started := payloadsOf[proto.TurnStartedPayload](t, st, actor.ID, proto.TurnStarted)
+	if len(started) != 1 || started[0].CommandID != "c1" {
+		t.Fatalf("turn.started = %+v, want commandId c1", started)
+	}
+
+	queued, _ := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue, "c2")
+	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault, "c3")
+	nextInput(t, fa.thread())
+	if _, err := actor.PromptWith(ctx, "nobody's", nil, proto.DeliveryQueue, ""); err != nil {
+		t.Fatal(err)
+	}
+	byQueue := map[string]string{}
+	for _, p := range payloadsOf[proto.PromptQueuedPayload](t, st, actor.ID, proto.PromptQueued) {
+		byQueue[p.Prompt] = p.QueueID + "/" + p.CommandID
+	}
+	want := map[string]string{"wait": queued.QueueID + "/c2", "now": steered.QueueID + "/c3"}
+	for prompt, w := range want {
+		if byQueue[prompt] != w {
+			t.Fatalf("prompt.queued for %q = %q, want %q", prompt, byQueue[prompt], w)
+		}
+	}
+	if got := byQueue["nobody's"]; !strings.HasSuffix(got, "/") {
+		t.Fatalf("prompt.queued without a command = %q, want no commandId", got)
+	}
+
+	fa.thread().emit(proto.Emit(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: steered.QueueID, TurnID: first.TurnID}))
+	fa.thread().emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: first.TurnID, StopReason: proto.StopEndTurn}))
+	if in := nextInput(t, fa.thread()); in.Text != "wait" {
+		t.Fatalf("after the turn = %+v, want the queued prompt", in)
+	}
+	started = payloadsOf[proto.TurnStartedPayload](t, st, actor.ID, proto.TurnStarted)
+	if last := started[len(started)-1]; last.QueueID != queued.QueueID || last.CommandID != "c2" {
+		t.Fatalf("queued prompt's turn.started = %+v, want its queue id and commandId c2", last)
+	}
+}
+
+// TestFirstPromptWhilePreparingCarriesItsCommandID: a new thread's first
+// message waits in the queue while the workspace is prepared; its
+// prompt.queued names the command that sent it, and so does the turn it
+// starts once the harness is up.
+func TestFirstPromptWhilePreparingCarriesItsCommandID(t *testing.T) {
+	root, _, _ := gitRepo(t)
+	script := "#!/bin/sh\nsleep 0.2\nprintf '{\"cwd\":\"%s\"}' \"$OMNIPLEX_PROJECT_ROOT\" > \"$OMNIPLEX_RESULT_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(root, "provision"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	now := proto.NowMillis()
+	p := project.Project{ID: "p1", Name: "p1", Defaults: project.NormalizeDefaults(project.Defaults{}), Folders: []project.Folder{project.NewFolder("f-p1", root)}, CreatedAt: now, UpdatedAt: now}
+	p.Defaults.Harness = "fake"
+	p.Defaults.Workspace = "managed"
+	p.Folders[0].Provision = "provision"
+	if err := putProject(ctx, st, p); err != nil {
+		t.Fatal(err)
+	}
+	fa := &fakeAdapter{}
+	mgr := newManager(st, func(string, ...any) {}, fa)
+	defer mgr.Shutdown()
+	a, err := mgr.CreateProject(ctx, CreateProjectOptions{ProjectID: p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.PromptWith(ctx, "first message", nil, proto.DeliveryDefault, "c1")
+	if err != nil || !res.Queued() {
+		t.Fatalf("prompt while preparing = %+v, %v", res, err)
+	}
+	queued := payloadsOf[proto.PromptQueuedPayload](t, st, a.ID, proto.PromptQueued)
+	if len(queued) != 1 || queued[0].QueueID != res.QueueID || queued[0].CommandID != "c1" {
+		t.Fatalf("prompt.queued = %+v, want commandId c1", queued)
+	}
+	waitFor(t, func() bool { return fa.thread() != nil })
+	nextInput(t, fa.thread())
+	started := payloadsOf[proto.TurnStartedPayload](t, st, a.ID, proto.TurnStarted)
+	if len(started) != 1 || started[0].QueueID != res.QueueID || started[0].CommandID != "c1" {
+		t.Fatalf("turn.started = %+v, want the queued prompt's commandId c1", started)
+	}
+}
+
 func TestClawdCompatibilityHookGetsBranchAndNeedsNoResultFile(t *testing.T) {
 	root := t.TempDir()
 	for _, args := range [][]string{{"init"}, {"config", "user.email", "omniplex@test.invalid"}, {"config", "user.name", "omniplex test"}, {"commit", "--allow-empty", "-m", "initial"}} {
@@ -2229,7 +2347,7 @@ func restartWithQueue(t *testing.T, fa *fakeAdapter) restarted {
 		t.Fatal(err)
 	}
 	nextInput(t, fa.thread())
-	if res, err := actor.PromptWith(context.Background(), "after", nil, proto.DeliveryQueue); err != nil || !res.Queued() {
+	if res, err := actor.PromptWith(context.Background(), "after", nil, proto.DeliveryQueue, ""); err != nil || !res.Queued() {
 		t.Fatalf("queued prompt = %+v, %v", res, err)
 	}
 	id := actor.ID
@@ -2777,12 +2895,12 @@ func TestQueueDeliveryDoesNotSteer(t *testing.T) {
 
 	first, _ := actor.Prompt(ctx, "first", nil)
 	nextInput(t, fa.thread())
-	waiting, err := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue)
+	waiting, err := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue, "")
 	if err != nil || !waiting.Queued() {
 		t.Fatalf("queued = %+v, %v", waiting, err)
 	}
 	noPrompt(t, fa.thread().prompts, 50*time.Millisecond)
-	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault)
+	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault, "")
 	if in := nextInput(t, fa.thread()); in.QueueID != steered.QueueID || in.TurnID != "" {
 		t.Fatalf("default delivery = %+v, want a steer", in)
 	}
@@ -2808,8 +2926,8 @@ func TestSendQueuedPromptSteersWhileBusy(t *testing.T) {
 
 	actor.Prompt(ctx, "first", nil)
 	nextInput(t, fa.thread())
-	queued, _ := actor.PromptWith(ctx, "later", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.DeliveryQueue)
-	behind, _ := actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue)
+	queued, _ := actor.PromptWith(ctx, "later", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.DeliveryQueue, "")
+	behind, _ := actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue, "")
 
 	res, err := actor.SendQueuedPrompt(ctx, queued.QueueID)
 	if err != nil || res.QueueID != queued.QueueID {
@@ -3121,7 +3239,7 @@ func TestPromptBehindASettingsChangeRunsPastAHold(t *testing.T) {
 func TestSendNowBehindASettingsChangeStartsThatPrompt(t *testing.T) {
 	r, answer := idleBehindASettingsChange(t)
 	ctx := context.Background()
-	behind, err := r.actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue)
+	behind, err := r.actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue, "")
 	if err != nil || !behind.Queued() {
 		t.Fatalf("queued prompt = %+v, %v", behind, err)
 	}
@@ -3234,7 +3352,7 @@ func TestContinueReleasesTheHolds(t *testing.T) {
 // running there is nothing to wait behind, so the prompt starts a turn.
 func TestQueueIntoAnIdleThreadStartsATurn(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
-	res, err := actor.PromptWith(context.Background(), "go", nil, proto.DeliveryQueue)
+	res, err := actor.PromptWith(context.Background(), "go", nil, proto.DeliveryQueue, "")
 	if err != nil || res.TurnID == "" {
 		t.Fatalf("queue into an idle thread = %+v, %v, want a turn", res, err)
 	}

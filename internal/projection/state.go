@@ -189,6 +189,9 @@ type Item struct {
 	// Images a user message carried. References, not bytes: a presenter reads
 	// each one back from the attachment endpoint.
 	Images []proto.PromptImage `json:"images,omitempty"`
+	// CommandID is, on a user prompt, the client command frame that sent it:
+	// what the sender matches its own optimistic copy against.
+	CommandID string `json:"commandId,omitempty"`
 
 	// tool
 	ToolKind string              `json:"toolKind,omitempty"`
@@ -384,6 +387,8 @@ type QueuedPrompt struct {
 	// Held means it waits for a human to resume the queue rather than for
 	// the thread to go idle.
 	Held bool `json:"held,omitempty"`
+	// CommandID is the client command frame that sent it, if a client did.
+	CommandID string `json:"commandId,omitempty"`
 }
 
 // PendingPermission is a permission request awaiting a human. It lives in the
@@ -957,6 +962,9 @@ func (s *State) Apply(ev proto.Event) {
 				if len(p.Images) == 0 {
 					p.Images = q.Images
 				}
+				if p.CommandID == "" {
+					p.CommandID = q.CommandID
+				}
 			}
 			s.removeQueued(p.QueueID)
 			for i := range s.Scheduled {
@@ -989,6 +997,7 @@ func (s *State) Apply(ev proto.Event) {
 				it.Text = p.Prompt
 				it.Images = p.Images
 				it.TurnID = p.TurnID
+				it.CommandID = p.CommandID
 			})
 		}
 
@@ -1010,7 +1019,7 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.PromptQueued:
 		var p proto.PromptQueuedPayload
 		decode(ev.Payload, &p)
-		s.Queued = append(s.Queued, QueuedPrompt{QueueID: p.QueueID, Prompt: p.Prompt, Images: p.Images, QueuedAt: ev.Timestamp, Held: p.Held})
+		s.Queued = append(s.Queued, QueuedPrompt{QueueID: p.QueueID, Prompt: p.Prompt, Images: p.Images, QueuedAt: ev.Timestamp, Held: p.Held, CommandID: p.CommandID})
 
 	case proto.PromptSent:
 		// The harness took a queued prompt mid-turn. One it already read, or
@@ -1060,7 +1069,7 @@ func (s *State) Apply(ev proto.Event) {
 		if q == nil {
 			return
 		}
-		prompt, images := q.Prompt, q.Images
+		prompt, images, commandID := q.Prompt, q.Images, q.CommandID
 		s.removeQueued(p.QueueID)
 		s.upsert("prompt:"+p.QueueID, func(it *Item) {
 			it.Kind = ItemMessage
@@ -1072,6 +1081,7 @@ func (s *State) Apply(ev proto.Event) {
 			it.Text = prompt
 			it.Images = images
 			it.TurnID = p.TurnID
+			it.CommandID = commandID
 		})
 
 	case proto.PromptDequeued:

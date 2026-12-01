@@ -563,6 +563,48 @@ func TestHeldPromptTurnFillsFromTheQueue(t *testing.T) {
 	}
 }
 
+// TestPromptItemCarriesItsCommandID: the user's message names the client
+// command that sent it however it reached the transcript. A direct turn takes
+// it from turn.started; a turn started from the queue, or a prompt injected
+// mid-turn, takes it from the queue entry when turn.started has none; a turn
+// that names its own wins over the entry's. A turn nobody sent has none.
+func TestPromptItemCarriesItsCommandID(t *testing.T) {
+	s := New("s1")
+	s.Apply(event(t, 1, proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "go", CommandID: "c1"}))
+	if it, _ := s.ItemByID("prompt:t1"); it.CommandID != "c1" {
+		t.Fatalf("direct prompt item commandId = %q, want c1", it.CommandID)
+	}
+
+	s.Apply(event(t, 2, proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q1", Prompt: "steer", CommandID: "c2"}))
+	s.Apply(event(t, 3, proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q2", Prompt: "later", CommandID: "c3"}))
+	s.Apply(event(t, 4, proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q3", Prompt: "own", CommandID: "c4"}))
+	if len(s.Queued) != 3 || s.Queued[0].CommandID != "c2" || s.Queued[1].CommandID != "c3" {
+		t.Fatalf("queued = %+v", s.Queued)
+	}
+	s.Apply(event(t, 5, proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q1", TurnID: "t1"}))
+	if it, _ := s.ItemByID("prompt:q1"); it.CommandID != "c2" {
+		t.Fatalf("injected item commandId = %q, want c2 from the queue entry", it.CommandID)
+	}
+	s.Apply(event(t, 6, proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t1", StopReason: proto.StopEndTurn}))
+
+	s.Apply(event(t, 7, proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", Prompt: "later", QueueID: "q2"}))
+	if it, _ := s.ItemByID("prompt:t2"); it.CommandID != "c3" {
+		t.Fatalf("queued turn's item commandId = %q, want c3 from the queue entry", it.CommandID)
+	}
+	s.Apply(event(t, 8, proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t2", StopReason: proto.StopEndTurn}))
+
+	s.Apply(event(t, 9, proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t3", Prompt: "own", QueueID: "q3", CommandID: "c9"}))
+	if it, _ := s.ItemByID("prompt:t3"); it.CommandID != "c9" {
+		t.Fatalf("turn's own commandId = %q, want c9 over the entry's", it.CommandID)
+	}
+	s.Apply(event(t, 10, proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t3", StopReason: proto.StopEndTurn}))
+
+	s.Apply(event(t, 11, proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t4", Prompt: "scheduled"}))
+	if it, _ := s.ItemByID("prompt:t4"); it.CommandID != "" {
+		t.Fatalf("unsent turn's commandId = %q, want none", it.CommandID)
+	}
+}
+
 // TestEditedPromptReplacesTheEntry: an edit carries the whole result, so the
 // entry takes its text and attachments wholesale, keeping its place in line.
 // An edit of something no longer queued changes nothing.
