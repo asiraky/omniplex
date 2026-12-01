@@ -49,15 +49,19 @@ function cwdName(thread: ThreadMeta): string {
   return thread.cwd.split("/").slice(-2).join("/");
 }
 
+/** Whether the project filter means anything: one project is nothing to
+    choose between, so the menu offers no checkboxes, and a project hidden
+    earlier must not stay hidden with no way to see or undo it. */
+export function canFilterProjects(projects: Project[]): boolean {
+  return projects.length > 1;
+}
+
 export function visibleByProject(
   threads: ThreadMeta[],
   projects: Project[],
   hidden: Set<string>,
 ): ThreadMeta[] {
-  // One project is nothing to choose between: the filter menu offers no
-  // checkboxes then, so a project hidden earlier must not stay hidden with no
-  // way to see or undo it.
-  if (hidden.size === 0 || projects.length < 2) return threads;
+  if (hidden.size === 0 || !canFilterProjects(projects)) return threads;
   // A hidden id for a project that no longer exists hides nothing: otherwise
   // deleting a hidden project would strand threads behind a checkbox that is
   // no longer in the menu.
