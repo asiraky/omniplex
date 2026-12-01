@@ -1095,6 +1095,69 @@ describe("composer drafts", () => {
     expect(commandIdOf(again)).toBe(commandIdOf(first));
   });
 
+  // The answer never came, but the server ran the prompt and its turn failed:
+  // the ledger let go of that id, so sending under it again would run it as a
+  // second prompt carrying the same id.
+  it.each([
+    ["the note's Retry", async () => void fireEvent.click(screen.getByRole("button", { name: "Retry" }))],
+    ["sending it again", () => send("hello")],
+  ])("retries under a new id once the thread shows the send ran into a failed turn: %s", async (_, again) => {
+    command.mockImplementation(async (name: string, _args: unknown, id?: string) => {
+      if (name === "prompt" && promptsSent().length === 1) throw new CommandTimeout(name, id!);
+      return {} as any;
+    });
+    await boot();
+    await open("a");
+
+    await send("hello");
+    await waitFor(() => expect(composer().value).toBe("hello"));
+    const [first] = promptsSent();
+    await act(async () =>
+      events.onState("a", {
+        ...state("a", "default"),
+        items: [
+          { id: "prompt:t1", kind: "message", role: "user", contentKind: "text", text: "hello", turnId: "t1", commandId: commandIdOf(first) },
+        ],
+        turns: [{ id: "t1", prompt: "hello", done: true, stopReason: "error", error: "harness refused" }],
+      }),
+    );
+
+    await act(again);
+
+    const [, retried] = promptsSent();
+    expect(retried[1]).toMatchObject({ text: "hello" });
+    expect(commandIdOf(retried)).not.toBe(commandIdOf(first));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("retries under the same id when the thread shows the send's turn did not fail", async () => {
+    command.mockImplementation(async (name: string, _args: unknown, id?: string) => {
+      if (name === "prompt" && promptsSent().length === 1) throw new CommandTimeout(name, id!);
+      return {} as any;
+    });
+    await boot();
+    await open("a");
+
+    await send("hello");
+    await waitFor(() => expect(composer().value).toBe("hello"));
+    const [first] = promptsSent();
+    await act(async () =>
+      events.onState("a", {
+        ...state("a", "default"),
+        phase: "turn",
+        items: [
+          { id: "prompt:t1", kind: "message", role: "user", contentKind: "text", text: "hello", turnId: "t1", commandId: commandIdOf(first) },
+        ],
+        turns: [{ id: "t1", prompt: "hello", done: false }],
+      }),
+    );
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+
+    const [, retried] = promptsSent();
+    expect(commandIdOf(retried)).toBe(commandIdOf(first));
+  });
+
   it("keeps every thread's draft across a reload", async () => {
     await boot();
     await open("a");
@@ -2078,6 +2141,30 @@ describe("a new thread's first message", () => {
     await act(async () => refuse(new Error("no harness")));
 
     expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("read this");
+    expect(screen.queryByText("Sending…")).toBeNull();
+  });
+
+  it("keeps the message on screen from the moment the thread exists until its view takes it over", async () => {
+    await start();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    // The thread exists, but its state has not attached yet.
+    expect(screen.getByText("read this")).toBeTruthy();
+    expect(screen.queryByText("Attaching to thread…")).toBeNull();
+
+    const [, , commandId] = command.mock.calls.find(([name]) => name === "create_thread")!;
+    await act(async () =>
+      events.onState("fresh", {
+        ...state("fresh", "default"),
+        phase: "turn",
+        items: [{ id: "prompt:t1", kind: "message", role: "user", contentKind: "text", text: "read this", turnId: "t1", commandId }],
+        turns: [{ id: "t1", prompt: "read this", done: false }],
+      }),
+    );
+
+    expect(screen.getAllByText("read this")).toHaveLength(1);
     expect(screen.queryByText("Sending…")).toBeNull();
   });
 

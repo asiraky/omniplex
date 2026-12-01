@@ -8,7 +8,8 @@ import type { PromptImage, QueuedPrompt } from "~/protocol";
 import type { LocalSend } from "~/rows";
 import { useIsCoarsePointer } from "~/useMediaQuery";
 
-import { PromptFiles, PromptImages, sentAttachments, type PromptFile } from "./Attachments";
+import { PromptFiles, PromptImages } from "./Attachments";
+import { sentAttachments, type PromptFile } from "./sentAttachments";
 
 // The editor grows with what is typed up to this, then scrolls.
 const EDITOR_MAX_PX = 240;

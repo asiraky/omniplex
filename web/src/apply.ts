@@ -611,7 +611,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
               it.text = prompt;
               it.images = images;
               it.turnId = p.turnId;
-              if (commandId) it.commandId = commandId;
+              it.commandId = commandId;
             })
           : marked.items,
       };
@@ -681,7 +681,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
           it.text = held.prompt;
           it.images = held.images;
           it.turnId = p.turnId;
-          if (held.commandId) it.commandId = held.commandId;
+          it.commandId = held.commandId;
         }),
       };
     }

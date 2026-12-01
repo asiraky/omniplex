@@ -2,25 +2,23 @@ import { lazy, Suspense, useEffect, useRef } from "react";
 
 import type { Artefact } from "~/lib/artefacts";
 import type { QueuedPrompt } from "~/protocol";
-import { sendRow, type LocalSend } from "~/rows";
+import { sendKey, sendRow, type LocalSend } from "~/rows";
 
 import { Button } from "~/components/ui/button";
+
+import { loadQueuedCard } from "./loadQueuedCard";
 
 // Most threads never queue anything, so the card and its editor stay out of
 // the initial bundle. A prompt only queues behind a running turn, so the turn
 // starting fetches them, and the card is not a round trip late on 4G.
-const loadQueuedCard = () => import("./QueuedCard");
 const QueuedCard = lazy(() => loadQueuedCard().then((m) => ({ default: m.QueuedCard })));
-/** For a view about to send into a thread that will queue it: a new thread's
-    first message waits in the queue while its harness starts. */
-export const preloadQueuedCard = () => void loadQueuedCard();
 
 const NO_SENDS: readonly LocalSend[] = [];
 
 // The key a queued prompt draws under: its send's when a client sent it, so
 // the card this client drew for the send before the server had it is the one
 // the server's entry takes over.
-const cardKey = (q: { queueId?: string; commandId?: string }) => (q.commandId ? `cmd:${q.commandId}` : q.queueId);
+const cardKey = (q: { queueId?: string; commandId?: string }) => (q.commandId ? sendKey(q.commandId) : q.queueId);
 
 // The tail of the transcript: what is waiting to run, with the way to let a
 // held queue go above it. Rendered whether or not anything is queued, since

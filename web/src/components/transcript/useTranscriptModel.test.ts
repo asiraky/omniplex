@@ -35,7 +35,7 @@ describe("useTranscriptModel: restart notes", () => {
 });
 
 describe("placeSends", () => {
-  const send = (commandId: string, status = "pending"): LocalSend => ({ commandId, text: commandId, attachments: [], status });
+  const send = (commandId: string, status: LocalSend["status"] = "pending"): LocalSend => ({ commandId, text: commandId, attachments: [], status });
   const userItem = (id: string, commandId?: string): Item => ({
     id,
     kind: "message",

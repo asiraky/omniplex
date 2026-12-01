@@ -107,6 +107,22 @@ export function useThreadCommands({
     [clientRef, outbox, restoreFailedSend],
   );
 
+  // The id to send a failed message again under. Its own, as a rule: the
+  // server's ledger replays what the first one came to if that did arrive
+  // after all. But not once the thread shows the server ran it into a turn
+  // that failed: the ledger let go of it, so the same id would run again and
+  // put a second prompt carrying it beside the first.
+  const retryId = useCallback(
+    ({ threadId, commandId }: OutboxSend) => {
+      const state = threadStore.get();
+      if (state?.threadId !== threadId) return commandId;
+      const item = state.items.find((it) => it.commandId === commandId);
+      const turn = item?.turnId ? state.turns.find((t) => t.id === item.turnId) : undefined;
+      return turn?.done && turn.stopReason === "error" ? uuid() : commandId;
+    },
+    [threadStore],
+  );
+
   // A send the last page never heard back about goes again, under its id:
   // the server's ledger replays its result if it did arrive, and runs it if
   // it did not. Only if this one fails too does the text come back. Once per
@@ -204,7 +220,7 @@ export function useThreadCommands({
         const retry = outbox
           .takeFailed(threadId)
           .find((e) => e.text === text && samePayload(sendPayload(e.attachments), payload));
-        dispatch({ commandId: retry?.commandId ?? uuid(), ...message });
+        dispatch({ commandId: retry ? retryId(retry) : uuid(), ...message });
       } else {
         // Not a retry: a send that waits has files the earlier one never had.
         outbox.takeFailed(threadId);
@@ -219,18 +235,21 @@ export function useThreadCommands({
         return list && kept && kept.length !== list.length ? { ...all, [threadId]: kept } : all;
       });
     },
-    [activeId, attachments, dispatch, outbox, sendWhenUploaded, setAttachments, setDrafts],
+    [activeId, attachments, dispatch, outbox, retryId, sendWhenUploaded, setAttachments, setDrafts],
   );
 
-  // The note's Retry: the failed message exactly as it went, under its own id,
-  // whatever the composer has gained since. What came back to the composer
-  // with it comes out again, so a second failure puts it back only once.
+  // The note's Retry: the failed message exactly as it went, under its own id
+  // where it can be (retryId), whatever the composer has gained since. What
+  // came back to the composer with it comes out again, so a second failure
+  // puts it back only once. Sent under a new id, the failed entry goes too.
   const retry = useCallback(
     (entry: OutboxSend) => {
       withdrawFailedSend(entry);
-      dispatch(entry);
+      const commandId = retryId(entry);
+      if (commandId !== entry.commandId) outbox.drop(entry.commandId);
+      dispatch({ ...entry, commandId });
     },
-    [dispatch, withdrawFailedSend],
+    [dispatch, outbox, retryId, withdrawFailedSend],
   );
 
   const cancel = useCallback(() => {

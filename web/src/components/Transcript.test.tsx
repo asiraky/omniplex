@@ -344,15 +344,18 @@ describe("a sent message before the server has it", () => {
     expect(outbox.get()).toEqual([]);
   });
 
-  it("keeps a send the server has not answered, though its copy arrived first", () => {
-    // The ack is still on its way; its handler needs the entry to settle.
+  it("lets go of a send the server has not answered once its copy arrived, so a late failure fails nothing", () => {
+    // The connection dies between the event and the ack: the send times out,
+    // but the server ran it and its copy is on screen.
     const outbox = createOutbox();
     const { frame } = attach(prompts(["p1"]), sending(outbox));
     send(outbox);
 
     frame(landed());
 
-    expect(outbox.get().map((e) => e.status)).toEqual(["pending"]);
+    expect(outbox.get()).toEqual([]);
+    expect(outbox.fail("c1", "no answer from the server")).toBeUndefined();
+    expect(outbox.ack("c1")).toBeUndefined();
     expect(screen.getAllByText("hello there")).toHaveLength(1);
   });
 });

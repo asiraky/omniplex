@@ -7,7 +7,8 @@ import { cn } from "~/lib/utils";
 import type { Item } from "~/protocol";
 import { promptKey, type LocalSend } from "~/rows";
 
-import { PromptFiles, PromptImages, sentAttachments, type OpenArtefact } from "./Attachments";
+import { PromptFiles, PromptImages, type OpenArtefact } from "./Attachments";
+import { sentAttachments } from "./sentAttachments";
 import { FIND_TEXT_ATTR, useRevealOpen } from "./findReveal";
 import { MessageMeta } from "./MessageMeta";
 import { ThreadPill } from "./ThreadPill";

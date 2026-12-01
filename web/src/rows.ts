@@ -18,6 +18,7 @@
 // one-line summary. Nothing the reader is looking at is ever reclassified
 // out from under them: rows accrete and morph in place, they do not vanish.
 
+import type { ShownSend } from "./app/outbox";
 import { drawsInline, type Artefact } from "./lib/artefacts";
 import { isPdf, type Attachment } from "./lib/attachments";
 import type { Item, Turn } from "./protocol";
@@ -71,8 +72,11 @@ export interface LocalSend {
   text: string;
   attachments: readonly Attachment[];
   /** "acked" once the server answered: its copy is on the way, if not here. */
-  status: string;
+  status: ShownSend["status"];
 }
+
+/** What a send, and the server's copy of it, draw under: its commandId. */
+export const sendKey = (commandId: string) => `cmd:${commandId}`;
 
 /**
  * A prompt's identity on screen. A prompt sent from a client is known by its
@@ -81,7 +85,7 @@ export interface LocalSend {
  * one leaving and another arriving in its place.
  */
 export const promptKey = (item: Pick<Item, "id" | "commandId">) =>
-  item.commandId ? `cmd:${item.commandId}` : item.id;
+  item.commandId ? sendKey(item.commandId) : item.id;
 
 /** A row's identity: its React key, and the id the scroll memory finds it by. */
 export const rowKey = (row: Row) => (row.kind === "item" ? promptKey(row.item) : row.id);
@@ -104,7 +108,7 @@ export function sendRow(send: LocalSend): Row & { kind: "send" } {
       .filter(toStore)
       .map((a) => ({ id: a.id ?? a.key, mediaType: a.mediaType ?? "" }));
     const item: Item = {
-      id: `cmd:${send.commandId}`,
+      id: sendKey(send.commandId),
       kind: "message",
       role: "user",
       contentKind: "text",

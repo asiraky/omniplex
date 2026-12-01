@@ -5,14 +5,13 @@ import { useDraft, type DraftStore } from "~/app/draftStore";
 import { NEW_THREAD } from "~/app/threadKeys";
 import type { DraftPreset } from "~/app/useThreadSelection";
 import type { ConnectionStatus } from "~/client";
-import type { Artefact } from "~/lib/artefacts";
 import type { Attachment } from "~/lib/attachments";
 import { Composer, type ComposerHandle } from "~/components/Composer";
 import { useComposerItems } from "~/components/composer/useComposerItems";
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { saveLastProject } from "~/lib/lastProject";
-import { sendRow, type LocalSend } from "~/rows";
+import type { LocalSend } from "~/rows";
 import type {
   ComposerItem,
   HarnessMeta,
@@ -20,8 +19,8 @@ import type {
   UserConfig,
   Workspace,
 } from "~/protocol";
-import { preloadQueuedCard } from "./transcript/QueuedPrompts";
-import { UserMessage } from "./transcript/UserMessage";
+import { preloadQueuedCard } from "./transcript/loadQueuedCard";
+import { SentPrompts } from "./transcript/SentPrompts";
 import { AgentTools } from "./threadDraft/AgentTools";
 import { CompareChips } from "./threadDraft/CompareChips";
 import { DraftHero } from "./threadDraft/DraftHero";
@@ -44,7 +43,6 @@ export type { IssueListing };
 // No thread exists yet; the server transcribes without one.
 const NO_THREAD = {};
 const NO_ATTACHMENTS: Attachment[] = [];
-const NO_ARTEFACTS: Artefact[] = [];
 
 export interface NewThreadInput {
   projectId: string;
@@ -373,9 +371,7 @@ export function ThreadDraft({
     <div className="flex min-h-0 flex-1 flex-col">
       {sent ? (
         // Where the thread's transcript will have it, at the foot of the view.
-        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end px-4 pb-6 md:px-5">
-          <UserMessage item={sendRow(sent).item} threadId="" artefacts={NO_ARTEFACTS} sent={sent} />
-        </div>
+        <SentPrompts sends={[sent]} threadId="" className="pb-6" />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center px-4 pb-6 text-center">
           <DraftHero

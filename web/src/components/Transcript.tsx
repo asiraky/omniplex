@@ -441,10 +441,12 @@ function TranscriptBody({
     landed,
   } = useTranscriptModel(state, sends);
   usePromptAnchor(scrollerRef, state.threadId, lastPromptID, anchorTo);
-  // Once the server's copy draws a send, the outbox's is not needed. Only an
-  // acked one goes: a pending one is still the copy a retry would send.
+  // Once the server's copy draws a send, the outbox's is not needed, acked or
+  // not: the server has it. A late ack or failure for it then finds nothing,
+  // so a connection that died before the answer cannot fail a prompt already
+  // on screen and put its text back in the composer beside it.
   useEffect(() => {
-    for (const s of landed) if (s.status === "acked") outbox.drop(s.commandId);
+    for (const s of landed) outbox.drop(s.commandId);
   }, [landed, outbox]);
 
   const artefacts = state.artefacts ?? NO_ARTEFACTS;
