@@ -1,0 +1,172 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asiraky/omniplex/internal/projection"
+	"github.com/asiraky/omniplex/internal/proto"
+	"github.com/asiraky/omniplex/internal/store"
+)
+
+func TestSettling(t *testing.T) {
+	// The parent's request was made at 1000 and is owed its done.
+	parent := func(att string) store.ThreadMeta {
+		return store.ThreadMeta{ID: "p", Attention: att, CreatedAt: 1, RequestSeq: 10, RequestAt: 1000}
+	}
+	kid := func(id, parentID, att string, created int64) store.ThreadMeta {
+		return store.ThreadMeta{ID: id, ParentID: parentID, Attention: att, CreatedAt: created}
+	}
+	idle, working := projection.AttentionNeedsPrompt, projection.AttentionWorking
+	for _, c := range []struct {
+		name string
+		list []store.ThreadMeta
+		busy []string
+		want bool
+	}{
+		{"idle with nothing below", []store.ThreadMeta{parent(idle)}, nil, true},
+		{"its jobs running in the background", []store.ThreadMeta{parent(projection.AttentionBackground)}, nil, true},
+		{"a child made during the request still running", []store.ThreadMeta{parent(idle), kid("c", "p", working, 1500)}, nil, false},
+		{"a child made during the request finished", []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, nil, true},
+		{"a child made before the request still running", []store.ThreadMeta{parent(idle), kid("c", "p", working, 500)}, nil, true},
+		{"a child waiting on an approval", []store.ThreadMeta{parent(idle), kid("c", "p", projection.AttentionNeedsPermission, 1500)}, nil, false},
+		{"a grandchild made during the request running under an older child", []store.ThreadMeta{parent(idle), kid("c", "p", idle, 500), kid("g", "c", working, 1600)}, nil, false},
+		{"a finished child still owed its own delegates' results", []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, []string{"c"}, false},
+		{"a result owed to it, or a wake on its way", []store.ThreadMeta{parent(idle)}, []string{"p"}, false},
+		{"asking the person for permission", []store.ThreadMeta{parent(projection.AttentionNeedsPermission)}, nil, false},
+		{"in a turn", []store.ThreadMeta{parent(working)}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := settling(c.list, func(id string) bool { return slices.Contains(c.busy, id) })
+			if slices.Contains(got, "p") != c.want {
+				t.Fatalf("settling = %v, want p settled %v", got, c.want)
+			}
+		})
+	}
+
+	t.Run("already done", func(t *testing.T) {
+		m := parent(idle)
+		m.DoneSeq = m.RequestSeq
+		if got := settling([]store.ThreadMeta{m}, func(string) bool { return false }); len(got) != 0 {
+			t.Fatalf("settling = %v, want nothing for a request already done", got)
+		}
+	})
+	t.Run("no request", func(t *testing.T) {
+		m := parent(idle)
+		m.RequestSeq = 0
+		if got := settling([]store.ThreadMeta{m}, func(string) bool { return false }); len(got) != 0 {
+			t.Fatalf("settling = %v, want nothing for a thread nobody asked anything", got)
+		}
+	})
+}
+
+// dones counts the done signals in a thread's log.
+func (r *orchRig) dones(id string) int {
+	r.t.Helper()
+	evs, err := r.st.ReadEvents(context.Background(), id, 0, 1<<20)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range evs {
+		var p proto.SignalPayload
+		if ev.Type == proto.SignalRaised && json.Unmarshal(ev.Payload, &p) == nil && p.Kind == proto.SignalDone {
+			n++
+		}
+	}
+	return n
+}
+
+// idleAfter waits for the thread's latest turn, at least its nth, to end.
+func (r *orchRig) idleAfter(id string, n int) {
+	r.t.Helper()
+	eventually(r.t, id+" goes idle", func() bool {
+		d := r.digest(id)
+		return d.Turns >= n && d.Last != nil && d.Last.Done
+	})
+}
+
+func TestARequestThatDelegatesIsDoneOnceWhenItsChildrenHaveFinished(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	ctx := context.Background()
+	a, err := r.mgr.Get(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Prompt(ctx, "HOLD parent", nil, proto.OriginHuman); err != nil {
+		t.Fatal(err)
+	}
+	r.running("HOLD parent")
+	one := r.delegate(parent, "HOLD one")
+	two := r.delegate(parent, "HOLD two")
+
+	// Its turn ends with both children out: nothing is done yet.
+	r.h.release(t, "HOLD parent")
+	r.idleAfter(parent, 1)
+	time.Sleep(3 * wakeWindow)
+	if n := r.dones(parent); n != 0 {
+		t.Fatalf("%d done signals with both children running", n)
+	}
+
+	// One child's result wakes it, and it answers: the other still holds it.
+	r.h.release(t, "HOLD one")
+	eventually(t, "the first wake", func() bool { return len(r.wakes(parent)) == 1 })
+	r.idleAfter(parent, 2)
+	time.Sleep(3 * wakeWindow)
+	if n := r.dones(parent); n != 0 {
+		t.Fatalf("%d done signals with a child still running", n)
+	}
+
+	r.h.release(t, "HOLD two")
+	eventually(t, "the second wake", func() bool { return len(r.wakes(parent)) == 2 })
+	eventually(t, "done", func() bool { return r.dones(parent) == 1 })
+	time.Sleep(3 * wakeWindow)
+	if n := r.dones(parent); n != 1 {
+		t.Fatalf("%d done signals, want one", n)
+	}
+	// What a parent sent its children is not a person's request.
+	for _, id := range []string{one, two} {
+		if n := r.dones(id); n != 0 {
+			t.Fatalf("delegated thread %s raised %d done signals", id, n)
+		}
+	}
+}
+
+func TestADelegatedThreadsFailuresArePushedOncePerEpisode(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	failures := func(id string) int {
+		r.pushMu.Lock()
+		defer r.pushMu.Unlock()
+		n := 0
+		for _, m := range r.pushes {
+			if m.ThreadID == id && strings.Contains(m.Title, "failed") {
+				n++
+			}
+		}
+		return n
+	}
+	child := r.delegate(parent, "FAIL one")
+	r.idleAfter(child, 1)
+	eventually(t, "the failure is pushed", func() bool { return failures(child) == 1 })
+
+	// It fails again before any turn succeeds: the same episode.
+	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "FAIL two"})
+	r.idleAfter(child, 2)
+	time.Sleep(3 * wakeWindow)
+	if n := failures(child); n != 1 {
+		t.Fatalf("%d failure pushes after a second failure in a row, want 1", n)
+	}
+
+	// A turn that succeeds ends the episode; the next failure is news.
+	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "fine"})
+	r.idleAfter(child, 3)
+	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "FAIL three"})
+	r.idleAfter(child, 4)
+	eventually(t, "the new failure is pushed", func() bool { return failures(child) == 2 })
+}

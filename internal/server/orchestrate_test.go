@@ -31,6 +31,7 @@ import (
 //	HOLD …  runs until release, or until stopped
 //	ASK …   asks a question and replies with the answer
 //	PERM …  asks for a permission and replies with the outcome
+//	FAIL …  ends in error at once
 //	else    replies "done: <prompt>" at once
 type orchAdapter struct {
 	id string
@@ -161,6 +162,17 @@ func (s *orchSession) Prompt(_ context.Context, p adapter.PromptInput) error {
 				return
 			}
 			s.finish(turn, "permission "+out.Outcome, proto.StopEndTurn)
+		}()
+	case strings.HasPrefix(p.Text, "FAIL"):
+		go func() {
+			s.mu.Lock()
+			if s.turn != turn || s.closed {
+				s.mu.Unlock()
+				return
+			}
+			s.turn = ""
+			s.mu.Unlock()
+			s.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: turn, StopReason: proto.StopError, Error: "boom: " + p.Text}))
 		}()
 	default:
 		go s.finish(turn, "done: "+p.Text, proto.StopEndTurn)

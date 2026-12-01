@@ -436,7 +436,7 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	fmt.Fprintf(&b, ", mode %s, working in %s.", cmp.Or(set.Mode, "default"), where)
 	// The thread exists now: an error from here on must not read as nothing
 	// having happened, or a retry makes a second one.
-	if _, err := actor.Prompt(ctx, a.Prompt, nil); err != nil {
+	if _, err := actor.Prompt(ctx, a.Prompt, nil, proto.OriginKickoff); err != nil {
 		fmt.Fprintf(&b, " Its prompt could not be sent: %v. Send it again with thread_send.", err)
 		return b.String(), false, nil
 	}
@@ -778,7 +778,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 	if err != nil {
 		return "", err
 	}
-	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, "")
+	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, proto.OriginKickoff, "")
 	if err != nil {
 		return "", err
 	}
@@ -1570,7 +1570,15 @@ type orchestrator struct {
 	// pushed is the last state each delegated thread was pushed for, so a
 	// state is pushed once.
 	pushed map[string]string
+	// failed is the failure each delegated thread was last pushed for, by
+	// its FailSeq: one push per failure episode, however many turns fail
+	// in it and whatever the thread does between them.
+	failed map[string]int64
 	primed bool
+	// settleTimer rescans when the earliest shell-only hold on a request
+	// runs out, at settleAt (ms).
+	settleTimer *time.Timer
+	settleAt    int64
 
 	// window is wakeWindow as it was at boot. Wake timers outlive the
 	// requests that start them, so they never read the package variable.
@@ -1583,7 +1591,7 @@ type orchestrator struct {
 }
 
 func newOrchestrator(s *Server) *orchestrator {
-	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}}
+	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}, failed: map[string]int64{}}
 	if s.push != nil {
 		o.send = func(ctx context.Context, m push.Message) {
 			if _, err := s.push.Send(ctx, m); err != nil {
@@ -1709,6 +1717,12 @@ func (o *orchestrator) close() {
 		close(o.stop)
 	}
 	<-o.done
+	o.mu.Lock()
+	if o.settleTimer != nil {
+		o.settleTimer.Stop()
+		o.settleTimer = nil
+	}
+	o.mu.Unlock()
 }
 
 // poke asks for a scan.
@@ -1858,7 +1872,8 @@ func (o *orchestrator) announced(child string, qs []thread.PendingQuestion) {
 }
 
 // scan looks at every thread once: what owed threads have to tell their
-// parents, and which delegated threads need the user.
+// parents, which human requests have settled, and which delegated threads
+// need the user.
 func (o *orchestrator) scan(ctx context.Context) {
 	list, err := o.s.mgr.List(ctx)
 	if err != nil {
@@ -1869,6 +1884,7 @@ func (o *orchestrator) scan(ctx context.Context) {
 		byID[m.ID] = m
 	}
 	o.wakes(ctx, byID)
+	o.settleRequests(ctx, list, byID)
 	o.pushes(ctx, list, byID)
 }
 
@@ -2084,7 +2100,7 @@ func (o *orchestrator) flush(parent string) {
 		if err := actor.Recover(ctx); err != nil {
 			o.s.logf("continue %s before its wake: %v", parent, err)
 		}
-		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, "")
+		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, proto.OriginChildResult, "")
 		if err != nil {
 			o.s.logf("wake %s: %v", parent, err)
 			o.forget(parent, b)
@@ -2261,14 +2277,6 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 			}
 		case m.Attention == projection.AttentionFailed:
 			key, what = "failed", "failed"
-		case m.TurnFailed:
-			what, key = "failed", "turn failed"
-			if a, ok := o.s.mgr.Peek(m.ID); ok {
-				if d, err := a.Digest(ctx); err == nil && d.Last != nil {
-					key += " " + d.Last.ID
-					detail = d.Last.Error
-				}
-			}
 		}
 		o.mu.Lock()
 		last := o.pushed[m.ID]
@@ -2277,8 +2285,22 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 		} else {
 			o.pushed[m.ID] = key
 		}
+		// A failed turn is news once per episode: FailSeq moves only when
+		// a turn fails after one that did not.
+		failing := m.FailSeq > o.failed[m.ID]
+		o.failed[m.ID] = m.FailSeq
 		o.mu.Unlock()
-		if key == "" || key == last || !primed || o.send == nil {
+		if key == "" && failing {
+			key, what = "turn failed", "failed"
+			if a, ok := o.s.mgr.Peek(m.ID); ok {
+				if d, err := a.Digest(ctx); err == nil && d.Last != nil {
+					detail = d.Last.Error
+				}
+			}
+		} else if key == last {
+			continue
+		}
+		if key == "" || !primed || o.send == nil {
 			continue
 		}
 		if o.watched != nil && (o.watched(m.ID) || o.watched(m.ParentID)) {
@@ -2299,6 +2321,11 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 	for id := range o.pushed {
 		if !seen[id] {
 			delete(o.pushed, id)
+		}
+	}
+	for id := range o.failed {
+		if !seen[id] {
+			delete(o.failed, id)
 		}
 	}
 	for id := range o.asked {

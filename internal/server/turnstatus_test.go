@@ -68,7 +68,7 @@ func TestAttachDeliversTheHeldTurnStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := actor.Prompt(ctx, "go", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "go", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	turnID := <-fa.session().prompts
