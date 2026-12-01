@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ThreadMeta } from "~/protocol";
 import {
   childStatus,
-  delegatedCounts,
+  delegatedWork,
   descendants,
   rowMarks,
   sidebarThreads,
@@ -91,8 +91,8 @@ describe("rowMarks", () => {
   });
 });
 
-describe("delegatedCounts", () => {
-  it("counts live and needs-you descendants, each once", () => {
+describe("delegatedWork", () => {
+  it("counts live descendants and lists the ones that need you, each once", () => {
     const tree = threadTree([
       t("p"),
       t("a", { parentId: "p", attention: "working" }),
@@ -100,9 +100,13 @@ describe("delegatedCounts", () => {
       t("c", { parentId: "p", attention: "needs_permission" }),
       t("d", { parentId: "p" }),
       t("e", { parentId: "p", attention: "failed" }),
+      t("f", { parentId: "a", attention: "needs_answer" }),
     ]);
-    expect(delegatedCounts(tree, "p")).toEqual({ live: 2, needsYou: 2 });
-    expect(delegatedCounts(tree, null)).toEqual({ live: 0, needsYou: 0 });
+    const work = delegatedWork(tree, "p");
+    expect(work.live).toBe(2);
+    // Parent before child, as the jobs panel lists them.
+    expect(ids(work.needsYou)).toEqual(["f", "c", "e"]);
+    expect(delegatedWork(tree, null)).toEqual({ live: 0, needsYou: [] });
   });
 });
 

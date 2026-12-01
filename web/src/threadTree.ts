@@ -122,21 +122,24 @@ export function rowMarks(
 }
 
 /** What a thread's delegated work amounts to, for its jobs strip. */
-export interface DelegatedCounts {
-  /** Descendants still working, in a turn or on background work. */
+export interface DelegatedWork {
+  /** How many descendants are still working, in a turn or on background work. */
   live: number;
-  /** Descendants waiting on the user. */
-  needsYou: number;
+  /** The descendants waiting on the user, each parent before its children. */
+  needsYou: ThreadMeta[];
 }
 
-export function delegatedCounts(tree: ThreadTree, id: string | null): DelegatedCounts {
-  const c: DelegatedCounts = { live: 0, needsYou: 0 };
-  if (!id) return c;
+const NOTHING_WAITS: ThreadMeta[] = [];
+
+export function delegatedWork(tree: ThreadTree, id: string | null): DelegatedWork {
+  if (!id) return { live: 0, needsYou: NOTHING_WAITS };
+  let live = 0;
+  const waiting: ThreadMeta[] = [];
   for (const { thread } of descendants(tree, id)) {
-    if (needsYou(thread)) c.needsYou++;
-    else if (busy(thread)) c.live++;
+    if (needsYou(thread)) waiting.push(thread);
+    else if (busy(thread)) live++;
   }
-  return c;
+  return { live, needsYou: waiting.length ? waiting : NOTHING_WAITS };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -146,7 +149,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * threads still working. "1 thread needs you, 2 agents, 1 thread". Empty when
  * there is nothing to say.
  */
-export function stripLabel(jobsLabel: string, counts: DelegatedCounts): string {
+export function stripLabel(jobsLabel: string, counts: { live: number; needsYou: number }): string {
   const parts: string[] = [];
   if (counts.needsYou) parts.push(`${plural(counts.needsYou, "thread", "threads")} need${counts.needsYou === 1 ? "s" : ""} you`);
   if (jobsLabel) parts.push(jobsLabel);

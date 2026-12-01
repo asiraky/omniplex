@@ -30,7 +30,7 @@ import { mentionCandidates, OpenThreadContext } from "~/lib/threadMentions";
 import { threadTitle } from "~/lib/threadTitle";
 import { toast } from "~/lib/toast";
 import { phaseTakesMessages } from "~/threadStatus";
-import { delegatedCounts, threadTree } from "~/threadTree";
+import { delegatedWork, threadTree } from "~/threadTree";
 import { useLatest } from "~/useLatest";
 import type {
   HarnessMeta,
@@ -262,10 +262,11 @@ export function ThreadView({
     (kind: PromptKind) => (kind === "permission" ? permissionRef : questionRef).current?.focus(),
     [],
   );
-  // What this thread delegated, for the jobs strip, as two numbers; and the
-  // threads an `@` in its composer can name.
+  // What this thread delegated, for the jobs strip: how much is working and
+  // which threads wait on the user; and the threads an `@` in its composer
+  // can name.
   const tree = useMemo(() => threadTree(threads), [threads]);
-  const delegated = useMemo(() => delegatedCounts(tree, activeId), [tree, activeId]);
+  const delegated = useMemo(() => delegatedWork(tree, activeId), [tree, activeId]);
   const mentionable = useMemo(() => mentionCandidates(threads, meta), [threads, meta]);
   // What its direct children wait on the user for, answered from here.
   const childPrompts = useChildPrompts(tree, activeId, commands);
@@ -468,9 +469,9 @@ function ComposerDock({
   /** The permission and question prompts' focus handles, for the transcript. */
   permissionRef: RefObject<PromptHandle | null>;
   questionRef: RefObject<PromptHandle | null>;
-  /** Threads this one delegated, still working and waiting on the user. */
+  /** Threads this one delegated: how many still work, and which wait on the user. */
   delegatedLive: number;
-  delegatedNeedsYou: number;
+  delegatedNeedsYou: ThreadMeta[];
   /** The threads an `@` in the composer can name. */
   mentionable: ThreadMeta[];
   /** What this thread's children wait on the user for. */
@@ -483,6 +484,7 @@ function ComposerDock({
   // of the thread being opened.
   const threadId = state?.threadId;
   const pendingElicitations = state?.pendingElicitations;
+  const childPromptRef = useRef<PromptHandle>(null);
   useEffect(() => {
     if (threadId) {
       elicitationDrafts.keepOnly(threadId, (pendingElicitations ?? []).map((e) => e.requestId));
@@ -499,6 +501,13 @@ function ComposerDock({
   // A child's request waits behind this thread's own, which holds this turn:
   // one card at a time, so a question's digit keys answer one question.
   const childPrompt = !pending && !elicitation ? childPrompts.prompts[0] : undefined;
+  // The jobs strip goes to a waiting child: to its card, when that is the one
+  // above the composer, where it is answered without leaving; else into the
+  // child, whose own card is above its composer.
+  const openWaiting = (id: string) => {
+    if (childPrompt?.child.id === id && childPromptRef.current) childPromptRef.current.focus();
+    else onOpenThread(id);
+  };
   const workspace = workspaceStatus(state.phase);
   const editing = schedule.editing;
   return (
@@ -548,6 +557,7 @@ function ComposerDock({
           <ChildPrompt
             // A fresh card per request, like the thread's own question.
             key={`${childPrompt.child.id}:${childPrompt.request.requestId}`}
+            ref={childPromptRef}
             prompt={childPrompt}
             position={childPrompts.prompts.length > 1 ? `1 of ${childPrompts.prompts.length}` : undefined}
             onOpen={onOpenThread}
@@ -559,8 +569,9 @@ function ComposerDock({
 
       <JobsStrip
         onOpen={() => panel.openJobs()}
+        onOpenWaiting={openWaiting}
         delegatedLive={delegatedLive}
-        delegatedNeedsYou={delegatedNeedsYou}
+        needsYou={delegatedNeedsYou}
       />
 
       <ScheduledPrompts

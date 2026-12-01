@@ -1,5 +1,7 @@
 import { ChevronRightIcon, MessagesSquareIcon } from "lucide-react";
+import type { Ref } from "react";
 
+import type { PromptHandle } from "~/components/transcript/promptFocus";
 import type { ChildPrompt as Prompt } from "~/lib/childPrompts";
 
 import { ElicitationPrompt } from "./ElicitationPrompt";
@@ -19,6 +21,7 @@ export default function ChildPrompt({
   onOpen,
   onResolvePermission,
   onResolveElicitation,
+  ref,
 }: {
   prompt: Prompt;
   /** "1 of 2" while more than one child waits. */
@@ -26,11 +29,14 @@ export default function ChildPrompt({
   onOpen: (id: string) => void;
   onResolvePermission: (prompt: Prompt, outcome: string, optionId: string) => void;
   onResolveElicitation: (prompt: Prompt, action: string, value: unknown) => void;
+  /** Focuses the card, for the jobs strip going to the child that asks. */
+  ref?: Ref<PromptHandle>;
 }) {
   const source = <Source prompt={prompt} position={position} onOpen={onOpen} />;
   if (prompt.kind === "permission") {
     return (
       <PermissionPrompt
+        ref={ref}
         request={prompt.request}
         source={source}
         onResolve={(outcome, optionId) => onResolvePermission(prompt, outcome, optionId)}
@@ -39,6 +45,7 @@ export default function ChildPrompt({
   }
   return (
     <ElicitationPrompt
+      ref={ref}
       threadId={prompt.child.id}
       request={prompt.request}
       source={source}
