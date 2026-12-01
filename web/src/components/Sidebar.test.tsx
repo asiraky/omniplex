@@ -530,7 +530,7 @@ describe("Sidebar", () => {
 
     it("says new only for a thread that is not the one on screen", () => {
       pointerDesktop();
-      const unreadStop = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 4 };
+      const unreadStop = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 4, doneSeq: 9 };
       renderSidebar({ threads: [thread("a", unreadStop), thread("b", unreadStop)], activeId: "a" });
       rest(row("a"));
       expect(card()!.textContent).not.toContain("new since");

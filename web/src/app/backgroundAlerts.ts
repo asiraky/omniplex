@@ -4,9 +4,11 @@
  * fires on the change and never on a state the thread was already in.
  *
  * Two things are worth it: the thread needs you, or it is done with what you
- * asked. The end of a turn alone is neither. A loop ticking over, or a parent
+ * asked. The end of a turn alone is neither: a loop ticking over, or a parent
  * whose turn ends while its delegated threads still run, has not finished
- * anything; the server says when a request has settled by moving `doneSeq`.
+ * anything. The server says which by moving a seq: `doneSeq` when a request
+ * has settled, `askSeq` when a turn ended on a question, `failSeq` when the
+ * thread started failing. `updateSeq` is news to read, not to interrupt for.
  */
 
 import type { AlertSound } from "~/lib/alertSound";
@@ -24,30 +26,22 @@ export interface Alert {
  *
  * A first sighting never alerts: on load, or for a thread just created, there
  * is no "before" to have changed from. A waiting state alerts on arrival only,
- * so a thread sitting on an approval says so once, and it does whatever else
- * is running. Done alerts when `doneSeq` moves on: once per request the person
- * sent, when the thread and everything it delegated has stopped. A thread that
- * leaves an approval for needs_prompt was answered by someone, maybe on another
- * device, and is not news unless that also settled the request. If one sighting
- * carries both, the thread needing you is the louder of the two.
+ * so a thread sitting on an approval says so once, whatever else is running.
+ * A signal alerts when its seq moves on, so each is said once however many
+ * sightings follow. A thread that leaves an approval for needs_prompt was
+ * answered by someone, maybe on another device, and is not news unless a
+ * signal also moved. If one sighting carries several, the loudest wins:
+ * needing you, then failing, then done.
  */
 export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert | null {
   if (!prev) return null;
   const was = prev.attention;
-  switch (next.attention) {
-    case "needs_permission":
-      if (was !== "needs_permission") return { kind: "permission" };
-      break;
-    case "needs_answer":
-      if (was !== "needs_answer") return { kind: "question" };
-      break;
-    case "failed":
-      if (was !== "failed") return { kind: "failed" };
-      break;
-  }
-  if ((next.doneSeq ?? 0) > (prev.doneSeq ?? 0)) {
-    return { kind: next.turnFailed ? "failed" : "finished" };
-  }
+  const now = next.attention;
+  const moved = (k: "doneSeq" | "askSeq" | "failSeq") => (next[k] ?? 0) > (prev[k] ?? 0);
+  if (now === "needs_permission" && was !== now) return { kind: "permission" };
+  if ((now === "needs_answer" && was !== now) || moved("askSeq")) return { kind: "question" };
+  if ((now === "failed" && was !== now) || moved("failSeq")) return { kind: "failed" };
+  if (moved("doneSeq")) return { kind: next.turnFailed ? "failed" : "finished" };
   return null;
 }
 

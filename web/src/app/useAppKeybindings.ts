@@ -8,16 +8,11 @@ import { rowStatus } from "~/threadStatus";
 
 import { focusedDiff, useKeybindings, type AppKeyState, type KeyHandlers } from "./useKeybindings";
 
-/** Wants a look: failed, done since you last looked, or waiting on you. Merely
-    unread (a loop's tick, a progress note) is not enough. */
+/** Wants a look: failed, waiting on you, or done, asking or failing since you
+    last looked. Merely unread (a loop's report, a progress note) is not enough. */
 export function needsAttention(s: ThreadMeta): boolean {
   const status = rowStatus(s);
-  return (
-    status === "failed" ||
-    status === "new" ||
-    s.attention === "needs_permission" ||
-    s.attention === "needs_answer"
-  );
+  return status === "failed" || status === "new";
 }
 
 /** One step through `order` from `activeId`, wrapping; nothing active starts at an end. */

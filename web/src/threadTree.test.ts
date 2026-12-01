@@ -84,11 +84,22 @@ describe("rowMarks", () => {
     expect([...rowMarks(tree, null).childNeedsYou]).toEqual(["p"]);
   });
 
-  it("counts a failed turn only once the thread has stopped", () => {
-    const failed = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true })]);
+  it("counts a failed turn only once the thread has stopped, and until its failure is read", () => {
+    const failing = { parentId: "p", turnFailed: true, failSeq: 5, lastViewedSeq: 2 };
+    const failed = threadTree([t("p"), t("c", failing)]);
     expect([...rowMarks(failed, null).childNeedsYou]).toEqual(["p"]);
-    const retrying = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true, attention: "working" })]);
+    const retrying = threadTree([t("p"), t("c", { ...failing, attention: "working" })]);
     expect([...rowMarks(retrying, null).childNeedsYou]).toEqual([]);
+    // The same episode, still failing, after someone has looked.
+    const seen = threadTree([t("p"), t("c", { ...failing, lastViewedSeq: 7 })]);
+    expect([...rowMarks(seen, null).childNeedsYou]).toEqual([]);
+  });
+
+  it("marks a row whose delegated thread still works; one waiting on the user is not working", () => {
+    expect([...rowMarks(tree, null).childBusy]).toEqual(["q"]);
+    const both = threadTree([t("p"), t("c", { parentId: "p", attention: "working" }), t("d", { parentId: "p", attention: "needs_answer" })]);
+    expect([...rowMarks(both, null).childBusy]).toEqual(["p"]);
+    expect([...rowMarks(both, null).childNeedsYou]).toEqual(["p"]);
   });
 
   it("does not count a closed thread whose last turn failed", () => {

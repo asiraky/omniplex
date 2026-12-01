@@ -11,11 +11,10 @@ import { alertFor, alertToast } from "./backgroundAlerts";
 const toastId = (threadId: string) => `thread-alert:${threadId}`;
 
 /**
- * A toast when a thread you are not looking at needs you, or is done with what
- * you asked (its turn ended and nothing it delegated still runs; see
- * `alertFor`), with a way straight to it. "Looking at" is the thread on screen with nothing
- * over it; behind a phone's open sidebar or a full-page screen, it counts as
- * elsewhere.
+ * A toast when a thread you are not looking at needs you, fails, or is done
+ * with what you asked (see `alertFor`), with a way straight to it. "Looking
+ * at" is the thread on screen with nothing over it; behind a phone's open
+ * sidebar or a full-page screen, it counts as elsewhere.
  *
  * It diffs each thread list the server sends against the last one it saw. The
  * first list only seeds that: whatever state things were in at load is not

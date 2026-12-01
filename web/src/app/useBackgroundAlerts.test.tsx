@@ -69,6 +69,33 @@ describe("useBackgroundAlerts", () => {
     expect(playAlertSound).not.toHaveBeenCalled();
   });
 
+  it("stays quiet through a loop's ticks, and speaks once when one asks a question", () => {
+    const tick = (seq: number, extra: Partial<ThreadMeta> = {}) =>
+      ({ ...thread("a", "needs_prompt"), headSeq: seq, ...extra }) as ThreadMeta;
+    const { rerender } = setup({ threads: [tick(1)] });
+    rerender({ threads: [{ ...tick(1), attention: "working" }] });
+    rerender({ threads: [tick(4)] });
+    rerender({ threads: [{ ...tick(4), attention: "working" }] });
+    rerender({ threads: [tick(8, { updateSeq: 8 })] });
+    expect(raised()).toHaveLength(0);
+    rerender({ threads: [tick(12, { updateSeq: 12, askSeq: 12 })] });
+    rerender({ threads: [tick(16, { updateSeq: 16, askSeq: 12 })] });
+    expect(raised()).toHaveLength(1);
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(playAlertSound).toHaveBeenCalledWith("needs");
+  });
+
+  it("says a failure once for the whole episode", () => {
+    const failing = (seq: number) =>
+      ({ ...thread("a", "needs_prompt"), headSeq: seq, turnFailed: true, failSeq: 3 }) as ThreadMeta;
+    const { rerender } = setup({ threads: [thread("a", "working")] });
+    rerender({ threads: [failing(3)] });
+    rerender({ threads: [{ ...failing(3), attention: "working" }] });
+    rerender({ threads: [failing(6)] });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(raised()).toHaveLength(1);
+  });
+
   it("keeps one toast per thread: a newer alert replaces the last", () => {
     const { rerender } = setup({ threads: [thread("a", "working"), thread("b", "working")] });
     rerender({ threads: [thread("a", "needs_permission"), done("b")] });

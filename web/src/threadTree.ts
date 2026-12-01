@@ -12,7 +12,7 @@
  */
 
 import type { ThreadMeta } from "~/protocol";
-import { busy } from "~/threadStatus";
+import { busy, signalUnread } from "~/threadStatus";
 
 export interface ThreadTree {
   byId: Map<string, ThreadMeta>;
@@ -92,13 +92,16 @@ export function waitsOnUser(t: ThreadMeta): boolean {
 /**
  * The thread is waiting on a person: a permission request, a question, or a
  * failure (its last turn, or its workspace). A busy thread whose last turn
- * failed has already moved on from it, and a closed one is a transcript that
- * nobody can answer.
+ * failed has already moved on from it, a closed one is a transcript that
+ * nobody can answer, and a failure counts once, until someone reads it
+ * (`failSeq`), not on every turn of the same episode.
  */
 export function needsYou(t: ThreadMeta): boolean {
   if (waitsOnUser(t)) return true;
   if (t.attention === "failed") return true;
-  return !!t.turnFailed && !busy(t) && t.attention !== "closed";
+  return (
+    !!t.turnFailed && !busy(t) && t.attention !== "closed" && signalUnread(t, t.failSeq)
+  );
 }
 
 /** What each sidebar row says about the threads it stands for. */

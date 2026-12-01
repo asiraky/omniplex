@@ -44,17 +44,42 @@ describe("alertFor", () => {
     expect(alertFor(meta("working", { doneSeq: 3 }), next)?.kind).toBe("failed");
   });
 
-  it("says nothing when a turn ends without settling a request", () => {
-    // A loop tick, or a parent whose children are still out.
+  it("says nothing when a turn ends with no signal raised", () => {
+    // A loop's no-op tick, or a parent whose children are still out.
     const prev = meta("working", { doneSeq: 3 });
     expect(alertFor(prev, meta("needs_prompt", { doneSeq: 3 }))).toBeNull();
     expect(alertFor(meta("working"), meta("needs_prompt"))).toBeNull();
     expect(alertFor(prev, meta("needs_prompt", { doneSeq: 3, turnFailed: true }))).toBeNull();
   });
 
-  it("puts a thread needing you ahead of it being done", () => {
+  it("asks once when a turn ends on a question, and not again for the same one", () => {
+    const asked = meta("needs_prompt", { askSeq: 9, updateSeq: 9 });
+    expect(alertFor(meta("working", { askSeq: 3 }), asked)?.kind).toBe("question");
+    // The next tick ends on the same question: the server raises nothing new.
+    expect(alertFor(asked, meta("needs_prompt", { askSeq: 9, updateSeq: 12 }))).toBeNull();
+  });
+
+  it("says failed once per episode, not on each failing turn", () => {
+    const failing = meta("needs_prompt", { failSeq: 5, turnFailed: true });
+    expect(alertFor(meta("working"), failing)?.kind).toBe("failed");
+    // Still failing on the next tick: same episode, no new seq.
+    expect(alertFor({ ...failing, attention: "working" }, failing)).toBeNull();
+    // A turn succeeded, ending the episode; the next failure is news again.
+    expect(alertFor(meta("working", { failSeq: 5 }), meta("needs_prompt", { failSeq: 20, turnFailed: true }))?.kind).toBe(
+      "failed",
+    );
+  });
+
+  it("says nothing for an update: news to read, not to interrupt for", () => {
+    expect(alertFor(meta("working", { updateSeq: 3 }), meta("needs_prompt", { updateSeq: 9 }))).toBeNull();
+  });
+
+  it("puts needing you ahead of failing, and failing ahead of done", () => {
     const prev = meta("working", { doneSeq: 3 });
     expect(alertFor(prev, meta("needs_answer", { doneSeq: 9 }))?.kind).toBe("question");
+    expect(alertFor(prev, meta("needs_permission", { failSeq: 9 }))?.kind).toBe("permission");
+    expect(alertFor(prev, meta("needs_prompt", { askSeq: 9, failSeq: 9, doneSeq: 9 }))?.kind).toBe("question");
+    expect(alertFor(prev, meta("needs_prompt", { failSeq: 9, doneSeq: 9 }))?.kind).toBe("failed");
   });
 
   it.each<[Attention, Attention]>([

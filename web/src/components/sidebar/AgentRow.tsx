@@ -7,7 +7,7 @@ import { fmtAgo } from "~/lib/format";
 import type { AgentTab } from "~/lib/agentNav";
 import { cn } from "~/lib/utils";
 import type { Agent, ThreadMeta } from "~/protocol";
-import { rowStatus } from "~/threadStatus";
+import { rowStatus, wantsYou } from "~/threadStatus";
 import { useNow } from "~/useNow";
 
 import { DragHandle, PinControl } from "./RowControls";
@@ -15,11 +15,6 @@ import type { RowDrag } from "./SortableRows";
 
 /** What the row's menu asks App to do with an agent's thread. */
 export type AgentAction = "restart" | "newThread";
-
-/** Waiting on the user for a card: an approval or a question. */
-function needsYou(t: ThreadMeta | undefined): boolean {
-  return t?.attention === "needs_permission" || t?.attention === "needs_answer";
-}
 
 /**
  * One agent in the sidebar. Tapping it goes to its live thread, the thing it
@@ -64,12 +59,19 @@ export const AgentRow = memo(function AgentRow({
 }) {
   const now = useNow();
   const live = !!agent.threadId;
-  const pending = needsYou(thread) || childNeedsYou;
+  const status = thread ? rowStatus(thread) : "quiet";
+  // An approval or question pending, a question asked in prose, or a failure
+  // nobody has read: the agent waits on you, whatever its children do.
+  const pending = (!!thread && wantsYou(thread)) || childNeedsYou;
   // A turn that ended with delegated work still out is not done: it spins
   // the same as one still running.
-  const busy = (!!thread && rowStatus(thread) === "busy") || childBusy;
-  // Quiet unless it wants something or is working, like a read thread's row.
-  const recede = !active && !pending && !busy;
+  const busy = status === "busy" || childBusy;
+  // Done, or something to read, since you last looked: the name steps up, as
+  // a thread row's title does. Only waiting on you earns the badge.
+  const fresh = !active && !busy && (status === "new" || status === "unread");
+  // Quiet unless it wants something, is working, or has news, like a read
+  // thread's row.
+  const recede = !active && !pending && !busy && !fresh;
   return (
     <div className="mb-0.5">
       <ContextMenu modal={false}>
@@ -105,7 +107,7 @@ export const AgentRow = memo(function AgentRow({
                 )}
               >
                 <BotIcon aria-hidden className="text-primary size-3.5 shrink-0" />
-                <span className={cn("min-w-0 truncate text-[13px]", pending && !active && "font-semibold")}>
+                <span className={cn("min-w-0 truncate text-[13px]", (pending || fresh) && !active && "font-semibold")}>
                   {agent.name}
                 </span>
                 {thread && (

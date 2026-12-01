@@ -5,13 +5,14 @@
  * - `busy`: a turn, the workspace lifecycle, or a subagent or monitor the agent
  *   will come back from. Nobody needs to look; the row stays quiet. A live
  *   shell (a dev server) does not count — the server leaves it out.
- * - `new`: done since you last looked, or waiting on you. Done is the server's
- *   `doneSeq`: a request the person sent has settled, with nothing it delegated
- *   still running. A pending question or permission request that nobody has
- *   read lands here too.
- * - `unread`: the log has moved past what anyone has read, but nothing is done
- *   and nobody is waiting: a loop's tick, a progress note while children run.
- *   Worth a heavier title, not a badge.
+ * - `new`: waiting on you, or done, asking or failing since you last looked.
+ *   The server raises those (`doneSeq`, `askSeq`, `failSeq`); the end of a turn
+ *   alone is none of them. A pending approval or question counts while it
+ *   waits, read or not.
+ * - `unread`: something worth reading that nobody has (`updateSeq`), but
+ *   nothing done and nobody waiting: a progress note, a loop's report. Worth a
+ *   heavier title, not a badge. A thread with nothing read at all (never
+ *   opened, or marked unread) reads this way too.
  * - `failed`: the workspace could not be set up or cleaned up.
  * - `quiet`: read, idle, nobody waiting.
  */
@@ -34,9 +35,23 @@ export function unread(s: ThreadMeta) {
   return s.lastViewedSeq !== undefined && s.headSeq > s.lastViewedSeq;
 }
 
-/** Settled a request since the reader last looked. */
-function doneUnread(s: ThreadMeta) {
-  return s.lastViewedSeq !== undefined && (s.doneSeq ?? 0) > s.lastViewedSeq;
+/** A signal the server raised at `seq` that nobody has read yet. Absent
+    cursor reads as all-read, as in `unread`. */
+export function signalUnread(s: ThreadMeta, seq: number | undefined) {
+  return s.lastViewedSeq !== undefined && (seq ?? 0) > s.lastViewedSeq;
+}
+
+/**
+ * Waiting on the person: an approval or a question pending, a question asked
+ * in prose, or a failure, the last two until someone has read them.
+ */
+export function wantsYou(s: ThreadMeta) {
+  return (
+    s.attention === "needs_permission" ||
+    s.attention === "needs_answer" ||
+    signalUnread(s, s.askSeq) ||
+    signalUnread(s, s.failSeq)
+  );
 }
 
 export function rowStatus(s: ThreadMeta): RowStatus {
@@ -44,9 +59,9 @@ export function rowStatus(s: ThreadMeta): RowStatus {
   // A running thread's log moves with every token, so it is always unread;
   // announcing that would light every busy row.
   if (busy(s)) return "busy";
-  if (!unread(s)) return "quiet";
-  const waiting = s.attention === "needs_permission" || s.attention === "needs_answer";
-  return waiting || doneUnread(s) ? "new" : "unread";
+  if (wantsYou(s) || signalUnread(s, s.doneSeq)) return "new";
+  if (signalUnread(s, s.updateSeq) || (s.lastViewedSeq === 0 && s.headSeq > 0)) return "unread";
+  return "quiet";
 }
 
 /**

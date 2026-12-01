@@ -21,8 +21,7 @@ import { fmtAgo } from "~/lib/format";
 import type { CommandId } from "~/lib/keybindings";
 import { cn } from "~/lib/utils";
 import type { ThreadMeta } from "~/protocol";
-import { phaseTakesMessages, rowStatus, unread, type RowStatus } from "~/threadStatus";
-import { waitsOnUser } from "~/threadTree";
+import { phaseTakesMessages, rowStatus, unread, wantsYou, type RowStatus } from "~/threadStatus";
 import { useFileDrop } from "~/useFileDrop";
 import { useShortcut } from "~/useShortcuts";
 import { useNow } from "~/useNow";
@@ -347,10 +346,7 @@ export const ThreadRow = memo(function ThreadRow({
   // A thread whose turn ended while what it delegated still runs is not done:
   // it reads as working until the last of them stops. Waiting on you itself
   // is the exception, which says so whatever the children are doing.
-  const status: RowStatus =
-    childBusy && (own === "unread" || own === "quiet" || (own === "new" && !waitsOnUser(s)))
-      ? "busy"
-      : own;
+  const status: RowStatus = childBusy && own !== "failed" && !wantsYou(s) ? "busy" : own;
   const working = status === "busy" || childBusy;
   // The active row is being read, so it has nothing new to announce.
   // A delegated thread waiting on the user is louder than this one being

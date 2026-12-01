@@ -911,14 +911,29 @@ export interface ThreadMeta {
    */
   lastViewedSeq?: number;
   /**
-   * The head seq at which the thread last finished a request the person sent:
-   * its turn ended with no delegated thread or harness subagent still running.
-   * A turn nobody asked for (a loop tick, a schedule, a wake with child
-   * results) never moves it on its own; it can only settle a request still
-   * owed. Absent until the first. The "finished" toast and the `new` badge
-   * read this, not the end of a turn.
+   * The log seq at which the thread last settled a request the person sent:
+   * idle, with nothing spawned for it (delegated threads, subagents, a recent
+   * background shell) still running. A turn nobody asked for never moves it on
+   * its own. Absent until the first. Raises the "finished" toast and `new`.
    */
   doneSeq?: number;
+  /**
+   * The log seq at which a turn last ended on a question to the person, in
+   * prose. Each distinct question once; never on a delegated thread. Raises
+   * the "question" toast and `new`.
+   */
+  askSeq?: number;
+  /**
+   * The log seq at which the thread last started failing: once per episode,
+   * which a successful turn ends. Raises the "failed" toast and `new`.
+   */
+  failSeq?: number;
+  /**
+   * The log seq of the latest turn that ended with something substantive to
+   * say (not "No change", not a repeat of the last). Only a quiet `unread`:
+   * no toast, no badge.
+   */
+  updateSeq?: number;
   /**
    * The user's own sidebar order, smallest first, synced across paired
    * devices. New threads land on top; after that only the user moves one —
