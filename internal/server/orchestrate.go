@@ -830,11 +830,12 @@ func (s *Server) stopTree(ctx context.Context, id string) (int, error) {
 	return s.stopDescendants(ctx, id)
 }
 
-// cleanupFailed is a teardown that did not finish, named for the caller to
-// report. Only a teardown that ran and failed is one: a wait the caller gave
-// up on, or a cleanup somebody else already started, is not.
-func cleanupFailed(meta store.ThreadMeta, err error, more string) error {
-	if !errors.Is(err, thread.ErrCleanupFailed) {
+// closeError names a close that did not finish for the caller to report. A
+// teardown that could not start or did not finish is cleanup_failed; a wait
+// the caller gave up on, or a cleanup somebody else already started, is not,
+// because that teardown is still going.
+func closeError(meta store.ThreadMeta, err error, more string) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, thread.ErrCleanupRunning) {
 		return fmt.Errorf("closing %s: %w%s", meta.ID, err, more)
 	}
 	return &toolError{code: http.StatusConflict, msg: fmt.Sprintf("cleanup_failed: %s (%s) in %s: %v%s", meta.ID, cmp.Or(meta.Title, "untitled"), meta.Cwd, err, more)}
@@ -843,7 +844,8 @@ func cleanupFailed(meta store.ThreadMeta, err error, more string) error {
 // threadClose stops a delegated thread and its descendants, then cleans up
 // their workspaces, deepest first: a descendant sharing the child's worktree
 // is a borrowed thread on that path, and keeps it from being removed until
-// it is released.
+// it is released. Uncommitted work goes with a removed worktree; committing
+// it first is the caller's job.
 func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (string, error) {
 	var a struct {
 		ID string `json:"id"`
@@ -856,10 +858,20 @@ func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (st
 		return "", err
 	}
 	wasClosed := meta.Phase == "closed"
+	// Stopped first, so a caller that gives up while this waits has still
+	// stopped the tree.
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	defer s.mgr.NotifyList()
 	// A worktree still being made is waited for: cleaning up under a running
-	// provision would find no worktree yet, and the provision would then
-	// make one nobody owns.
-	if meta, err = s.provisioned(ctx, meta.ID); err != nil {
+	// provision would find no worktree yet, and the provision would then make
+	// one nobody owns. A child that finishes provisioning starts its harness,
+	// so the tree is stopped again once it has, and only then listed.
+	if meta, err = s.awaitProvisioned(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
 		return "", err
 	}
 	desc, err := s.mgr.Descendants(ctx, meta.ID)
@@ -867,18 +879,7 @@ func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (st
 		return "", err
 	}
 	for i, d := range desc {
-		if desc[i], err = s.provisioned(ctx, d.ID); err != nil {
-			return "", err
-		}
-	}
-	if _, err := s.stopTree(ctx, meta.ID); err != nil {
-		return "", err
-	}
-	defer s.mgr.NotifyList()
-	// Uncommitted work is checked for before anything is torn down, so a
-	// refusal leaves the whole tree as it was.
-	for _, m := range append([]store.ThreadMeta{meta}, desc...) {
-		if err := uncommitted(ctx, m); err != nil {
+		if desc[i], err = s.awaitProvisioned(ctx, d.ID); err != nil {
 			return "", err
 		}
 	}
@@ -887,18 +888,18 @@ func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (st
 	// waiting, and the teardown carries on without it.
 	for i := len(desc) - 1; i >= 0; i-- {
 		if _, err := s.mgr.CleanupWait(ctx, desc[i].ID); err != nil {
-			return "", cleanupFailed(desc[i], err, fmt.Sprintf("; %s was stopped but its workspace was left in place", meta.ID))
+			return "", closeError(desc[i], err, fmt.Sprintf("; %s was stopped but its workspace was left in place", meta.ID))
 		}
 	}
 	td, err := s.mgr.CleanupWait(ctx, meta.ID)
 	if err != nil {
-		return "", cleanupFailed(meta, err, "")
+		return "", closeError(meta, err, "")
 	}
 
 	var b strings.Builder
 	switch {
 	case wasClosed:
-		fmt.Fprintf(&b, "%s was already closed; nothing was changed.", meta.ID)
+		fmt.Fprintf(&b, "%s was already closed; its workspace was not touched.", meta.ID)
 	case meta.Private:
 		fmt.Fprintf(&b, "Closed %s and deleted it: a private chat is not kept once closed.", meta.ID)
 	case td.Removed:
@@ -918,9 +919,9 @@ func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (st
 	return b.String(), nil
 }
 
-// provisioned waits until a thread's workspace is no longer being made, and
-// returns the thread as it then stands. Bounded by the caller's context.
-func (s *Server) provisioned(ctx context.Context, id string) (store.ThreadMeta, error) {
+// awaitProvisioned waits until a thread's workspace is no longer being made,
+// and returns the thread as it then stands. Bounded by the caller's context.
+func (s *Server) awaitProvisioned(ctx context.Context, id string) (store.ThreadMeta, error) {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -930,45 +931,10 @@ func (s *Server) provisioned(ctx context.Context, id string) (store.ThreadMeta, 
 		}
 		select {
 		case <-ctx.Done():
-			return meta, fmt.Errorf("closing %s: still waiting for its worktree to be made: %w", id, ctx.Err())
+			return meta, fmt.Errorf("closing %s: stopped, but still waiting for its worktree to be made: %w", id, ctx.Err())
 		case <-tick.C:
 		}
 	}
-}
-
-// uncommitted refuses to close a thread whose own worktree holds work Git
-// does not have yet: removing it would throw that work away, and the
-// worktree may be one somebody made by hand and omniplex only adopted. A
-// thread in the folder itself, or in a folder it borrowed, loses nothing,
-// because nothing of it is removed.
-func uncommitted(ctx context.Context, m store.ThreadMeta) error {
-	if m.WorkspaceMode != "managed" || m.Cwd == "" || m.Phase == "closed" {
-		return nil
-	}
-	git := func(args ...string) (string, error) {
-		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", m.Cwd}, args...)...).Output()
-		return strings.TrimSpace(string(out)), err
-	}
-	// A linked worktree's own git dir differs from the repository's; the
-	// main checkout's does not, and it is never removed.
-	dirs, err := git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return nil // not a checkout (any more): nothing in it Git could lose
-	}
-	if d := strings.Split(dirs, "\n"); len(d) != 2 || d[0] == d[1] {
-		return nil
-	}
-	status, err := git("status", "--porcelain", "--untracked-files=normal")
-	if err != nil {
-		return fmt.Errorf("closing %s: could not tell whether %s has uncommitted work: %w", m.ID, m.Cwd, err)
-	}
-	if status == "" {
-		return nil
-	}
-	lines := strings.Split(status, "\n")
-	shown := lines[:min(len(lines), 5)]
-	return &toolError{code: http.StatusConflict, msg: fmt.Sprintf("uncommitted_work: %s (%s) has %d uncommitted %s in %s, so it was stopped but not closed, and nothing was removed. Commit or discard them, then close it again:\n%s",
-		m.ID, cmp.Or(m.Title, "untitled"), len(lines), plural(len(lines), "change", "changes"), m.Cwd, strings.Join(shown, "\n"))}
 }
 
 // stopDescendants stops every thread under id, all the way down, and drops

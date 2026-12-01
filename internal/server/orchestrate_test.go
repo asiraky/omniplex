@@ -947,6 +947,9 @@ func TestThreadCloseRemovesAWorktreeAndKeepsItsBranch(t *testing.T) {
 	if got := gitIn(t, d.root, "rev-parse", "refs/heads/issue/9-x"); got != work {
 		t.Fatalf("issue/9-x is at %s, want the child's commit %s", got, work)
 	}
+	if text := d.ok(d.parent, "thread_close", map[string]any{"id": first.ID}); !strings.Contains(text, "already closed") {
+		t.Fatalf("closing it again = %q, want it reported as already closed", text)
+	}
 
 	// The branch is picked up again, and the first child, closed and
 	// released, does not keep the second's worktree from going.
@@ -1083,32 +1086,6 @@ func TestThreadCloseStopsAtAFailedDescendant(t *testing.T) {
 	}
 }
 
-// Work the child has not committed is not thrown away with its worktree: the
-// close is refused, and goes through once the work is dealt with.
-func TestThreadCloseRefusesUncommittedWork(t *testing.T) {
-	d := newDelegateRepo(t)
-	child, _ := d.worktree(map[string]any{"branch": "issue/9-x"})
-	if err := os.WriteFile(filepath.Join(child.Cwd, "notes.txt"), []byte("half done"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	got := d.call(d.parent, "thread_close", map[string]any{"id": child.ID})
-	if !strings.HasPrefix(got.err, "uncommitted_work: ") || !strings.Contains(got.err, "notes.txt") {
-		t.Fatalf("thread_close = %d %q, want uncommitted_work naming notes.txt", got.code, got.err)
-	}
-	if _, err := os.Stat(filepath.Join(child.Cwd, "notes.txt")); err != nil {
-		t.Fatalf("the uncommitted file went: %v", err)
-	}
-	if p := d.phase(child.ID); p == "closed" || p == "cleaning" {
-		t.Fatalf("child is %s after a refused close", p)
-	}
-
-	gitIn(t, child.Cwd, "add", "notes.txt")
-	gitIn(t, child.Cwd, "commit", "-m", "notes")
-	d.ok(d.parent, "thread_close", map[string]any{"id": child.ID})
-	d.gone(child)
-}
-
 // A close that arrives while the worktree is still being made waits for it,
 // and then removes it, rather than finding nothing and leaving the provision
 // to make a worktree nobody owns.
@@ -1140,18 +1117,20 @@ func TestThreadCloseWaitsForAWorktreeStillBeingMade(t *testing.T) {
 	d.gone(meta)
 }
 
-// Only a teardown that ran and failed is cleanup_failed; a wait the caller
-// gave up on is not, because the teardown is still going.
-func TestCleanupFailedIsOnlyForAFailedTeardown(t *testing.T) {
+// A teardown that failed is cleanup_failed; a wait the caller gave up on, or
+// a cleanup already under way, is not, because that teardown is still going.
+func TestCloseErrorIsCleanupFailedOnlyForATeardownThatFailed(t *testing.T) {
 	meta := store.ThreadMeta{ID: "t1", Title: "child", Cwd: "/w"}
 	var te *toolError
-	if err := cleanupFailed(meta, fmt.Errorf("%w: deprovision: exit status 1", thread.ErrCleanupFailed), ""); !errors.As(err, &te) || !strings.HasPrefix(te.msg, "cleanup_failed: t1") {
-		t.Fatalf("failed teardown = %v, want cleanup_failed", err)
+	for _, cause := range []error{fmt.Errorf("%w: deprovision: exit status 1", thread.ErrCleanupFailed), errors.New("restore: disk full")} {
+		if err := closeError(meta, cause, ""); !errors.As(err, &te) || !strings.HasPrefix(te.msg, "cleanup_failed: t1") {
+			t.Fatalf("closeError(%v) = %v, want cleanup_failed", cause, err)
+		}
 	}
-	for _, cause := range []error{context.DeadlineExceeded, errors.New("workspace cleanup is already running")} {
-		err := cleanupFailed(meta, cause, "")
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, thread.ErrCleanupRunning} {
+		err := closeError(meta, cause, "")
 		if errors.As(err, &te) || !errors.Is(err, cause) {
-			t.Fatalf("cleanupFailed(%v) = %v, want the cause and not cleanup_failed", cause, err)
+			t.Fatalf("closeError(%v) = %v, want the cause and not cleanup_failed", cause, err)
 		}
 	}
 }

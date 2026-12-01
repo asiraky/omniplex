@@ -1420,6 +1420,9 @@ func (m *Manager) RetryProvision(ctx context.Context, id string) error {
 // the thread is left in cleanup_failed, and cleaning up again retries it.
 var ErrCleanupFailed = errors.New("cleanup failed")
 
+// ErrCleanupRunning is a cleanup asked for while one is already under way.
+var ErrCleanupRunning = errors.New("workspace cleanup is already running")
+
 // Teardown is what a finished cleanup did to a thread's workspace.
 type Teardown struct {
 	// Removed is true when the checkout was torn down: the deprovision hook
@@ -1477,7 +1480,7 @@ func (m *Manager) startCleanup(ctx context.Context, id string) (<-chan teardownR
 		return nil, m.closeLocked(ctx, id, "closed by user")
 	}
 	if meta.Phase == "cleaning" {
-		return nil, errors.New("workspace cleanup is already running")
+		return nil, ErrCleanupRunning
 	}
 	if meta.Phase == "closed" {
 		return nil, nil
@@ -1857,7 +1860,7 @@ func (m *Manager) Delete(ctx context.Context, id string, removeWorktree bool) er
 		return m.deleteUnprojected(ctx, id)
 	}
 	if meta.Phase == "cleaning" {
-		return errors.New("workspace cleanup is already running")
+		return ErrCleanupRunning
 	}
 	f, err := m.threadFolder(ctx, meta)
 	if err != nil {
