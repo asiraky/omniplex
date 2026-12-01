@@ -4,8 +4,9 @@
 // `npm run check:wire`, as CI does.
 //
 // It seeds a temporary store, serves it with the real handler, and reads what
-// a phone reads: the welcome frame (the sidebar), a thread's snapshot, and the
-// page of older items above it. Each is measured decoded, which is what the
+// a phone reads: the welcome frame (the sidebar), a thread's snapshot, the
+// page of older items above it, and the list frames one change to one thread
+// sends every connected device. Each is measured decoded, which is what the
 // phone parses and keeps, and compressed, which is what crosses the network.
 // The real drivers are registered with no binaries and no accounts, so the
 // welcome frame carries what every install sends about its harnesses (their
@@ -52,6 +53,9 @@ const (
 	fixtureTurns    = 60
 	fixtureAgents   = 6
 	fixtureThread   = "fixture-thread"
+	// listThreads is the sidebar the per-change payload is measured against:
+	// about what a working install holds open.
+	listThreads = 50
 )
 
 // sizes is one payload in bytes: decoded is the JSON as parsed, wire is what
@@ -66,6 +70,7 @@ var (
 	welcomeBudget  = sizes{decoded: 84_500, wire: 12_700}  // 73.5 KB, 11.0 KB
 	snapshotBudget = sizes{decoded: 211_000, wire: 52_000} // 183.6 KB, 45.2 KB
 	pageBudget     = sizes{decoded: 189_000, wire: 49_000} // 164.0 KB, 42.6 KB
+	changeBudget   = sizes{decoded: 29_500, wire: 330}     // 25.6 KB, 281 B: the whole list per change
 )
 
 type payload struct {
@@ -125,10 +130,16 @@ func run() error {
 		return fmt.Errorf("page: %w", err)
 	}
 
+	change, err := measureListChange(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("change: %w", err)
+	}
+
 	return check([]payload{
 		{"welcome", welcome, welcomeBudget},
 		{"snapshot", snap, snapshotBudget},
 		{"page", page, pageBudget},
+		{"change", change, changeBudget},
 	})
 }
 
@@ -183,6 +194,113 @@ func measureWelcome(ctx context.Context, base string) (sizes, error) {
 	}
 }
 
+// measureListChange reads the thread-list frames one change to one thread
+// sends a connected device: a fresh server over a sidebar of listThreads, a
+// client that has had its welcome, then one thread pinned. Pinning stands in
+// for an attention change: both are a change to one row, and pinning needs no
+// harness. Every list frame that arrives within a second of the change counts.
+//
+// Wire is what permessage-deflate with context takeover sends, as the live
+// socket negotiates: one flate writer shared by every message on the socket,
+// each message sync-flushed with its four-byte tail trimmed, and messages under
+// 128 bytes sent as they are. So a change frame is measured against the
+// dictionary the welcome before it left.
+func measureListChange(ctx context.Context, dir string) (sizes, error) {
+	st, err := store.Open(filepath.Join(dir, "list.db"))
+	if err != nil {
+		return sizes{}, err
+	}
+	defer st.Close()
+	if err := seedProjects(ctx, st); err != nil {
+		return sizes{}, err
+	}
+	if err := seedSidebar(ctx, st, rand.New(rand.NewPCG(379, 379)), listThreads); err != nil {
+		return sizes{}, err
+	}
+	const nowhere = "/nonexistent/wirebudget"
+	mgr := thread.NewManager(st, func(string, ...any) {}, claudecode.New(nowhere))
+	defer mgr.Shutdown()
+	srv := server.New(server.Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort)})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws",
+		&websocket.DialOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return sizes{}, err
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(64 << 20)
+
+	var deflated bytes.Buffer
+	fw, _ := flate.NewWriter(&deflated, flate.BestSpeed)
+	// onWire is what one message costs on a context-takeover socket.
+	onWire := func(data []byte) int {
+		if len(data) < 128 {
+			return len(data)
+		}
+		before := deflated.Len()
+		fw.Write(data)
+		fw.Flush()
+		return deflated.Len() - before - 4
+	}
+	type frame struct {
+		Type      string `json:"type"`
+		CommandID string `json:"commandId"`
+	}
+
+	hello, _ := json.Marshal(map[string]any{"type": "hello", "protocolVersion": server.ProtocolVersion, "clientId": "wirebudget"})
+	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+		return sizes{}, err
+	}
+	for welcomed := false; !welcomed; {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return sizes{}, err
+		}
+		var f frame
+		json.Unmarshal(data, &f)
+		onWire(data)
+		welcomed = f.Type == "welcome"
+	}
+
+	cmd, _ := json.Marshal(map[string]any{"type": "command", "commandId": "change", "command": "set_thread_pinned",
+		"args": map[string]any{"threadId": fmt.Sprintf("thread-%03d", listThreads/2), "pinned": true}})
+	if err := conn.Write(ctx, websocket.MessageText, cmd); err != nil {
+		return sizes{}, err
+	}
+	var got sizes
+	acked, frames := false, 0
+	window, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	for {
+		_, data, err := conn.Read(window)
+		if err != nil {
+			break // the window closed
+		}
+		var f frame
+		json.Unmarshal(data, &f)
+		wire := onWire(data)
+		switch f.Type {
+		case "threads", "threads_delta":
+			got.decoded += len(data)
+			got.wire += wire
+			frames++
+		case "ack":
+			acked = acked || f.CommandID == "change"
+		}
+	}
+	if !acked {
+		return sizes{}, fmt.Errorf("the change was never acknowledged")
+	}
+	if frames == 0 {
+		return sizes{}, fmt.Errorf("the change sent no list frame")
+	}
+	return got, nil
+}
+
 // measureHTTP fetches url as the browser does, gzip accepted, and returns the
 // sizes and the decoded body.
 func measureHTTP(url string) (sizes, []byte, error) {
@@ -224,11 +342,25 @@ func measureHTTP(url string) (sizes, []byte, error) {
 // the temp dir, whose name varies in length from run to run; nothing reads
 // them from disk.
 func seed(ctx context.Context, st *store.Store) error {
-	const home = "/home/dev/code"
-	// Fixed timestamps for the rows we write. The store stamps events with the
-	// clock, at a fixed width: decoded sizes never move between runs, and the
-	// compressed ones move by a few bytes.
-	const epoch = int64(1_760_000_000_000)
+	if err := seedProjects(ctx, st); err != nil {
+		return err
+	}
+	r := rand.New(rand.NewPCG(379, 379))
+	if err := seedSidebar(ctx, st, r, sidebarThreads); err != nil {
+		return err
+	}
+	return seedRest(ctx, st, r)
+}
+
+// Paths and timestamps are fixed. The store stamps events with the clock, at
+// a fixed width: decoded sizes never move between runs, and the compressed
+// ones move by a few bytes.
+const (
+	home  = "/home/dev/code"
+	epoch = int64(1_760_000_000_000)
+)
+
+func seedProjects(ctx context.Context, st *store.Store) error {
 	for p := range fixtureProjects {
 		id := fmt.Sprintf("project-%d", p)
 		folder := filepath.Join(home, id)
@@ -240,10 +372,13 @@ func seed(ctx context.Context, st *store.Store) error {
 			return err
 		}
 	}
+	return nil
+}
 
-	r := rand.New(rand.NewPCG(379, 379))
+// seedSidebar writes n idle threads spread across the projects.
+func seedSidebar(ctx context.Context, st *store.Store, r *rand.Rand, n int) error {
 	harnesses := []string{"claude", "codex", "pi"}
-	for i := range sidebarThreads {
+	for i := range n {
 		p, h := i%fixtureProjects, harnesses[i%len(harnesses)]
 		branch := fmt.Sprintf("issue/%d-%s", 100+i, strings.ReplaceAll(sentence(r, 3), " ", "-"))
 		if err := st.CreateThread(ctx, store.ThreadMeta{
@@ -266,7 +401,11 @@ func seed(ctx context.Context, st *store.Store) error {
 			return err
 		}
 	}
+	return nil
+}
 
+// seedRest writes the agents and the fixture thread.
+func seedRest(ctx context.Context, st *store.Store, r *rand.Rand) error {
 	// Agents ride the welcome frame whole, each with a live thread a few
 	// compactions in and a prompt revision or two past its first.
 	for i := range fixtureAgents {
