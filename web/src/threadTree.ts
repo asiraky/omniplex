@@ -92,12 +92,13 @@ export function waitsOnUser(t: ThreadMeta): boolean {
 /**
  * The thread is waiting on a person: a permission request, a question, or a
  * failure (its last turn, or its workspace). A busy thread whose last turn
- * failed has already moved on from it.
+ * failed has already moved on from it, and a closed one is a transcript that
+ * nobody can answer.
  */
 export function needsYou(t: ThreadMeta): boolean {
   if (waitsOnUser(t)) return true;
   if (t.attention === "failed") return true;
-  return !!t.turnFailed && !busy(t);
+  return !!t.turnFailed && !busy(t) && t.attention !== "closed";
 }
 
 /**
@@ -121,22 +122,36 @@ export function rowMarks(
   return { childActive, childNeedsYou };
 }
 
-/** What a thread's delegated work amounts to, for its jobs strip. */
-export interface DelegatedCounts {
-  /** Descendants still working, in a turn or on background work. */
-  live: number;
-  /** Descendants waiting on the user. */
-  needsYou: number;
+const NOTHING_WAITS: ThreadMeta[] = [];
+
+/**
+ * The "needs you" resolver: every thread under `id`, at any depth, that waits
+ * on the user, each parent before its children as the jobs panel lists them.
+ * A thread's attention is its own, never raised by a child's, so each one is
+ * the thread actually asking: a grandchild's approval names the grandchild,
+ * not the child between. The same empty list while nothing waits, so it keeps
+ * its identity.
+ */
+export function needsYouUnder(tree: ThreadTree, id: string | null): ThreadMeta[] {
+  if (!id) return NOTHING_WAITS;
+  const waiting = descendants(tree, id)
+    .map((d) => d.thread)
+    .filter(needsYou);
+  return waiting.length ? waiting : NOTHING_WAITS;
 }
 
-export function delegatedCounts(tree: ThreadTree, id: string | null): DelegatedCounts {
-  const c: DelegatedCounts = { live: 0, needsYou: 0 };
-  if (!id) return c;
-  for (const { thread } of descendants(tree, id)) {
-    if (needsYou(thread)) c.needsYou++;
-    else if (busy(thread)) c.live++;
-  }
-  return c;
+/** What a thread's delegated work amounts to, for its jobs strip. */
+export interface DelegatedWork {
+  /** How many descendants are still working, in a turn or on background work. */
+  live: number;
+  /** The descendants waiting on the user: `needsYouUnder`. */
+  needsYou: ThreadMeta[];
+}
+
+export function delegatedWork(tree: ThreadTree, id: string | null): DelegatedWork {
+  if (!id) return { live: 0, needsYou: NOTHING_WAITS };
+  const live = descendants(tree, id).filter(({ thread }) => busy(thread) && !needsYou(thread)).length;
+  return { live, needsYou: needsYouUnder(tree, id) };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -146,7 +161,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * threads still working. "1 thread needs you, 2 agents, 1 thread". Empty when
  * there is nothing to say.
  */
-export function stripLabel(jobsLabel: string, counts: DelegatedCounts): string {
+export function stripLabel(jobsLabel: string, counts: { live: number; needsYou: number }): string {
   const parts: string[] = [];
   if (counts.needsYou) parts.push(`${plural(counts.needsYou, "thread", "threads")} need${counts.needsYou === 1 ? "s" : ""} you`);
   if (jobsLabel) parts.push(jobsLabel);

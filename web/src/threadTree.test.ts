@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { ThreadMeta } from "~/protocol";
 import {
   childStatus,
-  delegatedCounts,
+  delegatedWork,
   descendants,
+  needsYouUnder,
   rowMarks,
   sidebarThreads,
   stripLabel,
@@ -89,10 +90,34 @@ describe("rowMarks", () => {
     const retrying = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true, attention: "working" })]);
     expect([...rowMarks(retrying, null).childNeedsYou]).toEqual([]);
   });
+
+  it("does not count a closed thread whose last turn failed", () => {
+    const closed = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true, attention: "closed" })]);
+    expect([...rowMarks(closed, null).childNeedsYou]).toEqual([]);
+  });
 });
 
-describe("delegatedCounts", () => {
-  it("counts live and needs-you descendants, each once", () => {
+describe("needsYouUnder", () => {
+  it("names the thread that is asking, however deep, and not the ones between", () => {
+    const tree = threadTree([
+      t("p"),
+      t("a", { parentId: "p", attention: "working" }),
+      t("b", { parentId: "a", attention: "needs_prompt" }),
+      t("g", { parentId: "b", attention: "needs_permission" }),
+    ]);
+    expect(ids(needsYouUnder(tree, "p"))).toEqual(["g"]);
+    expect(ids(needsYouUnder(tree, "a"))).toEqual(["g"]);
+  });
+
+  it("finds nothing under a thread that delegated nothing, or no thread", () => {
+    const tree = threadTree([t("p"), t("c", { parentId: "p", attention: "needs_permission" })]);
+    expect(needsYouUnder(tree, "c")).toEqual([]);
+    expect(needsYouUnder(tree, null)).toEqual([]);
+  });
+});
+
+describe("delegatedWork", () => {
+  it("counts live descendants and lists the ones that need you, each once", () => {
     const tree = threadTree([
       t("p"),
       t("a", { parentId: "p", attention: "working" }),
@@ -100,9 +125,13 @@ describe("delegatedCounts", () => {
       t("c", { parentId: "p", attention: "needs_permission" }),
       t("d", { parentId: "p" }),
       t("e", { parentId: "p", attention: "failed" }),
+      t("f", { parentId: "a", attention: "needs_answer" }),
     ]);
-    expect(delegatedCounts(tree, "p")).toEqual({ live: 2, needsYou: 2 });
-    expect(delegatedCounts(tree, null)).toEqual({ live: 0, needsYou: 0 });
+    const work = delegatedWork(tree, "p");
+    expect(work.live).toBe(2);
+    // Parent before child, as the jobs panel lists them.
+    expect(ids(work.needsYou)).toEqual(["f", "c", "e"]);
+    expect(delegatedWork(tree, null)).toEqual({ live: 0, needsYou: [] });
   });
 });
 
