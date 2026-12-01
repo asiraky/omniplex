@@ -152,18 +152,19 @@ export function UserMessage({
         </button>
       )}
       {/* Read-aloud reads the bubble; an attachment-only message has none. */}
-      {sent ? <Sending /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
+      {sent ? <Sending acked={sent.status === "acked"} /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
     </div>
   );
 }
 
 // In the footer's place, at its height, so the server's copy swapping the
 // real footer in moves nothing. Only shows once a send is slow enough to
-// wonder about: on a quick link the footer is in before it would.
-export function Sending() {
+// wonder about: on a quick link the footer is in before it would. Once the
+// server has said it has the send, it is sent, though its copy is not in yet.
+export function Sending({ acked = false }: { acked?: boolean }) {
   return (
     <div className="text-muted-foreground flex items-center gap-1.5 text-[13px]">
-      <span className="px-1 py-0.5 [animation:fadeIn_0.18s_ease-out_0.8s_both]">Sending…</span>
+      <span className="px-1 py-0.5 [animation:fadeIn_0.18s_ease-out_0.8s_both]">{acked ? "Sent" : "Sending…"}</span>
     </div>
   );
 }

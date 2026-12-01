@@ -2182,9 +2182,11 @@ describe("a new thread's first message", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
 
-    // The thread exists, but its state has not attached yet.
+    // The thread exists, but its state has not attached yet. The server has
+    // the message, so it is no longer sending.
     expect(screen.getByText("read this")).toBeTruthy();
     expect(screen.queryByText("Attaching to thread…")).toBeNull();
+    expect(screen.getByText("Sent")).toBeTruthy();
 
     const [, , commandId] = command.mock.calls.find(([name]) => name === "create_thread")!;
     await act(async () =>

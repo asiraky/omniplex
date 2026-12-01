@@ -6,12 +6,12 @@ import { sendKey, sendRow, type LocalSend } from "~/rows";
 
 import { Button } from "~/components/ui/button";
 
-import { loadQueuedCard } from "./loadQueuedCard";
+import { loadQueuedCard, queuedCardModule } from "./loadQueuedCard";
 
 // Most threads never queue anything, so the card and its editor stay out of
 // the initial bundle. A prompt only queues behind a running turn, so the turn
 // starting fetches them, and the card is not a round trip late on 4G.
-const QueuedCard = lazy(() => loadQueuedCard().then((m) => ({ default: m.QueuedCard })));
+const QueuedCard = lazy(queuedCardModule);
 
 const NO_SENDS: readonly LocalSend[] = [];
 

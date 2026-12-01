@@ -371,7 +371,7 @@ export function ThreadDraft({
     <div className="flex min-h-0 flex-1 flex-col">
       {sent ? (
         // Where the thread's transcript will have it, at the foot of the view.
-        <SentPrompts sends={[sent]} threadId="" className="pb-6" />
+        <SentPrompts sends={[sent]} threadId="" className="justify-end pb-6" />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center px-4 pb-6 text-center">
           <DraftHero
