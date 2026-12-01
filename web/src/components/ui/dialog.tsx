@@ -6,6 +6,7 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { useBackDismiss } from "~/lib/history"
 import { escapeUnlessComposing } from "~/lib/ime"
+import { keepOpenForToasts } from "~/lib/toast"
 import { cn } from "~/lib/utils"
 import { Button } from "~/components/ui/button"
 
@@ -73,6 +74,7 @@ function DialogContent({
   showCloseButton = true,
   fullscreenOnMobile = false,
   onEscapeKeyDown,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -97,6 +99,7 @@ function DialogContent({
         )}
         {...props}
         onEscapeKeyDown={escapeUnlessComposing(onEscapeKeyDown)}
+        onInteractOutside={keepOpenForToasts(onInteractOutside)}
       >
         {children}
         {showCloseButton && (

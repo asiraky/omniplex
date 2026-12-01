@@ -11,20 +11,66 @@ import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { useTheme } from "~/lib/theme"
 
 /**
- * Sonner will not start a swipe while any text on the page is selected: it
- * reads a selection as the user picking out the toast's words. With the toast
- * itself unselectable (index.css), a selection left anywhere else, a line of
- * the transcript copied a minute ago, would make every drag on a toast do
- * nothing. Pressing a toast is not a selection gesture, so it clears one, as a
- * press on any ordinary text would. A press on one of its buttons is a click,
- * not a drag, and leaves the selection alone.
+ * How far a press on a toast travels before sonner sees it move. Sonner picks
+ * the swipe's axis from the first pixel or two of movement and ignores the
+ * other axis for the rest of the gesture, so a thumb that wobbles sideways
+ * before sweeping up locked to "sideways", moved a few pixels, and snapped
+ * back. Holding the first few moves back makes the axis the gesture's own.
  */
-function clearSelectionForSwipe(event: Pick<PointerEvent, "target">) {
-  if (!(event.target instanceof Element)) return
-  if (!event.target.closest("[data-sonner-toast]")) return
-  if (event.target.closest("button")) return
-  const selection = window.getSelection()
-  if (selection && selection.toString().length > 0) selection.removeAllRanges()
+const AXIS_SLOP_PX = 10
+
+/** A primary press on the body of a toast that can be swiped away. */
+function toastPress(e: PointerEvent): boolean {
+  if (e.button !== 0 || !(e.target instanceof Element)) return false
+  const toast = e.target.closest("[data-sonner-toast]")
+  if (!toast || toast.getAttribute("data-dismissible") === "false") return false
+  // A press on one of its buttons is a click, which sonner never swipes.
+  return !e.target.closest("button")
+}
+
+/**
+ * Pressing a toast starts a swipe, and these listeners clear its way. They
+ * capture on the document, so each runs before sonner's own handlers, which
+ * React attaches further down at the app root.
+ */
+function useSwipeGuard() {
+  useEffect(() => {
+    const starts = new Map<number, { x: number; y: number }>()
+
+    const down = (e: PointerEvent) => {
+      if (!toastPress(e)) return
+      starts.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      // Sonner drops every move while any text on the page is selected,
+      // reading it as someone picking out the toast's words. The toast's own
+      // text cannot be selected (index.css), so a selection here is a stale
+      // one elsewhere, and a press on ordinary text would clear it too.
+      const selection = window.getSelection()
+      if (selection && selection.toString().length > 0) selection.removeAllRanges()
+    }
+
+    const move = (e: PointerEvent) => {
+      const start = starts.get(e.pointerId)
+      if (!start) return
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < AXIS_SLOP_PX) {
+        e.stopPropagation()
+        return
+      }
+      starts.delete(e.pointerId)
+    }
+
+    const end = (e: PointerEvent) => starts.delete(e.pointerId)
+
+    document.addEventListener("pointerdown", down, true)
+    document.addEventListener("pointermove", move, true)
+    document.addEventListener("pointerup", end, true)
+    document.addEventListener("pointercancel", end, true)
+    return () => {
+      document.removeEventListener("pointerdown", down, true)
+      document.removeEventListener("pointermove", move, true)
+      document.removeEventListener("pointerup", end, true)
+      document.removeEventListener("pointercancel", end, true)
+    }
+  }, [])
 }
 
 const Toaster = ({ ...props }: ToasterProps) => {
@@ -32,12 +78,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // instead — same three values, one less dependency.
   const { theme } = useTheme()
 
-  // Capture on the document runs before React's own listener on the root, so
-  // the selection is gone by the time sonner's pointerdown handler looks.
-  useEffect(() => {
-    document.addEventListener("pointerdown", clearSelectionForSwipe, true)
-    return () => document.removeEventListener("pointerdown", clearSelectionForSwipe, true)
-  }, [])
+  useSwipeGuard()
 
   return (
     <Sonner
