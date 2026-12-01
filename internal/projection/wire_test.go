@@ -183,6 +183,7 @@ func TestWireCopyKeepsChildrenOfARunningJob(t *testing.T) {
 
 	// Once the job is over, the call's children go to the drill-down.
 	s.Jobs[0].Status = proto.JobCompleted
+	s.reindex()
 	w = s.WireCopy(0)
 	if got := ids(w.Items); !reflect.DeepEqual(got, []string{"spawn"}) || w.Items[0].ChildrenBefore != WireChildTail+3 {
 		t.Fatalf("items = %v, ChildrenBefore = %d", got, w.Items[0].ChildrenBefore)

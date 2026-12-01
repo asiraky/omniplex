@@ -466,17 +466,20 @@ func TestReopenedJobClearsFinishedAt(t *testing.T) {
 	}
 }
 
-// A live shell alone is not work anyone waits on — a dev server started from
-// the thread runs for as long as it likes — so once the turn is over the thread
-// is the user's again. A subagent or a monitor still holds it in background.
-func TestBackgroundAttentionIgnoresShells(t *testing.T) {
+// Only a running subagent keeps the thread busy once its turn is over. A
+// live shell alone is not work anyone waits on — a dev server runs for as
+// long as it likes — and a monitor sits quiet for half an hour, so the
+// thread is the user's again. A monitor still holds background work the
+// agent must hear about if the process dies, which HoldsBackground keeps.
+func TestBackgroundAttentionIgnoresShellsAndMonitors(t *testing.T) {
 	for _, tc := range []struct {
 		taskType string
 		want     string
+		holds    bool
 	}{
-		{"local_bash", AttentionNeedsPrompt},
-		{"subagent", AttentionBackground},
-		{"monitor", AttentionBackground},
+		{"local_bash", AttentionNeedsPrompt, false},
+		{"subagent", AttentionBackground, true},
+		{"monitor", AttentionNeedsPrompt, true},
 	} {
 		t.Run(tc.taskType, func(t *testing.T) {
 			s := New("s1")
@@ -485,6 +488,9 @@ func TestBackgroundAttentionIgnoresShells(t *testing.T) {
 			s.Apply(event(t, 3, proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t1", StopReason: proto.StopEndTurn}))
 			if got := s.Attention(); got != tc.want {
 				t.Fatalf("attention with a live %s job = %q, want %q", tc.taskType, got, tc.want)
+			}
+			if got := s.LiveJobs().HoldsBackground(); got != tc.holds {
+				t.Fatalf("holds background with a live %s job = %v, want %v", tc.taskType, got, tc.holds)
 			}
 		})
 	}
@@ -1281,7 +1287,7 @@ func TestThreadClosedClearsExtensionStatuses(t *testing.T) {
 // A snapshot stored before statuses existed decodes to an empty list, not
 // null, so a client never has to guard for it.
 func TestFromSnapshotDefaultsExtensionStatuses(t *testing.T) {
-	s, err := FromSnapshot(json.RawMessage(`{"threadId":"s1","seq":3}`))
+	s, err := FromSnapshot(json.RawMessage(`{"snapshotVersion":` + strconv.Itoa(SnapshotVersion) + `,"threadId":"s1","seq":3}`))
 	if err != nil {
 		t.Fatal(err)
 	}

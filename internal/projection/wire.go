@@ -28,25 +28,7 @@ const (
 // a kept item spawned — a spawn card in the transcript finds its job by tool
 // call id — and every ancestor of a kept job, so the roster can nest it.
 func (s *State) WireCopy(maxTop int) *State {
-	out := s.cloneRest()
-	// cloneRest copied Turns, so this touches only the copy. A client never
-	// needs the anchor itself, only whether there is one, nor who started a
-	// turn: that only decides the signals, which are the server's.
-	for i := range out.Turns {
-		out.Turns[i].Rewindable = out.Turns[i].HarnessRef != ""
-		out.Turns[i].HarnessRef = ""
-		out.Turns[i].Origin = ""
-	}
-	// The signal bookkeeping is the server's; the client reads signals off
-	// the thread list.
-	out.RequestSeq, out.RequestAt, out.DoneSeq, out.Failing, out.Asked = 0, 0, 0, false, nil
-	start := 0
-	if maxTop > 0 {
-		start = windowStart(s.Items, len(s.Items), maxTop)
-	}
-	out.ItemsBefore = start
-	out.Items = s.wireItems(start, len(s.Items))
-
+	out := s.wireBase(maxTop)
 	keep := s.jobsSpawnedBy(out.Items)
 	finished := WireFinishedJobs
 	for i := len(s.Jobs) - 1; i >= 0; i-- {
@@ -59,6 +41,32 @@ func (s *State) WireCopy(maxTop int) *State {
 	}
 	out.Jobs = s.keptJobs(keep)
 	out.JobsBefore = len(s.Jobs) - len(out.Jobs)
+	return out
+}
+
+// wireBase is a wire copy of everything but Jobs: Items windowed to maxTop
+// top-level items, and what is kept for the server alone stripped.
+func (s *State) wireBase(maxTop int) *State {
+	out := s.cloneRest()
+	out.SnapshotVersion = 0
+	// cloneRest copied Turns, so this touches only the copy. A client never
+	// needs the anchor itself, only whether there is one, nor who started a
+	// turn: that only decides the signals, which are the server's.
+	for i := range out.Turns {
+		out.Turns[i].Rewindable = out.Turns[i].HarnessRef != ""
+		out.Turns[i].HarnessRef = ""
+		out.Turns[i].Origin = ""
+		out.Turns[i].StartSeq = 0
+	}
+	// The signal bookkeeping is the server's; the client reads signals off
+	// the thread list.
+	out.RequestSeq, out.RequestAt, out.DoneSeq, out.Failing, out.Asked = 0, 0, 0, false, nil
+	start := 0
+	if maxTop > 0 {
+		start = windowStart(s.Items, len(s.Items), maxTop)
+	}
+	out.ItemsBefore = start
+	out.Items = s.wireItems(start, len(s.Items))
 	return out
 }
 
@@ -274,9 +282,7 @@ func (s *State) jobsSpawnedBy(items []Item) []bool {
 // keptJobs wire-copies the jobs keep marks, adding every ancestor of each so a
 // nested job never arrives without the jobs above it. Order is s.Jobs's.
 func (s *State) keptJobs(keep []bool) []Job {
-	if s.jobIndex == nil {
-		s.reindexJobs()
-	}
+	s.indexJobs()
 	// walked marks a job whose ancestors are all kept already, so each chain
 	// is climbed once and a cycle cannot loop.
 	walked := make([]bool, len(s.Jobs))
