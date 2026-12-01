@@ -915,6 +915,38 @@ describe("composer drafts", () => {
   };
   const commandIdOf = (call: unknown[]) => call[2] as string;
 
+  it("shows the sent message in the thread as the composer clears, then hands it to the server's copy", async () => {
+    let ack!: () => void;
+    command.mockImplementation((name: string) =>
+      name === "prompt" ? new Promise((resolve) => (ack = () => resolve({}))) : Promise.resolve({} as any),
+    );
+    await boot();
+    await open("a");
+
+    await send("hello");
+
+    // Nothing back from the server yet: the bubble is the outbox's.
+    expect(composer().value).toBe("");
+    const bubble = document.querySelector<HTMLElement>('[data-msg-id^="cmd:"]')!;
+    expect(bubble.textContent).toContain("hello");
+    expect(screen.getByText("Sending…")).toBeTruthy();
+
+    const [call] = promptsSent();
+    await act(async () => {
+      ack();
+      events.onState("a", {
+        ...state("a", "default"),
+        items: [
+          { id: "prompt:t1", kind: "message", role: "user", contentKind: "text", text: "hello", commandId: commandIdOf(call) },
+        ],
+      });
+    });
+
+    expect(document.querySelectorAll('[data-msg-id^="cmd:"]')).toHaveLength(1);
+    expect(document.querySelector('[data-msg-id^="cmd:"]')).toBe(bubble);
+    expect(screen.queryByText("Sending…")).toBeNull();
+  });
+
   it("puts a message that failed back in the composer, and retries it under the same id", async () => {
     let refuse = true;
     command.mockImplementation(async (name: string) => {
@@ -1964,7 +1996,11 @@ describe("a new thread's first message", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
 
-    expect(command).toHaveBeenCalledWith("create_thread", expect.objectContaining({ text: "" }));
+    expect(command).toHaveBeenCalledWith(
+      "create_thread",
+      expect.objectContaining({ text: "" }),
+      expect.any(String),
+    );
     expect(uploadStaged).toHaveBeenCalledWith("fresh", report, expect.anything());
     await waitFor(() =>
       expect(promptsSent()).toEqual([
@@ -2018,8 +2054,31 @@ describe("a new thread's first message", () => {
     expect(command).toHaveBeenCalledWith(
       "create_thread",
       expect.objectContaining({ text: "read this" }),
+      expect.any(String),
     );
     expect(promptsSent()).toEqual([]);
+  });
+
+  it("shows the message while the thread starts, and puts it back in the composer if it does not", async () => {
+    await start();
+    let refuse!: (e: Error) => void;
+    command.mockImplementation((name: string) =>
+      name === "create_thread"
+        ? new Promise((_, reject) => (refuse = reject))
+        : Promise.resolve({} as any),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByText("read this")).toBeTruthy();
+    expect(screen.getByText("Sending…")).toBeTruthy();
+
+    await act(async () => refuse(new Error("no harness")));
+
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("read this");
+    expect(screen.queryByText("Sending…")).toBeNull();
   });
 
   it("schedules: starts the thread empty and opens the schedule with the message", async () => {
@@ -2033,7 +2092,11 @@ describe("a new thread's first message", () => {
     });
     await act(async () => events.onState("fresh", state("fresh", "default")));
 
-    expect(command).toHaveBeenCalledWith("create_thread", expect.objectContaining({ text: "" }));
+    expect(command).toHaveBeenCalledWith(
+      "create_thread",
+      expect.objectContaining({ text: "" }),
+      expect.any(String),
+    );
     expect(await screen.findByRole("dialog", { name: "Schedule message" })).toBeTruthy();
     expect(promptsSent()).toEqual([]);
   });

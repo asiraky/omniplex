@@ -78,6 +78,9 @@ export interface Item {
   text?: string;
   /** Images on a user message. */
   images?: PromptImage[];
+  /** On a user message: the client command that sent it, which is what the
+      sender's own drawing of it (the outbox) is matched against. */
+  commandId?: string;
   toolKind?: ToolKind;
   title?: string;
   /** A tool's status; for a card "pending" until answered, then its result;
@@ -638,6 +641,8 @@ export interface QueuedPrompt {
       after a restart or a start it refused, so a prompt they may have
       forgotten does not fire on its own. Never sent while held. */
   held?: boolean;
+  /** The client command that sent it, if a client did. */
+  commandId?: string;
 }
 
 /** How a prompt sent mid-turn reaches the harness: read into the running turn

@@ -466,6 +466,41 @@ describe("a queued prompt starting", () => {
   });
 });
 
+// Mirrors TestPromptItemCarriesItsCommandID in internal/projection: the
+// user's message names the send that made it however it reached the
+// transcript, so the sender's own drawing of it can hand over.
+describe("the command a prompt came from", () => {
+  const cmd = (s: ThreadState, id: string) => s.items.find((it) => it.id === id)?.commandId;
+
+  it("rides from the event, or the queue entry, onto the prompt", () => {
+    let s = emptyState("s1");
+    s = applyEvent(s, ev(1, "turn.started", { turnId: "t1", prompt: "go", commandId: "c1" }));
+    expect(cmd(s, "prompt:t1")).toBe("c1");
+
+    s = applyEvent(s, ev(2, "prompt.queued", { queueId: "q1", prompt: "steer", commandId: "c2" }));
+    s = applyEvent(s, ev(3, "prompt.queued", { queueId: "q2", prompt: "later", commandId: "c3" }));
+    s = applyEvent(s, ev(4, "prompt.queued", { queueId: "q3", prompt: "own", commandId: "c4" }));
+    expect(s.queuedPrompts.map((q) => q.commandId)).toEqual(["c2", "c3", "c4"]);
+
+    s = applyEvent(s, ev(5, "prompt.injected", { queueId: "q1", turnId: "t1" }));
+    expect(cmd(s, "prompt:q1")).toBe("c2");
+    s = applyEvent(s, ev(6, "turn.finished", { turnId: "t1", stopReason: "end_turn" }));
+
+    s = applyEvent(s, ev(7, "turn.started", { turnId: "t2", prompt: "later", queueId: "q2" }));
+    expect(cmd(s, "prompt:t2")).toBe("c3");
+    s = applyEvent(s, ev(8, "turn.finished", { turnId: "t2", stopReason: "end_turn" }));
+
+    // A turn that names its own wins over the entry's.
+    s = applyEvent(s, ev(9, "turn.started", { turnId: "t3", prompt: "own", queueId: "q3", commandId: "c9" }));
+    expect(cmd(s, "prompt:t3")).toBe("c9");
+    s = applyEvent(s, ev(10, "turn.finished", { turnId: "t3", stopReason: "end_turn" }));
+
+    // Nobody sent a scheduled prompt.
+    s = applyEvent(s, ev(11, "turn.started", { turnId: "t4", prompt: "scheduled" }));
+    expect(cmd(s, "prompt:t4")).toBeUndefined();
+  });
+});
+
 describe("a sent prompt", () => {
   it("is marked sent only once the harness takes it, and a late prompt.sent changes nothing", () => {
     let s = emptyState("s1");

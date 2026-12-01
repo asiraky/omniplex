@@ -5,8 +5,9 @@ import { SPEAK_ROOT_ATTR } from "~/lib/speechAttrs";
 import { splitMentions } from "~/lib/threadMentions";
 import { cn } from "~/lib/utils";
 import type { Item } from "~/protocol";
+import { promptKey, type LocalSend } from "~/rows";
 
-import { PromptFiles, PromptImages, type OpenArtefact } from "./Attachments";
+import { PromptFiles, PromptImages, sentAttachments, type OpenArtefact } from "./Attachments";
 import { FIND_TEXT_ATTR, useRevealOpen } from "./findReveal";
 import { MessageMeta } from "./MessageMeta";
 import { ThreadPill } from "./ThreadPill";
@@ -29,23 +30,32 @@ const COLLAPSED_USER_MESSAGE_MASK = `linear-gradient(to bottom, black calc(100% 
 // an overlay: it needs no knowledge of the bubble's colour, so it works in both
 // themes for free. Expanded state is per-message and never persisted —
 // reopening the thread starts collapsed again.
+//
+// `sent` is the send this prompt is while it is only this client's: drawn
+// from the outbox until the server's copy, keyed the same, takes the node
+// over. Until then it is nothing to act on, so its footer only says it is on
+// its way.
 export function UserMessage({
   item,
   threadId,
   artefacts,
   onOpenArtefact,
+  sent,
 }: {
   item: Item;
   threadId: string;
   artefacts: Artefact[];
   onOpenArtefact?: OpenArtefact;
+  sent?: LocalSend;
 }) {
   // The threads it names come back out of the text as pills: the ones the
   // composer appended under the bubble, any among the words in place.
-  const { text, files, parts, mentions } = useMemo(() => {
+  const { text, files: written, parts, mentions } = useMemo(() => {
     const attached = parseAttachedFiles(item.text ?? "");
     return { ...attached, ...splitMentions(attached.text) };
   }, [item.text]);
+  const local = useMemo(() => (sent ? sentAttachments(sent.attachments) : undefined), [sent]);
+  const files = local?.files ?? written;
   const shown = parts.length > 0;
   // Unclamped when find in thread jumps here, or the match could sit under
   // the fade.
@@ -89,12 +99,12 @@ export function UserMessage({
   };
 
   return (
-    <div ref={wrapRef} data-msg-id={item.id} data-item-id={item.id} className="group fade-in flex flex-col items-end">
+    <div ref={wrapRef} data-msg-id={promptKey(item)} data-item-id={item.id} className="group fade-in flex flex-col items-end">
       {item.images && item.images.length > 0 && (
-        <PromptImages threadId={threadId} images={item.images} />
+        <PromptImages threadId={threadId} images={item.images} previews={local?.previews} />
       )}
       {files.length > 0 && (
-        <PromptFiles files={files} artefacts={artefacts} onOpen={onOpenArtefact} />
+        <PromptFiles files={files} artefacts={artefacts} onOpen={local ? undefined : onOpenArtefact} />
       )}
       {/* An attachment-only message has no bubble to draw: an empty one reads
           as a message that failed to arrive. */}
@@ -141,7 +151,18 @@ export function UserMessage({
         </button>
       )}
       {/* Read-aloud reads the bubble; an attachment-only message has none. */}
-      <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />
+      {sent ? <Sending /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
+    </div>
+  );
+}
+
+// In the footer's place, at its height, so the server's copy swapping the
+// real footer in moves nothing. Only shows once a send is slow enough to
+// wonder about: on a quick link the footer is in before it would.
+export function Sending() {
+  return (
+    <div className="text-muted-foreground flex items-center gap-1.5 text-[13px]">
+      <span className="px-1 py-0.5 [animation:fadeIn_0.18s_ease-out_0.8s_both]">Sending…</span>
     </div>
   );
 }

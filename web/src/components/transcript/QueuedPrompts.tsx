@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from "react";
 
 import type { Artefact } from "~/lib/artefacts";
 import type { QueuedPrompt } from "~/protocol";
+import { sendRow, type LocalSend } from "~/rows";
 
 import { Button } from "~/components/ui/button";
 
@@ -10,12 +11,24 @@ import { Button } from "~/components/ui/button";
 // starting fetches them, and the card is not a round trip late on 4G.
 const loadQueuedCard = () => import("./QueuedCard");
 const QueuedCard = lazy(() => loadQueuedCard().then((m) => ({ default: m.QueuedCard })));
+/** For a view about to send into a thread that will queue it: a new thread's
+    first message waits in the queue while its harness starts. */
+export const preloadQueuedCard = () => void loadQueuedCard();
+
+const NO_SENDS: readonly LocalSend[] = [];
+
+// The key a queued prompt draws under: its send's when a client sent it, so
+// the card this client drew for the send before the server had it is the one
+// the server's entry takes over.
+const cardKey = (q: { queueId?: string; commandId?: string }) => (q.commandId ? `cmd:${q.commandId}` : q.queueId);
 
 // The tail of the transcript: what is waiting to run, with the way to let a
 // held queue go above it. Rendered whether or not anything is queued, since
 // it remembers the edits in progress across the queue emptying.
 export function QueuedPrompts({
   queued,
+  sending = NO_SENDS,
+  provisioning = false,
   threadId,
   artefacts,
   heldFor,
@@ -28,6 +41,11 @@ export function QueuedPrompts({
   onEditLost,
 }: {
   queued: QueuedPrompt[];
+  /** Sent from here into a thread that will queue them, not yet echoed:
+      drawn after the server's entries, in the order they went. */
+  sending?: readonly LocalSend[];
+  /** The thread is still being set up, and what is sent to it queues. */
+  provisioning?: boolean;
   threadId: string;
   artefacts: Artefact[];
   /** What a usage limit holds each prompt for, if it does. */
@@ -41,31 +59,66 @@ export function QueuedPrompts({
   onEditLost?: (text: string) => void;
 }) {
   const track = useUnsavedEdits(queued, onEditLost);
+  const warm = busy || provisioning || sending.length > 0;
   useEffect(() => {
-    if (busy) void loadQueuedCard();
-  }, [busy]);
+    if (warm) void loadQueuedCard();
+  }, [warm]);
   return (
     <>
       {queued.some((q) => q.held) && <ResumeQueue onResume={() => onResume?.()} />}
       <Suspense fallback={null}>
-        {queued.map((q) => (
-          <QueuedCard
-            key={q.queueId}
-            queued={q}
-            threadId={threadId}
-            artefacts={artefacts}
-            limitHeld={heldFor?.(q)}
-            busy={busy}
-            steers={steers}
-            onDequeue={(id) => onDequeue?.(id)}
-            onEdit={(id, prompt) => onEdit?.(id, prompt) ?? false}
-            onSend={(id) => onSend?.(id)}
-            onUnsaved={(text) => track(q.queueId, text)}
-          />
-        ))}
+        {/* One list, so a send keeps its card when the server's copy of it
+            takes its place: React matches keys within a list, not across two. */}
+        {[
+          ...queued.map((q) => (
+            <QueuedCard
+              key={cardKey(q)}
+              queued={q}
+              threadId={threadId}
+              artefacts={artefacts}
+              limitHeld={heldFor?.(q)}
+              busy={busy}
+              steers={steers}
+              onDequeue={(id) => onDequeue?.(id)}
+              onEdit={(id, prompt) => onEdit?.(id, prompt) ?? false}
+              onSend={(id) => onSend?.(id)}
+              onUnsaved={(text) => track(q.queueId, text)}
+            />
+          )),
+          ...sending.map((s) => (
+            <QueuedCard
+              key={cardKey(s)}
+              queued={sentQueued(s)}
+              sent={s}
+              threadId={threadId}
+              artefacts={artefacts}
+              busy={busy}
+              steers={steers}
+              onDequeue={noop}
+              onEdit={refuse}
+              onSend={noop}
+            />
+          )),
+        ]}
       </Suspense>
     </>
   );
+}
+
+const noop = () => {};
+const refuse = () => false;
+
+const sentQueuedOf = new WeakMap<LocalSend, QueuedPrompt>();
+
+// A send as the queued prompt it will become, as far as it is known: the same
+// object for the same send, so the card draws it once.
+function sentQueued(s: LocalSend): QueuedPrompt {
+  let q = sentQueuedOf.get(s);
+  if (!q) {
+    q = { queueId: "", prompt: s.text, images: sendRow(s).item.images, commandId: s.commandId };
+    sentQueuedOf.set(s, q);
+  }
+  return q;
 }
 
 // Above the queue when the server is holding it, after a restart or a start

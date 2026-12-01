@@ -2,7 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import type { Item, Turn } from "./protocol";
 import { makeArtefact } from "./test/artefact";
-import { buildRows, foldLabel, formatDuration, reuseRows, rowTurnID, summarise, type Row } from "./rows";
+import {
+  buildRows,
+  foldLabel,
+  formatDuration,
+  reuseRows,
+  rowKey,
+  rowTurnID,
+  sendRow,
+  summarise,
+  type LocalSend,
+  type Row,
+} from "./rows";
 
 let n = 0;
 function tool(over: Partial<Item> = {}): Item {
@@ -547,5 +558,56 @@ describe("buildRows with inline pages", () => {
       "turn",
     );
     expect(shape(rows)).toEqual(["message:user", "artefacts(a@1,b@1)", "message:agent"]);
+  });
+});
+
+describe("a sent prompt before and after the server's copy lands", () => {
+  const sent = (over: Partial<LocalSend> = {}): LocalSend => ({
+    commandId: "c1",
+    text: "hello",
+    attachments: [],
+    status: "pending",
+    ...over,
+  });
+
+  it("keys the local bubble and the server's prompt the same, so the row is handed over", () => {
+    const local = sendRow(sent());
+    const [server] = buildRows([prompt("hello", { id: "prompt:t2", commandId: "c1" })], [], "idle");
+    expect(rowKey(server)).toBe(rowKey(local));
+  });
+
+  it("keys a prompt from no command by its own id", () => {
+    const [server] = buildRows([prompt("hello", { id: "prompt:t2" })], [], "idle");
+    expect(rowKey(server)).toBe("prompt:t2");
+  });
+
+  it("draws only the attachments that went to the store as images on the bubble", () => {
+    const row = sendRow(
+      sent({
+        attachments: [
+          { key: "k1", name: "a.png", kind: "image", previewUrl: "", status: "ready", id: "img1", mediaType: "image/png" },
+          { key: "k2", name: "r.txt", kind: "file", previewUrl: "", status: "ready", artefactId: "art1" },
+          { key: "k3", name: "d.pdf", kind: "file", previewUrl: "", status: "ready", id: "pdf1", mediaType: "application/pdf" },
+        ],
+      }),
+    );
+    expect(row.item.images).toEqual([
+      { id: "img1", mediaType: "image/png" },
+      { id: "pdf1", mediaType: "application/pdf" },
+    ]);
+  });
+
+  it("keeps the same row for the same send across rebuilds", () => {
+    const s = sent();
+    const before = [sendRow(s)];
+    expect(reuseRows(before, [sendRow(s)])[0]).toBe(before[0]);
+  });
+
+  it("gives a new row when the send changes, as when it is acked", () => {
+    const s = sent();
+    const before = [sendRow(s)];
+    const after = reuseRows(before, [sendRow({ ...s, status: "acked" })]);
+    expect(after[0]).not.toBe(before[0]);
+    expect(rowKey(after[0])).toBe(rowKey(before[0]));
   });
 });

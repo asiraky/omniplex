@@ -5,6 +5,7 @@ import type { Artefact } from "~/lib/artefacts";
 import { SPEAK_ROOT_ATTR } from "~/lib/speechAttrs";
 import { cn } from "~/lib/utils";
 import type { Item } from "~/protocol";
+import type { LocalSend } from "~/rows";
 import { useSmoothText } from "~/useSmoothText";
 
 import type { OpenArtefact } from "./Attachments";
@@ -22,6 +23,7 @@ export function Message({
   recovered,
   artefacts,
   onOpenArtefact,
+  sent,
 }: {
   item: Item;
   threadId: string;
@@ -29,6 +31,8 @@ export function Message({
   recovered?: Recovered;
   artefacts: Artefact[];
   onOpenArtefact?: OpenArtefact;
+  /** A prompt this client sent, drawn before the server's copy exists. */
+  sent?: LocalSend;
 }) {
   // Paced reveal, so a harness that delivers a line at a time still reads as
   // continuous output. Inactive messages render whole.
@@ -62,6 +66,7 @@ export function Message({
         threadId={threadId}
         artefacts={artefacts}
         onOpenArtefact={onOpenArtefact}
+        sent={sent}
       />
     );
   }
