@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
 )
 
@@ -316,7 +317,7 @@ func TestAMessageSentWhileTheWorkspaceIsPreparedRunsWhenTheAgentStarts(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Prompt(context.Background(), "fix the login page", nil)
+	res, err := a.Prompt(context.Background(), "fix the login page", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatalf("a message to a thread being prepared was refused: %v", err)
 	}

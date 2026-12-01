@@ -102,3 +102,43 @@ func TestDiscardedSteerIsSuppressed(t *testing.T) {
 		t.Fatalf("suppress=%v turnID=%q after the result", s.suppress, s.turnID)
 	}
 }
+
+// A message the CLI enqueued by itself wakes it with a turn of its own. Its
+// SDK origin says what woke it, and the turn it opens is that; a turn with
+// nothing said, or the one after, is a plain wakeup.
+func TestSelfStartedTurnTakesTheWakingMessagesOrigin(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		origin any
+		want   string
+	}{
+		{"background task", map[string]any{"kind": "task-notification"}, proto.OriginTask},
+		{"scheduled task", map[string]any{"kind": "task-notification", "subkind": "scheduled-trigger"}, proto.OriginScheduled},
+		{"auto-continuation", map[string]any{"kind": "auto-continuation"}, proto.OriginRecovery},
+		{"anything else", map[string]any{"kind": "channel", "server": "x"}, proto.OriginWakeup},
+		{"nothing said", nil, proto.OriginWakeup},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newTestSession()
+			msg := replay(t, "internal-1", "<task-notification>done</task-notification>")
+			if c.origin != nil {
+				msg["origin"] = c.origin
+			}
+			s.handleSDKMessage(rawSDK(t, msg))
+			if got := drainEvents(s); len(got) != 0 {
+				t.Fatalf("the replay alone emitted %+v", got)
+			}
+			s.ensureTurn()
+			got := drainEvents(s)
+			if len(got) != 1 || got[0].Payload.(proto.TurnStartedPayload).Origin != c.want {
+				t.Fatalf("events = %+v, want a turn.started from %s", got, c.want)
+			}
+
+			s.turnID = ""
+			s.ensureTurn()
+			if got := drainEvents(s); got[0].Payload.(proto.TurnStartedPayload).Origin != proto.OriginWakeup {
+				t.Fatalf("the next turn = %+v, want a wakeup", got)
+			}
+		})
+	}
+}

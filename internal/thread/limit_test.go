@@ -15,13 +15,13 @@ import (
 func hitLimit(t *testing.T, a *Actor, th *fakeThread, resetAt int64, queue string) string {
 	t.Helper()
 	ctx := context.Background()
-	res, err := a.Prompt(ctx, "work", nil)
+	res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-th.prompts
 	if queue != "" {
-		if q, err := a.Prompt(ctx, queue, nil); err != nil || !q.Queued() {
+		if q, err := a.Prompt(ctx, queue, nil, proto.OriginHuman); err != nil || !q.Queued() {
 			t.Fatalf("queue %q = %+v, %v", queue, q, err)
 		}
 	}
@@ -115,7 +115,7 @@ func TestLimitWithoutAUsableResetArmsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, fa, _ := newTestActor(t)
 			ctx := context.Background()
-			res, err := a.Prompt(ctx, "work", nil)
+			res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestManualSendReleasesTheHoldAndCancelsTheContinuation(t *testing.T) {
 	ctx := context.Background()
 	th := fa.thread()
 	turn := hitLimit(t, a, th, time.Now().Add(time.Hour).UnixMilli(), "after")
-	res, err := a.Prompt(ctx, "by hand", nil)
+	res, err := a.Prompt(ctx, "by hand", nil, proto.OriginHuman)
 	if err != nil || res.Queued() {
 		t.Fatalf("manual send = %+v, %v; want it started", res, err)
 	}
@@ -314,7 +314,7 @@ func TestStopBeforeALateLimitFinishArmsNothing(t *testing.T) {
 	a, fa, _ := newTestActor(t)
 	ctx := context.Background()
 	th := fa.thread()
-	res, err := a.Prompt(ctx, "work", nil)
+	res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestHandSendBehindASettingsChangeIsNotHeld(t *testing.T) {
 	switched := make(chan error, 1)
 	go func() { switched <- a.SetMode(ctx, "acceptEdits") }()
 	<-asked
-	if res, err := a.Prompt(ctx, "by hand", nil); err != nil || !res.Queued() {
+	if res, err := a.Prompt(ctx, "by hand", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("send during SetMode = %+v, %v; want it queued", res, err)
 	}
 	close(release)
@@ -388,7 +388,7 @@ func TestHandSendBehindASettingsChangeGoesAheadOfASchedule(t *testing.T) {
 	switched := make(chan error, 1)
 	go func() { switched <- a.SetMode(ctx, "acceptEdits") }()
 	<-asked
-	if res, err := a.Prompt(ctx, "by hand", nil); err != nil || !res.Queued() {
+	if res, err := a.Prompt(ctx, "by hand", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("send during SetMode = %+v, %v; want it queued", res, err)
 	}
 	p := scheduleInput("mine")
@@ -439,7 +439,7 @@ func TestBackFillThatArmsNothing(t *testing.T) {
 		{"the thread moved on", func(t *testing.T, a *Actor, th *fakeThread) (string, int) {
 			turn := hitLimit(t, a, th, 0, "")
 			ctx := context.Background()
-			res, err := a.Prompt(ctx, "by hand", nil)
+			res, err := a.Prompt(ctx, "by hand", nil, proto.OriginHuman)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -450,7 +450,7 @@ func TestBackFillThatArmsNothing(t *testing.T) {
 		}, hour},
 		{"not a limit", func(t *testing.T, a *Actor, th *fakeThread) (string, int) {
 			ctx := context.Background()
-			res, err := a.Prompt(ctx, "work", nil)
+			res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 			if err != nil {
 				t.Fatal(err)
 			}

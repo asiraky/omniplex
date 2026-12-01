@@ -44,13 +44,13 @@ func TestStopKillsAHarnessThatIgnoresIt(t *testing.T) {
 	actor, fa, st := newTestActorWith(t, &fakeAdapter{cancelGate: gate(t)})
 	ctx := context.Background()
 
-	first, err := actor.Prompt(ctx, "work", nil)
+	first, err := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := fa.thread()
 	<-old.prompts
-	if _, err := actor.Prompt(ctx, "later", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "later", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	old.emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "j1", Kind: proto.JobShell, Status: proto.JobRunning}))
@@ -118,7 +118,7 @@ func TestSecondStopKillsAtOnce(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{cancelGate: gate(t)})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "work", nil)
+	first, _ := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	<-fa.thread().prompts
 	if err := actor.Cancel(quick(t)); err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestKilledHarnessTakesItsStatusesWithIt(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{cancelGate: gate(t)})
 	ctx := context.Background()
 
-	if _, err := actor.Prompt(ctx, "work", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	old := fa.thread()
@@ -179,10 +179,10 @@ func TestStoppedTurnThatEndsInTimeIsNotKilled(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{cancelGate: gate(t)})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "work", nil)
+	first, _ := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	sess := fa.thread()
 	<-sess.prompts
-	if _, err := actor.Prompt(ctx, "later", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "later", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	if err := actor.Cancel(quick(t)); err != nil {
@@ -208,7 +208,7 @@ func TestStoppedTurnThatEndsInTimeIsNotKilled(t *testing.T) {
 		t.Fatalf("the queue behind a stopped turn ran: %+v", in)
 	default:
 	}
-	next, err := actor.Prompt(ctx, "again", nil)
+	next, err := actor.Prompt(ctx, "again", nil, proto.OriginHuman)
 	if err != nil || next.Queued() {
 		t.Fatalf("prompt after the stop = %+v, %v; want a turn on the same harness", next, err)
 	}
@@ -225,7 +225,7 @@ func TestActorServesOtherCommandsWhileAControlCallIsPending(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{modeGate: release, modeAsked: asked})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "work", nil)
+	first, _ := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	sess := fa.thread()
 	<-sess.prompts
 
@@ -285,7 +285,7 @@ func TestSettingTakenByAKilledHarnessIsNotRecorded(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{cancelGate: gate(t), modeGate: release, modeAsked: asked})
 	ctx := context.Background()
 
-	if _, err := actor.Prompt(ctx, "work", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-fa.thread().prompts
@@ -323,7 +323,7 @@ func TestKilledHarnessResumesOnTheNextPrompt(t *testing.T) {
 	}
 	old := fa.thread()
 	old.emit(proto.Emit(proto.ThreadConfigChanged, proto.ThreadConfigChangedPayload{HarnessSessionID: "conv-1"}))
-	if _, err := actor.Prompt(ctx, "work", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-old.prompts
@@ -338,7 +338,7 @@ func TestKilledHarnessResumesOnTheNextPrompt(t *testing.T) {
 
 	// The actor itself has no process to send a prompt to; the manager is
 	// what starts one.
-	if _, err := actor.Prompt(ctx, "direct", nil); !errors.Is(err, ErrNotReady) {
+	if _, err := actor.Prompt(ctx, "direct", nil, proto.OriginHuman); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("prompt to an actor with no process err = %v, want ErrNotReady", err)
 	}
 	again, err := mgr.Get(ctx, actor.ID)
@@ -358,7 +358,7 @@ func TestKilledHarnessResumesOnTheNextPrompt(t *testing.T) {
 	if !o.Resume || o.HarnessSessionID != "conv-1" {
 		t.Fatalf("new harness started with %+v, want a resume of conv-1", o)
 	}
-	res, err := again.Prompt(ctx, "carry on", nil)
+	res, err := again.Prompt(ctx, "carry on", nil, proto.OriginHuman)
 	if err != nil || res.Queued() {
 		t.Fatalf("prompt after resume = %+v, %v", res, err)
 	}
@@ -375,12 +375,12 @@ func TestSteerInFlightIsHeldUntilTheHarnessAnswers(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true, steerGate: release})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "work", nil)
+	first, _ := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	sess := fa.thread()
 	<-sess.prompts
 	steered := make(chan PromptResult, 1)
 	go func() {
-		res, _ := actor.Prompt(ctx, "also", nil)
+		res, _ := actor.Prompt(ctx, "also", nil, proto.OriginHuman)
 		steered <- res
 	}()
 	var queueID string
@@ -429,12 +429,12 @@ func TestSteerRefusedAfterTheTurnEndedStartsTheQueue(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true, steerGate: release, steerRefuse: errors.New("not mid-turn")})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "work", nil)
+	first, _ := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	sess := fa.thread()
 	<-sess.prompts
 	steered := make(chan PromptResult, 1)
 	go func() {
-		res, _ := actor.Prompt(ctx, "also", nil)
+		res, _ := actor.Prompt(ctx, "also", nil, proto.OriginHuman)
 		steered <- res
 	}()
 	waitFor(t, func() bool {
@@ -509,12 +509,12 @@ func TestSteerInFlightReachesTheHarnessBeforeStop(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true, steerGate: release})
 	ctx := context.Background()
 
-	if _, err := actor.Prompt(ctx, "work", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	sess := fa.thread()
 	<-sess.prompts
-	go func() { _, _ = actor.Prompt(ctx, "also", nil) }()
+	go func() { _, _ = actor.Prompt(ctx, "also", nil, proto.OriginHuman) }()
 	waitFor(t, func() bool {
 		state, _ := actor.State(ctx)
 		return len(state.Queued) == 1
@@ -546,7 +546,7 @@ func TestQuestionFromAKilledHarnessIsCancelled(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{cancelGate: gate(t)})
 	ctx := context.Background()
 
-	first, err := actor.Prompt(ctx, "work", nil)
+	first, err := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestPromptWaitsForASettingStillOnItsWay(t *testing.T) {
 	set := command{kind: cmdSetMode, mode: "plan", reply: make(chan cmdResult, 1)}
 	actor.inbox <- set
 	<-asked
-	res, err := actor.Prompt(ctx, "go", nil)
+	res, err := actor.Prompt(ctx, "go", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,17 +616,17 @@ func TestPromptSentAfterStopRunsOnceTheTurnEnds(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true, cancelGate: release})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "work", nil)
+	first, _ := actor.Prompt(ctx, "work", nil, proto.OriginHuman)
 	sess := fa.thread()
 	<-sess.prompts
-	if _, err := actor.Prompt(ctx, "before", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "before", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-sess.prompts
 	if err := actor.Cancel(quick(t)); err != nil {
 		t.Fatal(err)
 	}
-	after, err := actor.Prompt(quick(t), "after", nil)
+	after, err := actor.Prompt(quick(t), "after", nil, proto.OriginHuman)
 	if err != nil || !after.Queued() {
 		t.Fatalf("prompt after Stop = %+v, %v; want it queued", after, err)
 	}

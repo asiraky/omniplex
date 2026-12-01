@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -657,8 +658,10 @@ func TestActorDeltaOrderAcrossItemsIsPreserved(t *testing.T) {
 	var evs []proto.Event
 	waitFor(t, func() bool {
 		evs, _ = st.ReadEvents(ctx, actor.ID, 0, 10000)
-		return len(evs) > 0 && evs[len(evs)-1].Type == proto.TurnFinished
+		return slices.ContainsFunc(evs, func(ev proto.Event) bool { return ev.Type == proto.TurnFinished })
 	})
+	// What the finished turn raises follows it; it is not the harness's.
+	evs = slices.DeleteFunc(evs, func(ev proto.Event) bool { return ev.Type == proto.SignalRaised })
 
 	// The log is the emitted sequence with consecutive same-item deltas
 	// joined, and nothing else changed. thread.created opens the log.

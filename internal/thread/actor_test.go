@@ -115,7 +115,7 @@ func TestViewedInterruptedTurnRecoversWhenActivated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := actor.Prompt(ctx, "keep going", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "keep going", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-first.thread().prompts
@@ -539,7 +539,7 @@ func TestComposerActionReservesTheTurnBeforeCallingHarness(t *testing.T) {
 	if state.Phase != "turn" || len(state.Turns) == 0 || state.Turns[len(state.Turns)-1].Prompt != "/review focus on races" {
 		t.Fatalf("action did not become a canonical turn: %+v", state)
 	}
-	res, err := actor.Prompt(ctx, "must wait", nil)
+	res, err := actor.Prompt(ctx, "must wait", nil, proto.OriginHuman)
 	if err != nil || !res.Queued() {
 		t.Fatalf("concurrent prompt = %+v, %v; want queued", res, err)
 	}
@@ -768,7 +768,7 @@ func TestFirstTurnRunsInAProvisionedWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := a.Prompt(ctx, "first message", nil); err != nil || !res.Queued() {
+	if res, err := a.Prompt(ctx, "first message", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("prompt while provisioning = %+v, %v", res, err)
 	}
 	waitFor(t, func() bool { return fa.thread() != nil })
@@ -817,7 +817,7 @@ func TestClientPromptCarriesItsCommandID(t *testing.T) {
 	actor, fa, st := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
 
-	first, err := actor.PromptWith(ctx, "first", nil, proto.DeliveryDefault, "c1")
+	first, err := actor.PromptWith(ctx, "first", nil, proto.DeliveryDefault, proto.OriginHuman, "c1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,10 +827,10 @@ func TestClientPromptCarriesItsCommandID(t *testing.T) {
 		t.Fatalf("turn.started = %+v, want commandId c1", started)
 	}
 
-	queued, _ := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue, "c2")
-	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault, "c3")
+	queued, _ := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue, proto.OriginHuman, "c2")
+	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault, proto.OriginHuman, "c3")
 	nextInput(t, fa.thread())
-	if _, err := actor.PromptWith(ctx, "nobody's", nil, proto.DeliveryQueue, ""); err != nil {
+	if _, err := actor.PromptWith(ctx, "nobody's", nil, proto.DeliveryQueue, proto.OriginHuman, ""); err != nil {
 		t.Fatal(err)
 	}
 	byQueue := map[string]string{}
@@ -889,7 +889,7 @@ func TestFirstPromptWhilePreparingCarriesItsCommandID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.PromptWith(ctx, "first message", nil, proto.DeliveryDefault, "c1")
+	res, err := a.PromptWith(ctx, "first message", nil, proto.DeliveryDefault, proto.OriginHuman, "c1")
 	if err != nil || !res.Queued() {
 		t.Fatalf("prompt while preparing = %+v, %v", res, err)
 	}
@@ -1303,7 +1303,7 @@ func TestDisconnectIsNotCancel(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	sess := fa.thread()
 
-	res, err := actor.Prompt(context.Background(), "do a thing", nil)
+	res, err := actor.Prompt(context.Background(), "do a thing", nil, proto.OriginHuman)
 	turnID := res.TurnID
 	if err != nil {
 		t.Fatal(err)
@@ -1383,7 +1383,7 @@ func TestResumeFinishesInterruptedTurnAndCancelsPendingPermission(t *testing.T) 
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return actor.Head() >= 1 })
-	if _, err := actor.Prompt(context.Background(), "keep working", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "keep working", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1433,7 +1433,7 @@ func TestResumeContinuesTheInterruptedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return actor.Head() >= 1 })
-	if _, err := actor.Prompt(context.Background(), "do the long thing", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "do the long thing", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-fa.thread().prompts
@@ -1508,7 +1508,7 @@ func TestContinueRestartsWorkAfterTheAutomaticTriesRunOut(t *testing.T) {
 		t.Fatalf("continue on a fresh thread: %v; want ErrNothingToContinue", err)
 	}
 
-	if _, err := actor.Prompt(context.Background(), "start", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-fa.thread().prompts
@@ -1600,7 +1600,7 @@ func TestStartupResumesInterruptedWorkWithoutAnAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return actor.Head() >= 1 })
-	if _, err := actor.Prompt(context.Background(), "long job", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "long job", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-fa.thread().prompts
@@ -1650,7 +1650,7 @@ func TestRepeatedlyInterruptedTurnStopsRecoveringItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return actor.Head() >= 1 })
-	if _, err := actor.Prompt(context.Background(), "start", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-fa.thread().prompts
@@ -1735,7 +1735,7 @@ func TestClosedThreadRemainsAttachableWithoutHarness(t *testing.T) {
 	if !state.Closed || state.Phase != "closed" {
 		t.Fatalf("closed transcript state: closed=%v phase=%q", state.Closed, state.Phase)
 	}
-	if _, err := view.Prompt(context.Background(), "must not run", nil); !errors.Is(err, ErrClosed) {
+	if _, err := view.Prompt(context.Background(), "must not run", nil, proto.OriginHuman); !errors.Is(err, ErrClosed) {
 		t.Fatalf("prompt on closed transcript err=%v; want ErrClosed", err)
 	}
 }
@@ -1855,7 +1855,7 @@ func TestHarnessInitiatedTurnIsTracked(t *testing.T) {
 
 	// The turn is real: a prompt while it runs waits behind it rather than
 	// starting a second one.
-	if res, err := actor.Prompt(ctx, "hello", nil); err != nil || !res.Queued() {
+	if res, err := actor.Prompt(ctx, "hello", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("prompt during harness-initiated turn = %+v, %v; want queued", res, err)
 	}
 
@@ -1891,7 +1891,7 @@ func TestHarnessDeathClosesItsTurnRatherThanLookingLikeARestart(t *testing.T) {
 	actor, fa, st := newTestActor(t)
 	ctx := context.Background()
 
-	res, err := actor.Prompt(ctx, "do the thing", nil)
+	res, err := actor.Prompt(ctx, "do the thing", nil, proto.OriginHuman)
 	turnID := res.TurnID
 	if err != nil {
 		t.Fatal(err)
@@ -1957,7 +1957,7 @@ func TestARefusedPromptKeepsTheAdapterSClassification(t *testing.T) {
 	sess.refuse = &adapter.FailureError{Kind: proto.FailureAuth, Err: errors.New("claude needs you to sign in again")}
 	sess.mu.Unlock()
 
-	if _, err := actor.Prompt(ctx, "do the thing", nil); err == nil {
+	if _, err := actor.Prompt(ctx, "do the thing", nil, proto.OriginHuman); err == nil {
 		t.Fatal("the refused prompt reported success")
 	}
 
@@ -2138,13 +2138,13 @@ func TestPromptQueuesBehindRunningTurn(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
 
-	first, err := actor.Prompt(ctx, "first", nil)
+	first, err := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	if err != nil || first.Queued() {
 		t.Fatalf("first prompt = %+v, %v", first, err)
 	}
 	<-fa.thread().prompts
 
-	second, err := actor.Prompt(ctx, "second", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}})
+	second, err := actor.Prompt(ctx, "second", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.OriginHuman)
 	if err != nil || !second.Queued() {
 		t.Fatalf("second prompt = %+v, %v; want queued", second, err)
 	}
@@ -2170,9 +2170,9 @@ func TestDequeuePromptTakesItBack(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	<-fa.thread().prompts
-	queued, _ := actor.Prompt(ctx, "later", nil)
+	queued, _ := actor.Prompt(ctx, "later", nil, proto.OriginHuman)
 	if err := actor.DequeuePrompt(ctx, queued.QueueID); err != nil {
 		t.Fatal(err)
 	}
@@ -2201,9 +2201,9 @@ func TestCancelDropsQueuedPrompts(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	<-fa.thread().prompts
-	if _, err := actor.Prompt(ctx, "later", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "later", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	if err := actor.Cancel(ctx); err != nil {
@@ -2235,7 +2235,7 @@ func TestQueuedPromptWaitsForRestartRecovery(t *testing.T) {
 		t.Fatalf("queue after restart = %+v, want the queued prompt held", s.Queued)
 	}
 
-	behind, err := r.actor.Prompt(ctx, "behind", nil)
+	behind, err := r.actor.Prompt(ctx, "behind", nil, proto.OriginHuman)
 	if err != nil || !behind.Queued() {
 		t.Fatalf("prompt during the continuation = %+v, %v", behind, err)
 	}
@@ -2275,7 +2275,7 @@ func TestNewMessageReleasesHeldQueue(t *testing.T) {
 		return s.Phase == "idle"
 	})
 
-	fresh, err := r.actor.Prompt(ctx, "fresh", nil)
+	fresh, err := r.actor.Prompt(ctx, "fresh", nil, proto.OriginHuman)
 	if err != nil || fresh.Queued() {
 		t.Fatalf("prompt into an idle thread = %+v, %v", fresh, err)
 	}
@@ -2297,7 +2297,7 @@ func TestNewMessageReleasesHeldQueue(t *testing.T) {
 func TestSendQueuedPromptStartsTurnWhenIdle(t *testing.T) {
 	r := restartWithQueue(t, &fakeAdapter{})
 	ctx := context.Background()
-	behind, _ := r.actor.Prompt(ctx, "behind", nil)
+	behind, _ := r.actor.Prompt(ctx, "behind", nil, proto.OriginHuman)
 	r.fa.thread().emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: r.continuation, StopReason: proto.StopEndTurn}))
 	waitFor(t, func() bool {
 		s, _ := r.actor.State(ctx)
@@ -2343,11 +2343,11 @@ func restartWithQueue(t *testing.T, fa *fakeAdapter) restarted {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return actor.Head() >= 1 })
-	if _, err := actor.Prompt(context.Background(), "start", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	nextInput(t, fa.thread())
-	if res, err := actor.PromptWith(context.Background(), "after", nil, proto.DeliveryQueue, ""); err != nil || !res.Queued() {
+	if res, err := actor.PromptWith(context.Background(), "after", nil, proto.DeliveryQueue, proto.OriginHuman, ""); err != nil || !res.Queued() {
 		t.Fatalf("queued prompt = %+v, %v", res, err)
 	}
 	id := actor.ID
@@ -2392,9 +2392,9 @@ func TestQueuedImagesGetTheirPathBack(t *testing.T) {
 	}
 	actor.mu.Unlock()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	<-fa.thread().prompts
-	if _, err := actor.Prompt(ctx, "look", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/upload/img.png"}}); err != nil {
+	if _, err := actor.Prompt(ctx, "look", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/upload/img.png"}}, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	fa.thread().emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: first.TurnID, StopReason: proto.StopEndTurn}))
@@ -2412,13 +2412,13 @@ func TestPromptSteersIntoRunningTurn(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
 
-	first, err := actor.Prompt(ctx, "first", nil)
+	first, err := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	if err != nil || first.Queued() {
 		t.Fatalf("first prompt = %+v, %v", first, err)
 	}
 	<-fa.thread().prompts
 
-	second, err := actor.Prompt(ctx, "second", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}})
+	second, err := actor.Prompt(ctx, "second", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.OriginHuman)
 	if err != nil || !second.Queued() {
 		t.Fatalf("second prompt = %+v, %v; want queued", second, err)
 	}
@@ -2469,9 +2469,9 @@ func TestHarnessStartsTurnFromHeldPrompt(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	<-fa.thread().prompts
-	second, _ := actor.Prompt(ctx, "second", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}})
+	second, _ := actor.Prompt(ctx, "second", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.OriginHuman)
 	<-fa.thread().prompts
 
 	fa.thread().emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: first.TurnID, StopReason: proto.StopEndTurn}))
@@ -2505,9 +2505,9 @@ func TestCancelDiscardsSentPrompts(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	<-fa.thread().prompts
-	if _, err := actor.Prompt(ctx, "later", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "later", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-fa.thread().prompts
@@ -2535,9 +2535,9 @@ func TestSteerRefusedFallsBackToQueue(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true, steerRefuse: errors.New("pipe closed")})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	<-fa.thread().prompts
-	second, _ := actor.Prompt(ctx, "second", nil)
+	second, _ := actor.Prompt(ctx, "second", nil, proto.OriginHuman)
 	state, _ := actor.State(ctx)
 	if len(state.Queued) != 1 || state.Queued[0].Sent {
 		t.Fatalf("queued state = %+v, want one unsent entry", state.Queued)
@@ -2830,9 +2830,9 @@ func TestEditQueuedPrompt(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	queued, err := actor.Prompt(ctx, "later", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}})
+	queued, err := actor.Prompt(ctx, "later", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.OriginHuman)
 	if err != nil || !queued.Queued() {
 		t.Fatalf("queued = %+v, %v", queued, err)
 	}
@@ -2878,9 +2878,9 @@ func TestEditQueuedPrompt(t *testing.T) {
 func TestEditRefusesSentPrompt(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
-	actor.Prompt(ctx, "first", nil)
+	actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	steered, _ := actor.Prompt(ctx, "steered", nil)
+	steered, _ := actor.Prompt(ctx, "steered", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
 	if err := actor.EditQueuedPrompt(ctx, steered.QueueID, "changed", nil); !errors.Is(err, ErrAlreadySent) {
 		t.Fatalf("edit of a sent prompt err = %v, want ErrAlreadySent", err)
@@ -2893,14 +2893,14 @@ func TestQueueDeliveryDoesNotSteer(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
 
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	waiting, err := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue, "")
+	waiting, err := actor.PromptWith(ctx, "wait", nil, proto.DeliveryQueue, proto.OriginHuman, "")
 	if err != nil || !waiting.Queued() {
 		t.Fatalf("queued = %+v, %v", waiting, err)
 	}
 	noPrompt(t, fa.thread().prompts, 50*time.Millisecond)
-	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault, "")
+	steered, _ := actor.PromptWith(ctx, "now", nil, proto.DeliveryDefault, proto.OriginHuman, "")
 	if in := nextInput(t, fa.thread()); in.QueueID != steered.QueueID || in.TurnID != "" {
 		t.Fatalf("default delivery = %+v, want a steer", in)
 	}
@@ -2924,10 +2924,10 @@ func TestSendQueuedPromptSteersWhileBusy(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
 	ctx := context.Background()
 
-	actor.Prompt(ctx, "first", nil)
+	actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	queued, _ := actor.PromptWith(ctx, "later", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.DeliveryQueue, "")
-	behind, _ := actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue, "")
+	queued, _ := actor.PromptWith(ctx, "later", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.DeliveryQueue, proto.OriginHuman, "")
+	behind, _ := actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue, proto.OriginHuman, "")
 
 	res, err := actor.SendQueuedPrompt(ctx, queued.QueueID)
 	if err != nil || res.QueueID != queued.QueueID {
@@ -2972,7 +2972,7 @@ func TestSteerPastAHeldQueue(t *testing.T) {
 func TestRefusedSteerFallsInBehindAHold(t *testing.T) {
 	r := restartWithQueue(t, &fakeAdapter{steer: true, steerRefuse: errors.New("pipe closed")})
 	ctx := context.Background()
-	res, err := r.actor.Prompt(ctx, "steer me", nil)
+	res, err := r.actor.Prompt(ctx, "steer me", nil, proto.OriginHuman)
 	if err != nil || !res.Queued() {
 		t.Fatalf("prompt mid-turn = %+v, %v", res, err)
 	}
@@ -2988,9 +2988,9 @@ func TestRefusedSteerFallsInBehindAHold(t *testing.T) {
 func TestSendQueuedPromptKeepsEntryWhenSteerFails(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true, steerRefuse: errors.New("pipe closed")})
 	ctx := context.Background()
-	actor.Prompt(ctx, "first", nil)
+	actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	queued, _ := actor.Prompt(ctx, "later", nil)
+	queued, _ := actor.Prompt(ctx, "later", nil, proto.OriginHuman)
 	if _, err := actor.SendQueuedPrompt(ctx, queued.QueueID); err == nil {
 		t.Fatal("a refused steer reported success")
 	}
@@ -3004,9 +3004,9 @@ func TestSendQueuedPromptKeepsEntryWhenSteerFails(t *testing.T) {
 func TestSendQueuedPromptNeedsSteerWhileBusy(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
-	actor.Prompt(ctx, "first", nil)
+	actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	queued, _ := actor.Prompt(ctx, "later", nil)
+	queued, _ := actor.Prompt(ctx, "later", nil, proto.OriginHuman)
 	if _, err := actor.SendQueuedPrompt(ctx, queued.QueueID); !errors.Is(err, ErrCannotSteer) {
 		t.Fatalf("send now on a non-steering harness err = %v, want ErrCannotSteer", err)
 	}
@@ -3026,7 +3026,7 @@ func TestFirstMessageRunsWhenProvisioningFinishes(t *testing.T) {
 	t.Cleanup(func() { a.Dispose("test done") })
 	waitFor(t, func() bool { return a.Head() >= 1 })
 
-	if res, err := a.Prompt(ctx, "first message", nil); err != nil || !res.Queued() {
+	if res, err := a.Prompt(ctx, "first message", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("prompt while provisioning = %+v, %v", res, err)
 	}
 	if err := a.Activate(ctx, meta.Cwd, "", "", "", "", workspaceReady(meta)); err != nil {
@@ -3060,7 +3060,7 @@ func TestProvisioningQueueHeldAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	live := StartPending(st, fa, meta, nil, func(string, ...any) {})
 	waitFor(t, func() bool { return live.Head() >= 1 })
-	if _, err := live.Prompt(ctx, "first message", nil); err != nil {
+	if _, err := live.Prompt(ctx, "first message", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	live.Dispose("server stopped")
@@ -3110,11 +3110,11 @@ func provisioningThread(t *testing.T) (*store.Store, *fakeAdapter, store.ThreadM
 func TestRefusedQueuedStartHoldsTheRest(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
-	first, _ := actor.Prompt(ctx, "first", nil)
+	first, _ := actor.Prompt(ctx, "first", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	actor.Prompt(ctx, "a", nil)
-	actor.Prompt(ctx, "b", nil)
-	actor.Prompt(ctx, "c", nil)
+	actor.Prompt(ctx, "a", nil, proto.OriginHuman)
+	actor.Prompt(ctx, "b", nil, proto.OriginHuman)
+	actor.Prompt(ctx, "c", nil, proto.OriginHuman)
 
 	sess := fa.thread()
 	sess.mu.Lock()
@@ -3165,9 +3165,9 @@ func TestSendQueuedPromptWaitsForRestartRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return actor.Head() >= 1 })
-	actor.Prompt(ctx, "start", nil)
+	actor.Prompt(ctx, "start", nil, proto.OriginHuman)
 	nextInput(t, fa.thread())
-	queued, err := actor.Prompt(ctx, "after", nil)
+	queued, err := actor.Prompt(ctx, "after", nil, proto.OriginHuman)
 	if err != nil || !queued.Queued() {
 		t.Fatalf("queued = %+v, %v", queued, err)
 	}
@@ -3218,10 +3218,10 @@ func idleBehindASettingsChange(t *testing.T) (restarted, func()) {
 func TestPromptBehindASettingsChangeRunsPastAHold(t *testing.T) {
 	r, answer := idleBehindASettingsChange(t)
 	ctx := context.Background()
-	if res, err := r.actor.Prompt(ctx, "by hand", nil); err != nil || !res.Queued() {
+	if res, err := r.actor.Prompt(ctx, "by hand", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("prompt behind a mode change = %+v, %v", res, err)
 	}
-	r.actor.Prompt(ctx, "and another", nil)
+	r.actor.Prompt(ctx, "and another", nil, proto.OriginHuman)
 	if s, _ := r.actor.State(ctx); len(s.Queued) != 3 || s.Queued[1].Held || !s.Queued[2].Held {
 		t.Fatalf("queue = %+v, want only the first message sent past the hold", s.Queued)
 	}
@@ -3239,7 +3239,7 @@ func TestPromptBehindASettingsChangeRunsPastAHold(t *testing.T) {
 func TestSendNowBehindASettingsChangeStartsThatPrompt(t *testing.T) {
 	r, answer := idleBehindASettingsChange(t)
 	ctx := context.Background()
-	behind, err := r.actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue, "")
+	behind, err := r.actor.PromptWith(ctx, "behind", nil, proto.DeliveryQueue, proto.OriginHuman, "")
 	if err != nil || !behind.Queued() {
 		t.Fatalf("queued prompt = %+v, %v", behind, err)
 	}
@@ -3277,11 +3277,11 @@ func TestHarnessExitDoesNotHoldTheQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return a.Head() >= 1 })
-	if _, err := a.Prompt(ctx, "busy", nil); err != nil {
+	if _, err := a.Prompt(ctx, "busy", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	nextInput(t, fa.thread())
-	if res, _ := a.Prompt(ctx, "after", nil); !res.Queued() {
+	if res, _ := a.Prompt(ctx, "after", nil, proto.OriginHuman); !res.Queued() {
 		t.Fatal("prompt mid-turn was not queued")
 	}
 	fa.thread().Close()
@@ -3312,7 +3312,7 @@ func TestListKeepsTheFailureAHarnessExitedOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return a.Head() >= 1 })
-	if _, err := a.Prompt(ctx, "busy", nil); err != nil {
+	if _, err := a.Prompt(ctx, "busy", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	nextInput(t, fa.thread())
@@ -3352,7 +3352,7 @@ func TestContinueReleasesTheHolds(t *testing.T) {
 // running there is nothing to wait behind, so the prompt starts a turn.
 func TestQueueIntoAnIdleThreadStartsATurn(t *testing.T) {
 	actor, fa, _ := newTestActorWith(t, &fakeAdapter{steer: true})
-	res, err := actor.PromptWith(context.Background(), "go", nil, proto.DeliveryQueue, "")
+	res, err := actor.PromptWith(context.Background(), "go", nil, proto.DeliveryQueue, proto.OriginHuman, "")
 	if err != nil || res.TurnID == "" {
 		t.Fatalf("queue into an idle thread = %+v, %v, want a turn", res, err)
 	}
@@ -3390,7 +3390,7 @@ func TestTurnStartsBeforeItsBaselineAndPromptsAfter(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := actor.Prompt(context.Background(), "hello", nil)
+		res, err := actor.Prompt(context.Background(), "hello", nil, proto.OriginHuman)
 		done <- outcome{res, err}
 	}()
 

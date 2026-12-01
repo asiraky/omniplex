@@ -197,6 +197,12 @@ type Actor struct {
 	// compared against a picture of the checkout from the wrong moment.
 	measuring string
 
+	// delegated says a parent delegated this thread, read from its row the
+	// first time a turn's signals need it (isDelegated). A thread's parent
+	// never changes, so once is enough. Loop only.
+	delegated      bool
+	delegatedKnown bool
+
 	// deltas holds a streamed delta for up to deltaWindow, and deltaFlush
 	// fires when the window closes. deltaFlush is nil when nothing is held.
 	deltas     coalescer
@@ -239,6 +245,7 @@ type command struct {
 	recovery     *proto.TurnRecovery // prompt: set when the server started this turn itself
 	plan         *recoveryPlan       // prompt: the restart continuation Recover is sending
 	delivery     string              // prompt: proto.DeliverySteer, proto.DeliveryQueue, or the default
+	origin       string              // prompt: who sent it, one of the proto Origin values
 	commandID    string              // prompt: the client command frame that sent it, if a client did
 	keepImages   bool                // edit_queued_prompt: leave the entry's attachments as they are
 	restoreFiles bool                // rewind: put the checkout back too
@@ -332,6 +339,7 @@ const (
 	cmdRestart        = "restart"
 	cmdCancelRestart  = "cancel_restart"
 	cmdAgentSettings  = "agent_settings"
+	cmdSettle         = "settle_request"
 )
 
 // ErrBusy is returned when a composer action arrives while a turn is already
@@ -822,19 +830,21 @@ func (r PromptResult) Queued() bool { return r.QueueID != "" }
 // Prompt starts a turn, or queues one if a turn is already running: the
 // queued prompt starts its own turn once the thread is idle. Images are
 // already stored on this host; each carries the path the harness reads it
-// from.
-func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptImage) (PromptResult, error) {
-	return a.PromptWith(ctx, text, images, proto.DeliveryDefault, "")
+// from. origin is who sent it (one of the proto Origin values); only a
+// human's prompt makes the thread owe a done signal.
+func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptImage, origin string) (PromptResult, error) {
+	return a.PromptWith(ctx, text, images, proto.DeliveryDefault, origin, "")
 }
 
 // PromptWith is Prompt with the sender's say on what happens mid-turn:
 // proto.DeliveryQueue waits for the turn to end even on a harness that could
 // read the message now. It changes nothing when the thread is idle.
-// commandID is the client command frame that sent it, "" when no client did;
+// origin is who sent it (one of the proto Origin values). commandID is the
+// client command frame that sent it, "" when no client did;
 // the prompt's turn.started or prompt.queued carries it so the client can
 // match its own copy of the send to the server's.
-func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery, commandID string) (PromptResult, error) {
-	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery, commandID: commandID})
+func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery, origin, commandID string) (PromptResult, error) {
+	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery, origin: origin, commandID: commandID})
 	if err != nil {
 		return PromptResult{}, err
 	}
@@ -1198,6 +1208,7 @@ func (a *Actor) handle(c command) (stop bool) {
 		// so it carries its own prompt and its own cause.
 		c.kind = cmdPrompt
 		c.prompt = continuePrompt
+		c.origin = proto.OriginHuman
 		c.recovery = &proto.TurnRecovery{
 			ResumeOf: last.ID, Attempt: attempt, Cause: proto.RecoveryContinue,
 		}
@@ -1210,6 +1221,15 @@ func (a *Actor) handle(c command) (stop bool) {
 		c.reply <- cmdResult{value: a.state.Clone()}
 	case cmdRead:
 		c.reply <- cmdResult{value: c.read(a.state)}
+	case cmdSettle:
+		owed := a.state.Owed()
+		if owed {
+			if err := a.append(proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalDone})); err != nil {
+				c.reply <- cmdResult{err: err}
+				return false
+			}
+		}
+		c.reply <- cmdResult{value: owed}
 
 	case cmdShowArtefact:
 		v, err := a.handleShow(c.show)
@@ -1512,7 +1532,8 @@ func (a *Actor) handle(c command) (stop bool) {
 		// one while the harness is being asked; the asking happens off it.
 		turnID := uuid.NewString()
 		a.turnActive = turnID
-		a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: c.model}))
+		// Only a person picks a composer action.
+		a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: c.model, Origin: proto.OriginHuman}))
 		in := adapter.ComposerActionInput{TurnID: turnID, Action: c.mode, Args: c.prompt}
 		a.inOrder(60*time.Second, func(ctx context.Context) (any, error) {
 			return runner.RunComposerAction(ctx, in)
@@ -1548,7 +1569,7 @@ func (a *Actor) handle(c command) (stop bool) {
 				c.reply <- cmdResult{}
 				return false
 			}
-			c.prompt, c.recovery = c.plan.prompt, &c.plan.rec
+			c.prompt, c.recovery, c.origin = c.plan.prompt, &c.plan.rec, proto.OriginRecovery
 		}
 		if a.turnActive != "" {
 			if c.plan != nil {
@@ -1573,7 +1594,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			// be the first thing to run once the turn ends, jumping a queue
 			// someone has yet to look at. A steer goes to the running turn,
 			// not the queue.
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding(), CommandID: c.commandID}))
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding(), CommandID: c.commandID, Origin: c.origin}))
 			if !steer {
 				c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 				return false
@@ -1591,7 +1612,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			if held && a.queuedEntry(a.sendFirst) == nil {
 				a.sendFirst, held = queueID, false
 			}
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID}))
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID, Origin: c.origin}))
 			c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 			return false
 		}
@@ -1606,7 +1627,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			// one, puts it back.
 			a.setRecovery(nil)
 		}
-		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "", c.commandID)
+		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "", c.origin, c.commandID)
 		if err != nil {
 			// A usage limit takes the continuation over: whatever turn goes
 			// next past the held queue carries the note (followLimit).
@@ -2035,8 +2056,9 @@ func (a *Actor) startCheckpoints() {
 var takeBaseline = (*checkpointer).baseline
 
 // startTurn opens a turn for a prompt and sends it to the harness. The caller
-// has already checked that the thread is open, activated, and idle.
-func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID, commandID string) (string, error) {
+// has already checked that the thread is open, activated, and idle. origin is
+// who asked for the turn, one of the proto Origin values.
+func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID, origin, commandID string) (string, error) {
 	turnID := uuid.NewString()
 	a.turnActive = turnID
 
@@ -2045,7 +2067,7 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 	// large checkout runs to seconds, and a message that sits invisible for
 	// that long looks lost. append records the phase change; no SetPhase
 	// needed here.
-	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID, CommandID: commandID})); err != nil {
+	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID, CommandID: commandID, Origin: origin})); err != nil {
 		a.turnActive = ""
 		return "", err
 	}
@@ -2235,7 +2257,7 @@ func (a *Actor) startsNext() bool {
 
 // startQueued starts a queued prompt's turn, and reports whether it did.
 func (a *Actor) startQueued(ctx context.Context, q projection.QueuedPrompt) bool {
-	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID, q.CommandID); err != nil {
+	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID, q.Origin, q.CommandID); err != nil {
 		a.logf("queued prompt on %s: %v", a.ID, err)
 		// A harness that refused one prompt — a login that expired, a
 		// checkout that went away — refuses the next for the same reason,
@@ -2374,7 +2396,7 @@ func (a *Actor) sendQueued(ctx context.Context, queueID string, reply chan cmdRe
 		reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 		return
 	}
-	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID, q.CommandID)
+	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID, q.Origin, q.CommandID)
 	if err != nil {
 		reply <- cmdResult{err: err}
 		return
@@ -2572,6 +2594,18 @@ func (a *Actor) write(em proto.Emission) error {
 	if em.Type == proto.ContextCompacted {
 		em, compactionID = a.recordCompaction(ctx, em)
 	}
+	// The store reads who started a turn off the payload as it appends, so
+	// whatever the harness left out is filled in first.
+	em = a.stampOrigin(em)
+	// Whether this is the finish that closes its turn, decided before the
+	// fold: only that one raises the turn's signals. A second finish for a
+	// turn already closed would raise its update again.
+	closes := ""
+	if p, ok := em.Payload.(proto.TurnFinishedPayload); ok && em.Type == proto.TurnFinished {
+		if i := a.state.TurnIndex(p.TurnID); i >= 0 && !a.state.Turns[i].Done {
+			closes = p.TurnID
+		}
+	}
 
 	ev, err := a.store.Append(ctx, a.ID, em)
 	if err != nil {
@@ -2583,6 +2617,7 @@ func (a *Actor) write(em proto.Emission) error {
 	}
 
 	prevPhase := a.wantedPhase()
+	liveBefore := liveJobs(a.state)
 	a.state.Apply(ev)
 	switch em.Type {
 	case proto.ThreadRestartRequested:
@@ -2660,7 +2695,11 @@ func (a *Actor) write(em proto.Emission) error {
 
 	a.noteAttention()
 
-	if em.Type == proto.PromptScheduled {
+	// A signal is what the list's toasts and badges read, and it moves no
+	// attention, so it pushes the list itself. So does a job ending while
+	// attention stays put: it may be the last thing a request was waiting
+	// on, and the server only looks again for a done when the list moves.
+	if em.Type == proto.PromptScheduled || em.Type == proto.SignalRaised || liveJobs(a.state) < liveBefore {
 		a.mu.Lock()
 		onPhase := a.onPhase
 		a.mu.Unlock()
@@ -2676,9 +2715,119 @@ func (a *Actor) write(em proto.Emission) error {
 	if ev.Seq-a.lastSnapAt >= SnapshotEvery || em.Type == proto.TurnFinished {
 		a.snapshot(ev.Seq)
 	}
+	if closes != "" {
+		a.raiseTurnSignals(closes)
+	}
 	// Last, so whatever it appends follows this event everywhere it went.
 	a.followLimit(ev)
 	return nil
+}
+
+// liveJobs counts the jobs still running.
+func liveJobs(s *projection.State) int {
+	n := 0
+	for _, j := range s.Jobs {
+		if !proto.JobDone(j.Status) {
+			n++
+		}
+	}
+	return n
+}
+
+// stampOrigin fills in who started a turn, or sent a prompt read into one,
+// when the harness that reported it could not say. A prompt that came out of
+// the queue was sent by whoever queued it. A turn that names no prompt at all
+// is the harness waking by itself, which is never a person asking.
+func (a *Actor) stampOrigin(em proto.Emission) proto.Emission {
+	switch p := em.Payload.(type) {
+	case proto.TurnStartedPayload:
+		if em.Type != proto.TurnStarted || p.Origin != "" {
+			return em
+		}
+		if p.QueueID == "" {
+			p.Origin = proto.OriginWakeup
+		} else if q := a.queuedEntry(p.QueueID); q != nil {
+			p.Origin = q.Origin
+		}
+		em.Payload = p
+	case proto.PromptInjectedPayload:
+		if em.Type != proto.PromptInjected || p.Origin != "" {
+			return em
+		}
+		if q := a.queuedEntry(p.QueueID); q != nil {
+			p.Origin = q.Origin
+		}
+		em.Payload = p
+	}
+	return em
+}
+
+// raiseTurnSignals records what a turn that has just closed tells the person
+// (projection.TurnSignals): a failure, a question, an update. Each lands as
+// its own signal.raised, after the turn.finished it is about.
+//
+// A turn closed because the server went down is not a failure anyone needs
+// telling about: the restart was somebody's own doing, and recovery carries
+// the work on. If the continuation fails, its own turn says so.
+func (a *Actor) raiseTurnSignals(turnID string) {
+	if i := a.state.TurnIndex(turnID); i >= 0 && a.state.Turns[i].Failure == proto.FailureRestart {
+		return
+	}
+	for _, sig := range projection.TurnSignals(a.state, turnID, a.isDelegated()) {
+		a.write(proto.Emit(proto.SignalRaised, sig))
+	}
+}
+
+// isDelegated reports whether a parent delegated this thread. A row that
+// cannot be read is taken for not delegated and asked again next time: a
+// question asked twice is better than one never asked.
+func (a *Actor) isDelegated() bool {
+	if a.delegatedKnown {
+		return a.delegated
+	}
+	meta, err := a.store.Thread(context.Background(), a.ID)
+	if err != nil {
+		a.logf("parent of %s: %v", a.ID, err)
+		return false
+	}
+	a.delegated, a.delegatedKnown = meta.ParentID != "", true
+	return a.delegated
+}
+
+// SettleRequest raises the done signal a human request is owed, once the
+// server has decided everything it started has settled. It reports whether
+// one was owed: a request already answered, or none made, raises nothing.
+func (a *Actor) SettleRequest(ctx context.Context) (bool, error) {
+	v, err := a.call(ctx, command{kind: cmdSettle})
+	if err != nil {
+		return false, err
+	}
+	return v.(bool), nil
+}
+
+// RequestHold reports whether jobs started since a request (since is its
+// RequestAt) still hold off its done signal; see projection.JobHold. With no
+// harness process nothing can be running, whatever jobs the log left open: a
+// thread opened only to be looked at after a restart still has them live
+// until its harness resumes and closes them.
+func (a *Actor) RequestHold(ctx context.Context, since int64) (hold bool, until int64, err error) {
+	type held struct {
+		hold  bool
+		until int64
+	}
+	// The read runs on the loop, which owns sess.
+	v, err := a.read(ctx, func(s *projection.State) any {
+		if a.sess == nil {
+			return held{}
+		}
+		h, u := projection.JobHold(s, since, proto.NowMillis())
+		return held{h, u}
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	r := v.(held)
+	return r.hold, r.until, nil
 }
 
 // storedPhase is what the thread row records for a projection: idle, turn or

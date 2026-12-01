@@ -187,7 +187,7 @@ func TestRestartWakesIdleThreadWaitingOnASubagent(t *testing.T) {
 	mgr, actor := startRecoveryThread(t, st, fa)
 	ctx := context.Background()
 
-	if _, err := actor.Prompt(ctx, "explore the repo", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "explore the repo", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	first := recvPrompt(t, fa.thread().prompts)
@@ -286,7 +286,7 @@ func TestRowPhaseTracksLiveBackgroundWork(t *testing.T) {
 
 	// Mid-turn the row says turn whatever is in the background, and goes
 	// back to background, not idle, when the turn ends with an agent live.
-	if _, err := actor.Prompt(context.Background(), "go", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "go", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	in := recvPrompt(t, fa.thread().prompts)
@@ -334,7 +334,7 @@ func TestShellOnlyThreadHoldsTheNoteForTheNextHumanPrompt(t *testing.T) {
 		return err == nil && !s.LiveJobs().Any()
 	})
 
-	if _, err := a.Prompt(ctx, "fix the button", nil); err != nil {
+	if _, err := a.Prompt(ctx, "fix the button", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	in := recvPrompt(t, fa.thread().prompts)
@@ -360,7 +360,7 @@ func TestShellOnlyThreadHoldsTheNoteForTheNextHumanPrompt(t *testing.T) {
 		s, err := a.State(ctx)
 		return err == nil && s.Phase == "idle"
 	})
-	if _, err := a.Prompt(ctx, "and the footer", nil); err != nil {
+	if _, err := a.Prompt(ctx, "and the footer", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	if next := recvPrompt(t, fa.thread().prompts); next.Text != "and the footer" {
@@ -397,7 +397,7 @@ func TestShellNoteSurvivesASecondRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Prompt(ctx, "fix the button", nil); err != nil {
+	if _, err := a.Prompt(ctx, "fix the button", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	in := recvPrompt(t, fa.thread().prompts)
@@ -430,10 +430,10 @@ func TestRefusedHumanPromptLeavesTheNoteForTheNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Prompt(ctx, "first", nil); err == nil {
+	if _, err := a.Prompt(ctx, "first", nil, proto.OriginHuman); err == nil {
 		t.Fatal("refused prompt reported success")
 	}
-	if _, err := a.Prompt(ctx, "second", nil); err != nil {
+	if _, err := a.Prompt(ctx, "second", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	in := recvPrompt(t, sa.thread().prompts)
@@ -449,7 +449,7 @@ func TestContinuationOwedAcrossASecondRestart(t *testing.T) {
 	sa := &scriptedAdapter{fakeAdapter: &fakeAdapter{}}
 	mgr, actor := startRecoveryThread(t, st, sa)
 	ctx := context.Background()
-	if _, err := actor.Prompt(ctx, "explore", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "explore", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	first := recvPrompt(t, sa.thread().prompts)
@@ -548,7 +548,7 @@ func TestHumanPromptSupersedesPendingContinuation(t *testing.T) {
 		t.Fatalf("continuation tries before the human = %d; want 1", n)
 	}
 
-	if _, err := a.Prompt(ctx, "ship it", nil); err != nil {
+	if _, err := a.Prompt(ctx, "ship it", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	in := recvPrompt(t, sa.thread().prompts)
@@ -620,11 +620,11 @@ func interruptWithQueuedPrompt(t *testing.T, st *store.Store, sa *scriptedAdapte
 	t.Helper()
 	mgr, actor := startRecoveryThread(t, st, sa)
 	ctx := context.Background()
-	if _, err := actor.Prompt(ctx, "start", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	recvPrompt(t, sa.thread().prompts)
-	if res, err := actor.Prompt(ctx, "after", nil); err != nil || !res.Queued() {
+	if res, err := actor.Prompt(ctx, "after", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("queued prompt = %+v, %v", res, err)
 	}
 	id := actor.ID
@@ -749,13 +749,13 @@ func TestLimitedContinuationHandsItsNoteToTheLimitContinuation(t *testing.T) {
 	sa := &scriptedAdapter{fakeAdapter: &fakeAdapter{}}
 	mgr, actor := startRecoveryThread(t, st, sa)
 	ctx := context.Background()
-	if _, err := actor.Prompt(ctx, "start", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	recvPrompt(t, sa.thread().prompts)
 	startJob(sa.fakeAdapter, "j1", proto.JobShell, "dev server")
 	waitJobs(t, actor, 1)
-	if res, err := actor.Prompt(ctx, "after", nil); err != nil || !res.Queued() {
+	if res, err := actor.Prompt(ctx, "after", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("queued prompt = %+v, %v", res, err)
 	}
 	id := actor.ID
@@ -810,7 +810,7 @@ func TestLimitRefusedContinuationHoldsItsNoteOnce(t *testing.T) {
 	sa := &scriptedAdapter{fakeAdapter: &fakeAdapter{}}
 	mgr, actor := startRecoveryThread(t, st, sa)
 	ctx := context.Background()
-	if _, err := actor.Prompt(ctx, "start", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	recvPrompt(t, sa.thread().prompts)
@@ -832,7 +832,7 @@ func TestLimitRefusedContinuationHoldsItsNoteOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { s, _ := a.State(ctx); return s.QueueHeld() })
-	if _, err := a.Prompt(ctx, "by hand", nil); err != nil {
+	if _, err := a.Prompt(ctx, "by hand", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	in := recvPrompt(t, sa.thread().prompts)
@@ -846,7 +846,7 @@ func TestContinuationAcceptedOnRetryRunsOnce(t *testing.T) {
 	sa := &scriptedAdapter{fakeAdapter: &fakeAdapter{}}
 	mgr, actor := startRecoveryThread(t, st, sa)
 	ctx := context.Background()
-	if _, err := actor.Prompt(ctx, "start", nil); err != nil {
+	if _, err := actor.Prompt(ctx, "start", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	recvPrompt(t, sa.thread().prompts)

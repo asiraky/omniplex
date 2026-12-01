@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
 )
 
@@ -91,7 +92,7 @@ func TestCreateProjectTitleSurvivesTheFirstPrompt(t *testing.T) {
 			defer a.Dispose("test done")
 			ready(t, st, a.ID)
 
-			if _, err := a.Prompt(ctx, "fix the login page", nil); err != nil {
+			if _, err := a.Prompt(ctx, "fix the login page", nil, proto.OriginHuman); err != nil {
 				t.Fatal(err)
 			}
 			<-fa.thread().prompts

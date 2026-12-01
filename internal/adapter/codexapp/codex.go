@@ -1107,7 +1107,8 @@ func (s *session) ensureTurn(serverTurn string) string {
 	s.resetTurn = ""
 	s.mu.Unlock()
 
-	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id}))
+	// Nobody here asked for it: codex woke by itself.
+	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id, Origin: proto.OriginWakeup}))
 	return id
 }
 

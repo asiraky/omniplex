@@ -262,7 +262,7 @@ func (m *Manager) CreateAgent(ctx context.Context, n NewAgent) (store.Agent, Age
 	if !n.Start {
 		return ag, AgentStart{}, nil
 	}
-	start, err := m.startAgentThread(ctx, ag, n.Kickoff)
+	start, err := m.startAgentThread(ctx, ag, n.Kickoff, proto.OriginKickoff)
 	if err != nil {
 		// The agent is saved either way; New thread retries the start.
 		return ag, start, err
@@ -276,9 +276,10 @@ func (m *Manager) CreateAgent(ctx context.Context, n NewAgent) (store.Agent, Age
 // the ordinary project path, so provisioning, workspaces and leases are a
 // project thread's. A first message that fails to send does not fail the
 // start, since the thread exists and a retry would make a second one; its
-// error comes back as the start's PromptError. The caller holds the agent's
-// lock.
-func (m *Manager) startAgentThread(ctx context.Context, ag store.Agent, first string) (AgentStart, error) {
+// error comes back as the start's PromptError. origin is who the first
+// message is from: the agent's own kickoff, or a person who typed it. The
+// caller holds the agent's lock.
+func (m *Manager) startAgentThread(ctx context.Context, ag store.Agent, first, origin string) (AgentStart, error) {
 	a, err := m.CreateProject(ctx, CreateProjectOptions{
 		ProjectID: ag.ProjectID, Title: ag.Name, Harness: ag.Harness, Instance: ag.Instance,
 		Model: ag.Model, Mode: ag.Mode, Effort: ag.Effort, AgentSettingsExplicit: true,
@@ -303,7 +304,7 @@ func (m *Manager) startAgentThread(ctx context.Context, ag store.Agent, first st
 	}
 	m.notifyAgents()
 	if strings.TrimSpace(first) != "" {
-		if _, err := a.Prompt(ctx, first, nil); err != nil {
+		if _, err := a.Prompt(ctx, first, nil, origin); err != nil {
 			m.logf("first message of agent thread %s: %v", a.ID, err)
 			start.PromptError = err.Error()
 		}
@@ -460,7 +461,7 @@ func (m *Manager) AgentNewThread(ctx context.Context, id, firstMessage string) (
 		}
 		m.notifyAgents()
 	}
-	return m.startAgentThread(ctx, ag, firstMessage)
+	return m.startAgentThread(ctx, ag, firstMessage, proto.OriginHuman)
 }
 
 // AgentRevisions is the agent's revisions of one kind, newest first.

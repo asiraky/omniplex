@@ -705,6 +705,11 @@ type session struct {
 	// has since discarded them. The harness echoes the uuid back when it
 	// reads a message, which is how each one is matched (handleUser).
 	steers map[string]bool
+	// nextOrigin is who the next turn the harness opens by itself is for,
+	// when the SDK said so on the message that woke it (replayOrigin): a
+	// background task's notification, a scheduled task firing. Empty means
+	// it did not say, and the turn is a plain wakeup.
+	nextOrigin string
 	// suppress is set while the harness is running a steer that Cancel
 	// discarded: the CLI runs whatever it was holding as a fresh turn the
 	// moment an interrupt lands, so that turn is interrupted in its own
@@ -818,6 +823,7 @@ func (s *session) Prompt(ctx context.Context, in adapter.PromptInput) error {
 		s.ref, s.refAny = "", false
 	}
 	s.turnID = in.TurnID
+	s.nextOrigin = ""
 	s.sawResult = false
 	s.suggestFor = ""
 	s.mu.Unlock()
@@ -1114,7 +1120,8 @@ func (s *session) currentTurn() string {
 // task completing, an auto-continuation — and that work is a real turn: it
 // needs an id so its events can be grouped, and a turn.started so projections
 // know the session is no longer idle. A turn opened here has no prompt; that
-// is what marks it as the harness's own doing.
+// is what marks it as the harness's own doing. Nobody asked for it, so it is
+// a wakeup unless the message that woke the harness said what it was.
 func (s *session) ensureTurn() string {
 	s.mu.Lock()
 	if s.turnID != "" {
@@ -1127,9 +1134,14 @@ func (s *session) ensureTurn() string {
 	s.sawResult = false
 	s.suggestFor = ""
 	s.ref, s.refAny = "", true
+	origin := s.nextOrigin
+	s.nextOrigin = ""
 	s.mu.Unlock()
+	if origin == "" {
+		origin = proto.OriginWakeup
+	}
 
-	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id}))
+	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id, Origin: origin}))
 	return id
 }
 
@@ -1924,8 +1936,9 @@ func (s *session) handleUser(msg map[string]json.RawMessage) {
 				Content   json.RawMessage `json:"content"`
 			} `json:"content"`
 		} `json:"message"`
-		IsReplay bool   `json:"isReplay"`
-		UUID     string `json:"uuid"`
+		IsReplay bool            `json:"isReplay"`
+		UUID     string          `json:"uuid"`
+		Origin   json.RawMessage `json:"origin"`
 	}
 	remarshal(msg, &m)
 
@@ -1936,7 +1949,7 @@ func (s *session) handleUser(msg map[string]json.RawMessage) {
 				text = append(text, c.Text)
 			}
 		}
-		s.handleReplay(m.UUID, strings.Join(text, "\n"))
+		s.handleReplay(m.UUID, strings.Join(text, "\n"), replayOrigin(m.Origin))
 		return
 	}
 
@@ -1990,13 +2003,20 @@ func (s *session) handleUser(msg map[string]json.RawMessage) {
 // turn it is prompt.injected; read once the turn had already ended — the CLI
 // starts a turn of its own with it — it is that turn's turn.started, naming
 // the queue entry so the projection can fill in the images it carried.
-func (s *session) handleReplay(id, text string) {
+//
+// A message nobody here sent — one the CLI enqueued itself — read while idle
+// wakes the harness; origin is what its SDK origin says it was, and the turn
+// it opens takes it (ensureTurn).
+func (s *session) handleReplay(id, text, origin string) {
 	s.mu.Lock()
 	cancelled, ok := s.steers[id]
 	if !ok {
 		// The turn's own prompt, entering the transcript under its id.
 		if id != "" && id == s.turnID && s.ref == "" {
 			s.ref, s.refAny = id, false
+		}
+		if s.turnID == "" && origin != "" {
+			s.nextOrigin = origin
 		}
 		s.mu.Unlock()
 		return
@@ -2025,11 +2045,36 @@ func (s *session) handleReplay(id, text string) {
 	}
 	turn := uuid.NewString()
 	s.turnID = turn
+	s.nextOrigin = ""
 	s.sawResult = false
 	s.suggestFor = ""
 	s.ref, s.refAny = id, false
 	s.mu.Unlock()
 	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turn, Prompt: text, QueueID: id}))
+}
+
+// replayOrigin is the Omniplex origin of a user message the CLI enqueued by
+// itself, from the SDK's origin on its replay: a scheduled task firing, a
+// background task's notification, or an auto-continuation. "" for anything
+// else, or when the CLI says nothing, which is a plain wakeup.
+func replayOrigin(raw json.RawMessage) string {
+	var o struct {
+		Kind    string `json:"kind"`
+		Subkind string `json:"subkind"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &o) != nil {
+		return ""
+	}
+	switch o.Kind {
+	case "task-notification":
+		if o.Subkind == "scheduled-trigger" {
+			return proto.OriginScheduled
+		}
+		return proto.OriginTask
+	case "auto-continuation":
+		return proto.OriginRecovery
+	}
+	return ""
 }
 
 func (s *session) handleResult(msg map[string]json.RawMessage) {

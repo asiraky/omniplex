@@ -242,7 +242,7 @@ func TestSavingAPromptRestartsTheLiveThreadOntoIt(t *testing.T) {
 		t.Fatalf("restart notices = %+v, want the second naming no revision", n)
 	}
 
-	if _, err := a.Prompt(ctx, "work", nil); err != nil {
+	if _, err := a.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	nextInput(t, r.fa.thread())
@@ -591,7 +591,7 @@ func TestACompactSaveReachesTheHarnessWhenItReadsThem(t *testing.T) {
 			ctx := context.Background()
 			ag, a := r.create(t, NewAgent{Start: true, Workspace: "local"})
 			waitFor(t, func() bool { return r.agent(t, ag.ID).LivePromptRev == 1 })
-			res, err := a.Prompt(ctx, "work", nil)
+			res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -721,7 +721,7 @@ func TestEpochZeroTakesAnImageOnlyFirstMessage(t *testing.T) {
 	ctx := context.Background()
 	_, a := r.create(t, NewAgent{Start: true, Workspace: "local"})
 
-	res, err := a.Prompt(ctx, "", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}})
+	res, err := a.Prompt(ctx, "", []proto.PromptImage{{ID: "img", MediaType: "image/png", Path: "/tmp/x.png"}}, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}

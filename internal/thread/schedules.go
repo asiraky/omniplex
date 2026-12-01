@@ -175,7 +175,13 @@ func (a *Actor) dispatchScheduled(now int64) error {
 				return a.failSchedule(p, err)
 			}
 		}
-		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID, "")
+		// A usage-limit continuation is the thread carrying on with work a
+		// limit cut, not a person's schedule firing.
+		origin := proto.OriginScheduled
+		if p.Kind == proto.ScheduleLimit {
+			origin = proto.OriginRecovery
+		}
+		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID, origin, "")
 		if err != nil {
 			// A durable turn already records a provider failure. Never resend it.
 			for _, current := range a.state.Scheduled {
