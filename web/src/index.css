@@ -262,6 +262,22 @@
   }
 }
 
+/* A toast is dismissed by dragging it, so a press on one must start a drag and
+   never a text selection: on a desktop the drag otherwise picked out the
+   toast's words, and on a phone a long press raised the selection callout.
+   Its close button reads every press as its own, never the icon inside it:
+   sonner starts a swipe for a press on anything that is not a button. Sonner
+   injects its stylesheet after this one, hence the extra attribute. */
+[data-sonner-toaster] [data-sonner-toast] {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+[data-sonner-toaster] [data-close-button] > svg {
+  pointer-events: none;
+}
+
 /* A 44px hit area round a smaller control on a touch screen, without moving
    a pixel of it: an invisible ::after centred on the control, never smaller
    than the control itself. The element has to be positioned; this does not
