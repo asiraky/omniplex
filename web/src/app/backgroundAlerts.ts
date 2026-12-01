@@ -13,6 +13,7 @@
 
 import type { AlertSound } from "~/lib/alertSound";
 import type { ThreadMeta } from "~/protocol";
+import { signalUnread } from "~/threadStatus";
 
 export type AlertKind = "finished" | "failed" | "permission" | "question";
 
@@ -41,7 +42,13 @@ export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert 
   if (now === "needs_permission" && was !== now) return { kind: "permission" };
   if ((now === "needs_answer" && was !== now) || moved("askSeq")) return { kind: "question" };
   if ((now === "failed" && was !== now) || moved("failSeq")) return { kind: "failed" };
-  if (moved("doneSeq")) return { kind: next.turnFailed ? "failed" : "finished" };
+  if (moved("doneSeq")) {
+    // A question or a failure nobody has read yet was said when it was
+    // raised; a done arriving after it would only say less, over it.
+    if (signalUnread(next, next.askSeq)) return null;
+    if (!next.turnFailed) return { kind: "finished" };
+    return signalUnread(next, next.failSeq) ? null : { kind: "failed" };
+  }
   return null;
 }
 

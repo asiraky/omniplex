@@ -4,7 +4,8 @@
  *
  * - `busy`: a turn, the workspace lifecycle, or a subagent or monitor the agent
  *   will come back from. Nobody needs to look; the row stays quiet. A live
- *   shell (a dev server) does not count — the server leaves it out.
+ *   shell (a dev server) does not count — the server leaves it out. Waiting
+ *   on you beats it; so does a done, unless a turn is running.
  * - `new`: waiting on you, or done, asking or failing since you last looked.
  *   The server raises those (`doneSeq`, `askSeq`, `failSeq`); the end of a turn
  *   alone is none of them. A pending approval or question counts while it
@@ -41,14 +42,18 @@ export function signalUnread(s: ThreadMeta, seq: number | undefined) {
   return s.lastViewedSeq !== undefined && (seq ?? 0) > s.lastViewedSeq;
 }
 
+/** Blocked on an approval or an answer from the user. */
+export function waitsOnUser(t: ThreadMeta): boolean {
+  return t.attention === "needs_permission" || t.attention === "needs_answer";
+}
+
 /**
  * Waiting on the person: an approval or a question pending, a question asked
  * in prose, or a failure, the last two until someone has read them.
  */
 export function wantsYou(s: ThreadMeta) {
   return (
-    s.attention === "needs_permission" ||
-    s.attention === "needs_answer" ||
+    waitsOnUser(s) ||
     signalUnread(s, s.askSeq) ||
     signalUnread(s, s.failSeq)
   );
@@ -56,10 +61,16 @@ export function wantsYou(s: ThreadMeta) {
 
 export function rowStatus(s: ThreadMeta): RowStatus {
   if (s.attention === "failed") return "failed";
+  // Needing you holds whatever else is running: a turn can end on a question
+  // with its own subagents still out.
+  if (wantsYou(s)) return "new";
   // A running thread's log moves with every token, so it is always unread;
   // announcing that would light every busy row.
+  if (s.attention === "working") return "busy";
+  // A done is raised with background work still out only when that work
+  // predates the request, so it does not hide the done.
+  if (signalUnread(s, s.doneSeq)) return "new";
   if (busy(s)) return "busy";
-  if (wantsYou(s) || signalUnread(s, s.doneSeq)) return "new";
   if (signalUnread(s, s.updateSeq) || (s.lastViewedSeq === 0 && s.headSeq > 0)) return "unread";
   return "quiet";
 }

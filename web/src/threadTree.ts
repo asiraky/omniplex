@@ -12,7 +12,7 @@
  */
 
 import type { ThreadMeta } from "~/protocol";
-import { busy, signalUnread } from "~/threadStatus";
+import { busy, signalUnread, waitsOnUser } from "~/threadStatus";
 
 export interface ThreadTree {
   byId: Map<string, ThreadMeta>;
@@ -82,11 +82,6 @@ export function descendants(tree: ThreadTree, id: string): Descendant[] {
   };
   walk(id, 0);
   return out;
-}
-
-/** Blocked on an approval or an answer from the user. */
-export function waitsOnUser(t: ThreadMeta): boolean {
-  return t.attention === "needs_permission" || t.attention === "needs_answer";
 }
 
 /**

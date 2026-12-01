@@ -64,8 +64,8 @@ export const AgentRow = memo(function AgentRow({
   // nobody has read: the agent waits on you, whatever its children do.
   const pending = (!!thread && wantsYou(thread)) || childNeedsYou;
   // A turn that ended with delegated work still out is not done: it spins
-  // the same as one still running.
-  const busy = status === "busy" || childBusy;
+  // the same as one still running, unless it has something to say.
+  const busy = status === "busy" || (childBusy && status !== "new" && status !== "failed");
   // Done, or something to read, since you last looked: the name steps up, as
   // a thread row's title does. Only waiting on you earns the badge.
   const fresh = !active && !busy && (status === "new" || status === "unread");

@@ -21,7 +21,7 @@ import { fmtAgo } from "~/lib/format";
 import type { CommandId } from "~/lib/keybindings";
 import { cn } from "~/lib/utils";
 import type { ThreadMeta } from "~/protocol";
-import { phaseTakesMessages, rowStatus, unread, wantsYou, type RowStatus } from "~/threadStatus";
+import { phaseTakesMessages, rowStatus, unread, type RowStatus } from "~/threadStatus";
 import { useFileDrop } from "~/useFileDrop";
 import { useShortcut } from "~/useShortcuts";
 import { useNow } from "~/useNow";
@@ -33,14 +33,14 @@ import { ThreadHoverCard } from "./ThreadHoverCard";
 /** The title line: the title, whatever the thread is doing, and when. */
 function TitleLine({
   s,
-  isNew,
+  bold,
   reordering,
   jumpHint,
 }: {
   s: ThreadMeta;
   /** Something here nobody has read: the title steps up, with the badge when
       it is new and on its own when it is only unread. */
-  isNew: boolean;
+  bold: boolean;
   /** The row's controls are put away in reorder mode, so the line keeps its
       full width. */
   reordering: boolean;
@@ -76,7 +76,7 @@ function TitleLine({
           : "not-mouse:pr-8 not-mouse:md:pr-22 max-md:mouse:group-hover:pr-8 max-md:mouse:group-focus-within:pr-8 md:mouse:group-hover:pr-18 md:mouse:group-focus-within:pr-18",
       )}
     >
-      <span className={cn("min-w-0 truncate text-[13px]", isNew && "font-semibold")}>
+      <span className={cn("min-w-0 truncate text-[13px]", bold && "font-semibold")}>
         {s.title || "Untitled"}
       </span>
       {!!s.scheduledCount && (
@@ -344,9 +344,10 @@ export const ThreadRow = memo(function ThreadRow({
   const renameChosen = useRef(false);
   const own = rowStatus(s);
   // A thread whose turn ended while what it delegated still runs is not done:
-  // it reads as working until the last of them stops. Waiting on you itself
-  // is the exception, which says so whatever the children are doing.
-  const status: RowStatus = childBusy && own !== "failed" && !wantsYou(s) ? "busy" : own;
+  // it reads as working until the last of them stops. Anything it has to say
+  // (waiting on you, a failure, a done the server raised past children made
+  // for an earlier request) says so whatever the children are doing.
+  const status: RowStatus = childBusy && (own === "quiet" || own === "unread") ? "busy" : own;
   const working = status === "busy" || childBusy;
   // The active row is being read, so it has nothing new to announce.
   // A delegated thread waiting on the user is louder than this one being
@@ -483,7 +484,7 @@ export const ThreadRow = memo(function ThreadRow({
                         right — timestamp above, provider logo below. */}
                     <TitleLine
                       s={s}
-                      isNew={bold}
+                      bold={bold}
                       reordering={reordering}
                       jumpHint={jumpHint}
                     />

@@ -44,6 +44,22 @@ describe("alertFor", () => {
     expect(alertFor(meta("working", { doneSeq: 3 }), next)?.kind).toBe("failed");
   });
 
+  it("lets a question or failure still unread stand rather than say done over it", () => {
+    const prev = meta("needs_prompt", { askSeq: 8, doneSeq: 3, lastViewedSeq: 5 });
+    // The request that ended on a question settles a scan later.
+    expect(alertFor(prev, meta("needs_prompt", { askSeq: 8, doneSeq: 9, lastViewedSeq: 5 }))).toBeNull();
+    // Once the question is read, a later done is news again.
+    expect(alertFor(prev, meta("needs_prompt", { askSeq: 8, doneSeq: 9, lastViewedSeq: 8 }))?.kind).toBe(
+      "finished",
+    );
+    const failed = { turnFailed: true, failSeq: 8, lastViewedSeq: 5 };
+    expect(alertFor(meta("needs_prompt", { ...failed, doneSeq: 3 }), meta("needs_prompt", { ...failed, doneSeq: 9 }))).toBeNull();
+    const read = { ...failed, lastViewedSeq: 8 };
+    expect(alertFor(meta("needs_prompt", { ...read, doneSeq: 3 }), meta("needs_prompt", { ...read, doneSeq: 9 }))?.kind).toBe(
+      "failed",
+    );
+  });
+
   it("says nothing when a turn ends with no signal raised", () => {
     // A loop's no-op tick, or a parent whose children are still out.
     const prev = meta("working", { doneSeq: 3 });

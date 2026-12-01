@@ -8,7 +8,8 @@
  */
 
 import type { PendingElicitation, PendingPermission, ThreadMeta } from "~/protocol";
-import { waitsOnUser, type ThreadTree } from "~/threadTree";
+import { waitsOnUser } from "~/threadStatus";
+import type { ThreadTree } from "~/threadTree";
 
 /** What one child has pending, as `GET /api/threads/{id}/pending` answers. */
 export interface ChildPending {

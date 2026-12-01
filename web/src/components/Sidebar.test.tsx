@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1144,6 +1144,19 @@ describe("delegated threads", () => {
     expect(screen.queryByRole("button", { name: /^Thread kid/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^Thread orphan/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Thread a/ }).textContent).toContain("needs you");
+  });
+
+  it("spins a parent while a child works, unless the parent has news of its own", () => {
+    const parent = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 5 };
+    const kid = thread("kid", { parentId: "a", attention: "working" });
+    renderSidebar({ threads: [thread("a", parent), kid] });
+    const row = () => screen.getByRole("button", { name: /^Thread a/ });
+    expect(within(row()).getByLabelText("Working")).toBeTruthy();
+    expect(within(row()).queryByLabelText("New since you last looked")).toBeNull();
+    cleanup();
+    // A done the server raised past a child made for an earlier request.
+    renderSidebar({ threads: [thread("a", { ...parent, doneSeq: 9 }), kid] });
+    expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
   });
 });
 

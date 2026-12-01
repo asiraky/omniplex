@@ -40,9 +40,21 @@ describe("rowStatus", () => {
     expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 0, headSeq: 0 }))).toBe("quiet");
   });
 
-  it("keeps a working or background thread busy however much it raised", () => {
+  it("keeps a running turn busy over a done or an update", () => {
     expect(rowStatus(thread({ attention: "working", lastViewedSeq: 1, doneSeq: 9 }))).toBe("busy");
     expect(rowStatus(thread({ attention: "background", lastViewedSeq: 1, updateSeq: 9 }))).toBe("busy");
+  });
+
+  it("says it needs you over any work still running", () => {
+    for (const attention of ["working", "background"] as const) {
+      expect(rowStatus(thread({ attention, lastViewedSeq: 1, askSeq: 9 }))).toBe("new");
+      expect(rowStatus(thread({ attention, lastViewedSeq: 1, failSeq: 9 }))).toBe("new");
+    }
+  });
+
+  it("shows a done raised past background work from before the request", () => {
+    expect(rowStatus(thread({ attention: "background", lastViewedSeq: 1, doneSeq: 9 }))).toBe("new");
+    expect(rowStatus(thread({ attention: "background", lastViewedSeq: 9, doneSeq: 9 }))).toBe("busy");
   });
 
   it("reports a failed workspace over everything else", () => {
