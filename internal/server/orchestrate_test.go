@@ -1146,3 +1146,61 @@ func TestCloseErrorIsCleanupFailedOnlyForATeardownThatFailed(t *testing.T) {
 		}
 	}
 }
+
+// Closing the orchestrator waits for a flush already under way: none of its
+// work outlives the server it belongs to.
+func TestOrchestratorCloseWaitsForAFlushUnderWay(t *testing.T) {
+	o := newOrchestrator(&Server{logf: t.Logf})
+	o.sendMu.Lock() // the flush stalls as one mid-delivery would
+	started := make(chan struct{})
+	o.spawn(func() {
+		close(started)
+		o.flush("parent")
+	})
+	<-started
+
+	closed := make(chan struct{})
+	go func() {
+		o.close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("close returned while a flush was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	o.sendMu.Unlock()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not return once the flush ended")
+	}
+}
+
+// Closing the orchestrator ends a wake still inside its window rather than
+// waiting it out, and turns away work that arrives after.
+func TestOrchestratorCloseEndsAWindowAndTakesNoMoreWork(t *testing.T) {
+	prev := wakeWindow
+	wakeWindow = time.Hour
+	t.Cleanup(func() { wakeWindow = prev })
+	o := newOrchestrator(&Server{logf: t.Logf})
+	o.later("parent")
+
+	closed := make(chan struct{})
+	go func() {
+		o.close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close waited out the wake's window")
+	}
+
+	ran := false
+	o.spawn(func() { ran = true })
+	o.bg.Wait()
+	if ran {
+		t.Fatal("work started after close")
+	}
+}
