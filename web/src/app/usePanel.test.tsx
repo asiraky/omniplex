@@ -4,15 +4,15 @@ import { describe, expect, it } from "vitest";
 
 import { viewport } from "~/test/harness";
 
-import type { ThreadStore } from "./threadStore";
+import { createThreadStore } from "./threadStore";
 import { usePanel } from "./usePanel";
 
-const store = { get: () => undefined } as unknown as ThreadStore;
+const open = () => renderHook(() => usePanel(createThreadStore(null)));
 
 describe("usePanel work focus", () => {
   it("drops a focus the phone sheet closed on before showing it", () => {
     viewport("phone");
-    const { result } = renderHook(() => usePanel(store));
+    const { result } = open();
     act(() => result.current.openJobs("job-1"));
     expect(result.current.workSheet).toBe(true);
     expect(result.current.workFocus?.jobId).toBe("job-1");
@@ -22,13 +22,16 @@ describe("usePanel work focus", () => {
     expect(result.current.workFocus).toBeNull();
   });
 
-  it("keeps the focus a desktop request makes until the Work view takes it", () => {
-    const { result } = renderHook(() => usePanel(store));
+  it("keeps a newer focus when the Work view reports taking an older one", () => {
+    const { result } = open();
     act(() => result.current.openJobs("job-1"));
-    const focus = result.current.workFocus;
-    expect(focus?.jobId).toBe("job-1");
+    const first = result.current.workFocus!;
+    act(() => result.current.openJobs("job-2"));
 
-    act(() => result.current.workFocusTaken(focus!.nonce));
+    act(() => result.current.workFocusTaken(first.nonce));
+    expect(result.current.workFocus?.jobId).toBe("job-2");
+
+    act(() => result.current.workFocusTaken(result.current.workFocus!.nonce));
     expect(result.current.workFocus).toBeNull();
   });
 });

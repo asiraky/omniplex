@@ -22,7 +22,7 @@ import { WorkNewsSource } from "./workNews";
 // The Work view stays out of the first load: it shows only in the panel's Work
 // tab or the phone's sheet, never on first paint. It is fetched once the page
 // is idle, so a first open rarely waits.
-const workSurface = chunk(() => import("./WorkSurface").then((m) => m.WorkSurface));
+const surfaceChunk = chunk(() => import("./WorkSurface").then((m) => m.WorkSurface));
 
 const failed = (what: string) => (e: unknown) =>
   toast.error(what, { description: e instanceof Error ? e.message : String(e) });
@@ -60,8 +60,8 @@ export function ThreadWork({
   const desktop = useIsDesktop();
   const { workSlot, workSheet, closeWorkSheet, workFocus, workFocusTaken } = panel;
   const [full, setFull] = useState(false);
-  useIdlePrefetch(workSurface);
-  const { loaded: WorkSurface, failed: surfaceFailed } = useChunk(workSurface, !!workSlot || workSheet);
+  useIdlePrefetch(surfaceChunk);
+  const { loaded: WorkSurface, failed: surfaceFailed } = useChunk(surfaceChunk, !!workSlot || workSheet);
 
   const actions = useMemo<WorkActions>(() => {
     const client = () => {
