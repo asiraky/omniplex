@@ -1854,8 +1854,9 @@ func (o *orchestrator) owedAt(child string) int64 {
 }
 
 // delivered drops what child owed: its result reached the parent another
-// way, or the parent stopped it. News of it still waiting for a wake's
-// window goes too; a wake already in the parent's queue keeps it.
+// way, the parent stopped it, or it was deleted. News of it still waiting
+// for a wake's window goes too; a wake already in the parent's queue keeps
+// it.
 func (o *orchestrator) delivered(child string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -2112,7 +2113,7 @@ func (o *orchestrator) flush(parent string) {
 			o.mu.Unlock()
 			return
 		}
-		entries, qid, restored := slices.Clone(b.entries), b.queueID, b.restored
+		entries, qid, restored, sent := slices.Clone(b.entries), b.queueID, b.restored, b.sent
 		o.mu.Unlock()
 		if restored {
 			if !o.settle(ctx, parent, b) {
@@ -2120,15 +2121,18 @@ func (o *orchestrator) flush(parent string) {
 			}
 			continue
 		}
+		if o.dropDeleted(ctx, entries[sent:]) {
+			continue
+		}
 		text, some := wakeText(entries)
 		if !some && qid == "" {
-			// Everything in it was delivered another way: unless more came
-			// meanwhile, there is nothing to wake the parent for.
+			// Everything in it was delivered another way or its thread
+			// deleted: unless more came meanwhile, there is nothing to wake
+			// the parent for.
 			o.mu.Lock()
 			more := len(b.entries) > len(entries)
 			if !more && o.batches[parent] == b {
-				delete(o.batches, parent)
-				o.persistWake(parent)
+				o.dropBatch(parent)
 			}
 			o.mu.Unlock()
 			if more {
@@ -2193,6 +2197,25 @@ func (o *orchestrator) flush(parent string) {
 	}
 }
 
+// dropDeleted marks gone the news of threads deleted since it was
+// collected, and reports whether there was any. A thread's news leaves owed
+// for a batch once it finishes, and a delete stops it first: the scan that
+// sees the row gone finds nothing owed to drop, so the batch is checked as
+// it goes out — after a restart too, which reads it back as it was.
+func (o *orchestrator) dropDeleted(ctx context.Context, entries []wakeEntry) bool {
+	dropped := false
+	for _, e := range entries {
+		if e.gone {
+			continue
+		}
+		if _, err := o.s.store.Thread(ctx, e.id); errors.Is(err, store.ErrNotFound) {
+			o.delivered(e.id)
+			dropped = true
+		}
+	}
+	return dropped
+}
+
 // reach is the parent a wake goes to, with its harness up. One closed or
 // gone, or that will not start, has its wake forgotten.
 func (o *orchestrator) reach(ctx context.Context, parent string, b *wakeBatch) (*thread.Actor, bool) {
@@ -2220,9 +2243,17 @@ func (o *orchestrator) forget(parent string, b *wakeBatch) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.batches[parent] == b {
-		delete(o.batches, parent)
-		o.persistWake(parent)
+		o.dropBatch(parent)
 	}
+}
+
+// dropBatch deletes parent's batch, under o.mu. It may have been all that
+// kept the parent busy, and no list change will say its own result is in
+// now: rescan.
+func (o *orchestrator) dropBatch(parent string) {
+	delete(o.batches, parent)
+	o.persistWake(parent)
+	o.poke()
 }
 
 // settle finds out what became of a wake the last process queued, and
@@ -2256,7 +2287,8 @@ func (o *orchestrator) settle(ctx context.Context, parent string, b *wakeBatch) 
 	}
 	b.restored, b.queueID, b.sent = false, "", 0
 	if len(b.entries) == 0 {
-		delete(o.batches, parent)
+		o.dropBatch(parent)
+		return true
 	}
 	o.persistWake(parent)
 	return true

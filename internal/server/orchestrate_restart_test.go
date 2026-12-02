@@ -36,6 +36,13 @@ type restartRig struct {
 
 func newRestartRig(t *testing.T) *restartRig {
 	t.Helper()
+	return newRestartRigWindow(t, 100*time.Millisecond)
+}
+
+// newRestartRigWindow is a restartRig whose first boot batches wakes for
+// window: a server reads wakeWindow as it boots, so it is set before then.
+func newRestartRigWindow(t *testing.T, window time.Duration) *restartRig {
+	t.Helper()
 	// Goroutines of a server that was restarted can outlive the test; they
 	// log nowhere once it is over.
 	var (
@@ -44,7 +51,7 @@ func newRestartRig(t *testing.T) *restartRig {
 	)
 	t.Cleanup(func() { logMu.Lock(); over = true; logMu.Unlock() })
 	prev := wakeWindow
-	wakeWindow = 100 * time.Millisecond
+	wakeWindow = window
 	t.Cleanup(func() { wakeWindow = prev })
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("OMNIPLEX_CONFIG", filepath.Join(t.TempDir(), "config.json"))
@@ -215,9 +222,7 @@ func TestARestartKeepsAChildsResultOwed(t *testing.T) {
 // A child's result still inside its wake's window when the server went down
 // wakes the parent once after it comes back.
 func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
-	r := newRestartRig(t)
-	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
-	r.restart()
+	r := newRestartRigWindow(t, time.Hour)
 	parent, _ := r.parent()
 	r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
@@ -236,9 +241,7 @@ func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
 // A server stopping while a wake waits on a harness start that will not
 // finish stops anyway, and keeps the wake for the next start.
 func TestAStopDuringAStalledWakeKeepsIt(t *testing.T) {
-	r := newRestartRig(t)
-	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
-	r.restart()
+	r := newRestartRigWindow(t, time.Hour)
 	parent, _ := r.parent()
 	r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
@@ -268,6 +271,119 @@ func TestAStopDuringAStalledWakeKeepsIt(t *testing.T) {
 	if err != nil || len(ws) != 1 || ws[0].Parent != parent {
 		t.Fatalf("wakes after the stop = %+v, %v; want the parent's wake kept", ws, err)
 	}
+}
+
+// A child deleted after its result went into a wake, before the wake was
+// sent, is news of nothing: the parent is not woken for it, even when the
+// wake is read back after a restart.
+func TestAWakeForADeletedChildIsNotSent(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	parent, _ := r.parent()
+	ctx := context.Background()
+	child := r.delegate(parent, "quick")
+	eventually(t, "the wake is recorded", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && len(ws) == 1
+	})
+	if err := r.mgr.Delete(ctx, child, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child is deleted", func() bool {
+		_, err := r.st.Thread(ctx, child)
+		return errors.Is(err, store.ErrNotFound)
+	})
+
+	r.down()
+	wakeWindow = 100 * time.Millisecond
+	r.up(t)
+	// The row goes whether the wake is dropped or sent; a sent one reaches
+	// the harness well within the sleep after.
+	eventually(t, "the wake is settled", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && len(ws) == 0
+	})
+	time.Sleep(3 * wakeWindow)
+	if w := r.wakes(parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q for a deleted child, want nothing", w)
+	}
+	if r.srv.orch.busy(parent) {
+		t.Fatal("parent still collecting news of a deleted child")
+	}
+}
+
+// A wake left with nothing to say once a deleted child's news is dropped
+// was all that kept its parent busy: the parent's own result then goes to
+// the thread that delegated it.
+func TestAWakeDroppedForADeletedChildLetsItsParentsResultThrough(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	top, _ := r.parent()
+	ctx := context.Background()
+	mid := r.delegate(top, "HOLD mid")
+	r.running("HOLD mid")
+	child := r.delegate(mid, "HOLD child")
+	r.running("HOLD child")
+	r.h.release(t, "HOLD mid")
+	r.h.release(t, "HOLD child")
+	eventually(t, "the child's news waits for mid's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool { return w.Parent == mid })
+	})
+	if err := r.mgr.Delete(ctx, child, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child is deleted", func() bool {
+		_, err := r.st.Thread(ctx, child)
+		return errors.Is(err, store.ErrNotFound)
+	})
+
+	// The delete's own list changes rescan as they land; one after the
+	// flush would hide a flush that leaves mid's result unseen.
+	time.Sleep(300 * time.Millisecond)
+	r.srv.orch.flush(mid) // its window, cut short
+	eventually(t, "mid's result goes into top's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool {
+			return w.Parent == top && slices.ContainsFunc(w.Entries, func(e store.WakeEntry) bool {
+				return e.ID == mid && strings.Contains(e.Text, "finished HOLD mid")
+			})
+		})
+	})
+	if got := r.wakes(mid); len(got) != 0 {
+		t.Fatalf("mid woken with %q for a deleted child, want nothing", got)
+	}
+}
+
+// A wake forgotten because its parent was closed inside the window was all
+// that kept that parent busy: the parent's own result then goes to the
+// thread that delegated it.
+func TestAWakeForgottenForAClosedParentLetsItsResultThrough(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	top, _ := r.parent()
+	ctx := context.Background()
+	mid := r.delegate(top, "HOLD mid")
+	r.running("HOLD mid")
+	r.delegate(mid, "HOLD child")
+	r.running("HOLD child")
+	r.h.release(t, "HOLD mid")
+	r.h.release(t, "HOLD child")
+	eventually(t, "the child's news waits for mid's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool { return w.Parent == mid })
+	})
+	if err := r.mgr.Close(ctx, mid, "closed"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The close's own list change rescans as it lands; one after the flush
+	// would hide a flush that leaves mid's result unseen.
+	time.Sleep(300 * time.Millisecond)
+	r.srv.orch.flush(mid) // its window, cut short
+	eventually(t, "mid's result goes into top's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool {
+			return w.Parent == top && slices.ContainsFunc(w.Entries, func(e store.WakeEntry) bool { return e.ID == mid })
+		})
+	})
 }
 
 // A wake queued on a parent mid-turn when the server went down is held with
@@ -346,9 +462,7 @@ func TestARestartDuringAWaitStillDeliversTheResult(t *testing.T) {
 // A child that finished as the server went down, before its parent was
 // told, wakes the parent once on the next start.
 func TestARestartWakesForAResultThatLandedAsItWentDown(t *testing.T) {
-	r := newRestartRig(t)
-	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
-	r.restart()
+	r := newRestartRigWindow(t, time.Hour)
 	parent, _ := r.parent()
 	child := r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
