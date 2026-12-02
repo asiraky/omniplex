@@ -283,7 +283,9 @@ func TestAPlainFolderThreadWorksInTheFolder(t *testing.T) {
 	}
 	defer a.Dispose("test done")
 	meta, _ := st.Thread(context.Background(), a.ID)
-	if meta.WorkspaceMode != "local" || meta.Cwd != root || meta.FolderID != p.Folders[0].ID {
+	// The workspace is named the way git names it, with symlinks resolved;
+	// the temp folder is behind one on macOS.
+	if meta.WorkspaceMode != "local" || meta.Cwd != canonicalPath(root) || meta.FolderID != p.Folders[0].ID {
 		t.Fatalf("thread = mode %q cwd %q folder %q", meta.WorkspaceMode, meta.Cwd, meta.FolderID)
 	}
 	if _, err := mgr.CreateProject(context.Background(), CreateProjectOptions{ProjectID: p.ID, WorkspacePath: root}); err == nil {

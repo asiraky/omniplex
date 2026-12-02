@@ -209,7 +209,15 @@ func ResolveHook(root, rel string) (string, error) {
 // repository here while git, told to stop short of it, disagrees.
 func IsGit(dir string) bool {
 	ceilings := ceilingDirs()
-	for d := filepath.Clean(dir); ; {
+	start := filepath.Clean(dir)
+	// Git checks ceilings against the folder's real path, so a walk that has
+	// to honour one walks that path too.
+	if len(ceilings) > 0 {
+		if resolved, err := filepath.EvalSymlinks(start); err == nil {
+			start = resolved
+		}
+	}
+	for d := start; ; {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
 			return true
 		}
@@ -221,13 +229,18 @@ func IsGit(dir string) bool {
 	}
 }
 
-// ceilingDirs is GIT_CEILING_DIRECTORIES as cleaned absolute paths. Git
+// ceilingDirs is GIT_CEILING_DIRECTORIES as cleaned absolute paths, each also
+// under the name symlinks resolve it to, which is the name git compares. Git
 // ignores a relative entry, and so does this.
 func ceilingDirs() []string {
 	var out []string
 	for _, c := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
-		if filepath.IsAbs(c) {
-			out = append(out, filepath.Clean(c))
+		if !filepath.IsAbs(c) {
+			continue
+		}
+		out = append(out, filepath.Clean(c))
+		if resolved, err := filepath.EvalSymlinks(c); err == nil {
+			out = append(out, resolved)
 		}
 	}
 	return out

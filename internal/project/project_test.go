@@ -59,6 +59,11 @@ func TestIsGitStopsAtACeilingAsGitDoes(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A ceiling named through a symlink still stops a walk of the real path.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name, ceiling, dir string
 		want               bool
@@ -69,6 +74,7 @@ func TestIsGitStopsAtACeilingAsGitDoes(t *testing.T) {
 		{"ceiling above the repository", base, plain, true},
 		{"one of several ceilings", "/nowhere" + string(filepath.ListSeparator) + repo, plain, false},
 		{"relative ceiling ignored", "repo", plain, true},
+		{"ceiling named through a symlink", link, plain, false},
 		{"the folder itself is still searched", base, repo, true},
 		{"a repository root under the ceiling", repo, repo, true},
 	} {

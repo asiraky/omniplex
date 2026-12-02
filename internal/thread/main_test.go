@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 	// reads as git and a thread meant to work in it gets a copy instead. Git
 	// and project.IsGit both stop short of a ceiling, so nothing above the
 	// temp folder can reach a test.
-	if err := os.Setenv("GIT_CEILING_DIRECTORIES", tempCeilings()); err != nil {
+	if err := os.Setenv("GIT_CEILING_DIRECTORIES", ceilings()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -41,15 +41,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// tempCeilings is GIT_CEILING_DIRECTORIES with the temp folder added, under
-// both its own name and the one symlinks resolve it to (macOS's /var is
-// /private/var), since a test may hold either.
-func tempCeilings() string {
-	list := filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES"))
-	tmp := filepath.Clean(os.TempDir())
-	list = append(list, tmp)
-	if resolved, err := filepath.EvalSymlinks(tmp); err == nil && resolved != tmp {
-		list = append(list, resolved)
-	}
+// ceilings is GIT_CEILING_DIRECTORIES with the temp folder added.
+func ceilings() string {
+	list := append(filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")), os.TempDir())
 	return strings.Join(list, string(filepath.ListSeparator))
 }
