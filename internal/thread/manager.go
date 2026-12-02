@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,7 +185,25 @@ type Manager struct {
 	recoverCtx      context.Context
 	recoverStop     context.CancelFunc
 	recoveryRetries []time.Duration
+
+	// startCtx is every adopted actor's start context (Actor.startCtx).
+	// StopStarts cancels it, so a harness start that never answers gives up
+	// rather than holding the shutdown behind it. starting counts the starts
+	// under way per thread, for the shutdown to name the ones it gave up on;
+	// guarded by mu.
+	startCtx   context.Context
+	stopStarts context.CancelCauseFunc
+	starting   map[string]int
+	// shutdownWait bounds Shutdown; see shutdownWait.
+	shutdownWait time.Duration
+	shutdownOnce sync.Once
 }
+
+// shutdownWait is how long Shutdown waits for the harnesses to go down. A start
+// is cancelled at once, but an adapter that ignores its context can still
+// hold a thread; past this the server exits without it rather than wait for
+// someone to kill it by hand.
+const shutdownWait = 10 * time.Second
 
 // probeTTL bounds how stale a readiness answer may be.
 const probeTTL = 30 * time.Second
@@ -255,6 +274,7 @@ func NewManager(st *store.Store, logf func(string, ...any), ads ...adapter.Adapt
 		logf:            logf,
 		actors:          map[string]*Actor{},
 		exitedFailed:    map[string]bool{},
+		starting:        map[string]int{},
 		probes:          map[string]probeResult{},
 		models:          map[string]modelResult{},
 		refreshing:      map[string]bool{},
@@ -268,6 +288,7 @@ func NewManager(st *store.Store, logf func(string, ...any), ads ...adapter.Adapt
 		authFlows:       map[string]*authFlow{},
 		usageScan:       usage.NewScanner(),
 		recoveryRetries: recoveryRetries,
+		shutdownWait:    shutdownWait,
 		idleEvictAfter:  idleEvictAfter,
 		updates:         map[string]UpdateStatus{},
 		updatePacing:    defaultUpdatePacing,
@@ -276,6 +297,7 @@ func NewManager(st *store.Store, logf func(string, ...any), ads ...adapter.Adapt
 	}
 	m.recoverCtx, m.recoverStop = context.WithCancel(context.Background())
 	m.background, m.stopBackground = context.WithCancel(context.Background())
+	m.startCtx, m.stopStarts = context.WithCancelCause(context.Background())
 	for _, ad := range ads {
 		m.drivers[ad.ID()] = ad
 		m.driverOrder = append(m.driverOrder, ad.ID())
@@ -1673,6 +1695,8 @@ func (m *Manager) adopt(a *Actor) {
 	a.imagePath = m.imagePath
 	a.toolImage = m.toolImage
 	a.cardLive = m.liveCard
+	a.startCtx = m.startCtx
+	a.onStart = func(on bool) { m.noteStarting(a.ID, on) }
 	a.mu.Unlock()
 	m.bindQuota(a)
 	select {
@@ -1995,31 +2019,87 @@ func (m *Manager) ForceDelete(ctx context.Context, id string) error {
 	return nil
 }
 
+// noteStarting counts a harness start for id beginning or ending.
+func (m *Manager) noteStarting(id string, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if on {
+		m.starting[id]++
+	} else if m.starting[id]--; m.starting[id] <= 0 {
+		delete(m.starting, id)
+	}
+}
+
+// StopStarts cancels every harness start under way, and every one begun
+// after: each fails with errShutdown. The server calls it before closing
+// anything that may be waiting on one; Shutdown calls it first too.
+func (m *Manager) StopStarts() {
+	m.stopStarts(errShutdown)
+}
+
 // Shutdown tears down every harness process. Threads are left resumable: the
 // log is the thread, and a restart reattaches to it.
+//
+// Every harness start is cancelled first, and the whole teardown is bounded
+// by shutdownWait. Past it, Shutdown logs the threads still starting a
+// harness and returns without waiting for them. Their rows keep the phase
+// they had, as a kill would leave them, so the next server resumes them.
+// Only the first call does anything.
 func (m *Manager) Shutdown() {
-	m.recoverStop()
-	if m.schedulerCancel != nil {
-		m.schedulerCancel()
-		m.schedulerWG.Wait()
+	m.shutdownOnce.Do(func() {
+		if starting, gaveUp := m.shutdown(); gaveUp {
+			m.logf("shutdown: gave up after %s; threads still starting a harness: %v", m.shutdownWait, starting)
+		}
+	})
+}
+
+// shutdown is Shutdown. gaveUp says it ran out of time, and starting is then
+// the threads still starting a harness, sorted.
+func (m *Manager) shutdown() (starting []string, gaveUp bool) {
+	m.StopStarts()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.recoverStop()
+		if m.schedulerCancel != nil {
+			m.schedulerCancel()
+			m.schedulerWG.Wait()
+		}
+		if m.evictorCancel != nil {
+			m.evictorCancel()
+			m.evictorWG.Wait()
+		}
+		if m.stopBackground != nil {
+			m.stopBackground()
+			m.backgroundWG.Wait()
+		}
+		m.lifecycle.Lock()
+		defer m.lifecycle.Unlock()
+		m.mu.Lock()
+		actors := m.actors
+		m.actors = map[string]*Actor{}
+		m.mu.Unlock()
+		// All at once: one harness slow to go must not keep the rest up.
+		var wg sync.WaitGroup
+		for _, a := range actors {
+			wg.Go(func() { a.Dispose("server shutdown") })
+		}
+		wg.Wait()
+	}()
+	timer := time.NewTimer(m.shutdownWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil, false
+	case <-timer.C:
 	}
-	if m.evictorCancel != nil {
-		m.evictorCancel()
-		m.evictorWG.Wait()
+	m.mu.RLock()
+	for id := range m.starting {
+		starting = append(starting, id)
 	}
-	if m.stopBackground != nil {
-		m.stopBackground()
-		m.backgroundWG.Wait()
-	}
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
-	m.mu.Lock()
-	actors := m.actors
-	m.actors = map[string]*Actor{}
-	m.mu.Unlock()
-	for _, a := range actors {
-		a.Dispose("server shutdown")
-	}
+	m.mu.RUnlock()
+	slices.Sort(starting)
+	return starting, true
 }
 
 // ---- thread-list change notifications ----

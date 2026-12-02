@@ -139,6 +139,10 @@ func (a *Actor) dispatchScheduled(now int64) error {
 			reply := make(chan cmdResult, 1)
 			a.handle(command{kind: cmdActivate, resume: true, reply: reply})
 			if result := <-reply; result.err != nil {
+				if errors.Is(result.err, errShutdown) {
+					// Still ready: the next server picks it up.
+					return result.err
+				}
 				return a.failSchedule(p, result.err)
 			}
 		}

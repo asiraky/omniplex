@@ -46,6 +46,9 @@ type fakeAdapter struct {
 	listGate      chan struct{}
 	createGate    <-chan struct{}
 	createStarted chan<- struct{}
+	// createDeaf makes createGate ignore the start's context too, as a CLI
+	// stuck on an auth prompt does.
+	createDeaf bool
 	// cancelGate, modeGate and steerGate hold every thread's Cancel, SetMode
 	// and Steer until closed (or the call's deadline), for a harness that is
 	// slow to answer or never does.
@@ -291,7 +294,9 @@ func (f *fakeAdapter) CreateSession(ctx context.Context, host adapter.HostServic
 	if f.createStarted != nil {
 		f.createStarted <- struct{}{}
 	}
-	if f.createGate != nil {
+	if f.createGate != nil && f.createDeaf {
+		<-f.createGate
+	} else if f.createGate != nil {
 		select {
 		case <-f.createGate:
 		case <-ctx.Done():

@@ -68,6 +68,13 @@ type Actor struct {
 	// after its harness exited is not a restart, and the manager clears it
 	// (adopt). Guarded by mu.
 	restored bool
+	// startCtx is the manager's start context (adopt): cancelled when the
+	// server shuts down, it ends a harness start still waiting on its
+	// process. onStart hears each start begin and end, so a shutdown that
+	// gives up can name the threads still starting. Both nil for an actor no
+	// manager adopted. Guarded by mu.
+	startCtx context.Context
+	onStart  func(starting bool)
 	// sendFirst is the queue id of a prompt a human sent into an idle thread
 	// past a held queue, typed or by Send now, while a control call was
 	// still on its way. It runs before the held prompts, the way it would
@@ -1864,7 +1871,17 @@ func (a *Actor) handle(c command) (stop bool) {
 // the setup harnessExtras builds from the thread as it is now are filled in
 // here. It is how activation starts a harness, and how a restart starts the
 // one that replaces it.
-func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) error {
+//
+// A start the shutdown cut short fails with errShutdown, whatever the adapter
+// made of its cancelled context.
+func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) (err error) {
+	ctx, done := a.startContext(ctx)
+	defer func() {
+		if err != nil && errors.Is(context.Cause(ctx), errShutdown) {
+			err = errShutdown
+		}
+		done()
+	}()
 	cwd := o.Cwd
 	// A resumed thread's worktree can be deleted or moved while the server
 	// is down. A harness started there fails later with an error that never
@@ -1901,6 +1918,37 @@ func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) error
 	a.pump(sess)
 	a.startCheckpoints()
 	return nil
+}
+
+// errShutdown is what a harness start the server's shutdown cut short fails
+// with. Nothing went wrong with the thread: whatever the start was for is
+// left as it was, for the next server's start to carry out.
+var errShutdown = errors.New("the server is shutting down")
+
+// startContext is ctx, also cancelled with errShutdown when the manager's
+// start context is: a harness start runs on the actor loop, which a shutdown
+// can only reach through its inbox, so a start that never answers would
+// otherwise hold the loop, and the Dispose waiting behind it, forever. done
+// ends the start.
+func (a *Actor) startContext(ctx context.Context) (context.Context, func()) {
+	a.mu.Lock()
+	parent, onStart := a.startCtx, a.onStart
+	a.mu.Unlock()
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := func() bool { return false }
+	if parent != nil {
+		stop = context.AfterFunc(parent, func() { cancel(context.Cause(parent)) })
+	}
+	if onStart != nil {
+		onStart(true)
+	}
+	return ctx, func() {
+		stop()
+		cancel(nil)
+		if onStart != nil {
+			onStart(false)
+		}
+	}
 }
 
 // settleResumed closes, for a process just started on a resumed

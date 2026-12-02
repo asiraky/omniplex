@@ -200,6 +200,11 @@ func (a *Actor) restart(ctx context.Context) error {
 // noteRestart logs a restart's outcome as the timeline's note, which also ends
 // a restart that was waiting. A failure goes to the server log too.
 func (a *Actor) noteRestart(err error) {
+	if errors.Is(err, errShutdown) {
+		// Not an outcome: the restart is left waiting for the next server's
+		// start.
+		return
+	}
 	if err == nil {
 		a.append(proto.Emit(proto.ThreadRestarted, proto.ThreadRestartedPayload{PromptRev: a.promptMovedTo}))
 		return
