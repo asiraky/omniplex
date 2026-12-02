@@ -139,6 +139,35 @@ func TestFramingSurvivesEmbeddedNewlines(t *testing.T) {
 	}
 }
 
+// The SDK's warning that canUseTool will not be asked never reaches stderr,
+// where it would be quoted as the reason a bridge died; other warnings do.
+func TestGuardDropsTheShadowedWarning(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	dir := t.TempDir()
+	writeGuard(t, dir)
+	script := filepath.Join(dir, "warn.mjs")
+	if err := os.WriteFile(script, []byte(`import "./guard.mjs";
+process.emitWarning("shadowed", { code: "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED" });
+process.emitWarning("coded", "Warning", "OTHER");
+process.emitWarning("plain");
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd := exec.Command(node, script)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	got := stderr.String()
+	if strings.Contains(got, "shadowed") || !strings.Contains(got, "coded") || !strings.Contains(got, "plain") {
+		t.Fatalf("stderr = %q, want every warning but the shadowed one", got)
+	}
+}
+
 // writeGuard copies the stdout guard next to a stubbed sidecar, since the
 // sidecar imports it by relative path.
 func writeGuard(t *testing.T, dir string) {

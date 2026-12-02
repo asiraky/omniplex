@@ -48,12 +48,81 @@ func TestExitReasonQuotesStatusAndStderrTail(t *testing.T) {
 	}
 }
 
-// A harness killed from outside (OOM killer, a stray kill) says so.
-func TestExitReasonReportsSignal(t *testing.T) {
+// startNoisy starts a harness that writes noise to stderr and then sits there,
+// and returns once the noise has been read.
+func startNoisy(t *testing.T) (*exec.Cmd, *Process) {
+	t.Helper()
+	cmd, p := start(t, `echo noise >&2; exec sleep 30`)
+	for deadline := time.Now().Add(5 * time.Second); p.Tail() == ""; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("stderr was never read")
+		}
+	}
+	return cmd, p
+}
+
+// A harness killed from outside (the OOM killer, systemd-oomd, a stray kill)
+// had no last words, so neither its old stderr nor the pipe its death broke
+// may stand in for the cause. One Omniplex killed, or that any other signal
+// ended, is reported as it always was.
+func TestExitReasonForSignals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end     func(*exec.Cmd, *Process)
+		outside bool
+		want    string
+	}{
+		"killed outside": {
+			end:     func(c *exec.Cmd, _ *Process) { _ = c.Process.Kill() },
+			outside: true,
+			want:    KilledOutsideReason("pi"),
+		},
+		"killed by us": {
+			end:  func(_ *exec.Cmd, p *Process) { p.Kill(nil) },
+			want: "pi exited (signal: killed); reading its output failed: pipe broke\nnoise",
+		},
+		"other signal": {
+			end:  func(c *exec.Cmd, _ *Process) { _ = c.Process.Signal(syscall.SIGTERM) },
+			want: "pi exited (signal: terminated); reading its output failed: pipe broke\nnoise",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd, p := startNoisy(t)
+			tc.end(cmd, p)
+			if got := p.ExitReason(errors.New("pipe broke")); got != tc.want {
+				t.Errorf("ExitReason = %q, want %q", got, tc.want)
+			}
+			if got := p.KilledOutside(); got != tc.outside {
+				t.Errorf("KilledOutside = %v, want %v", got, tc.outside)
+			}
+		})
+	}
+}
+
+// Closing a session whose harness was already killed from outside does not
+// make that death Omniplex's.
+func TestKillAfterDeathDoesNotClaimIt(t *testing.T) {
 	cmd, p := start(t, `exec sleep 30`)
 	_ = cmd.Process.Kill()
-	if got := p.ExitReason(nil); got != "pi exited (signal: killed)" {
-		t.Fatalf("ExitReason = %q", got)
+	_ = p.Wait()
+	p.Kill(nil)
+	if !p.KilledOutside() {
+		t.Fatal("a kill after the harness died took the blame for it")
+	}
+}
+
+type killRecorder struct{ killed bool }
+
+func (g *killRecorder) Kill() { g.killed = true }
+
+// Kill takes the tree with the process, dead or not: what the harness started
+// outlives it.
+func TestKillTakesTheTree(t *testing.T) {
+	_, p := start(t, `exit 0`)
+	_ = p.Wait()
+	g := &killRecorder{}
+	p.Kill(g)
+	if !g.killed {
+		t.Fatal("tree left running")
 	}
 }
 
