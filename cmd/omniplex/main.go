@@ -394,9 +394,26 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(ctx)
-	srv.Close()
+	// The server's close waits on work that can be waiting on a harness
+	// start, so the starts go first, and a wait that still does not end is
+	// left behind rather than holding the exit.
+	mgr.StopStarts()
+	closed := make(chan struct{})
+	go func() {
+		srv.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(serverCloseWait):
+		log.Printf("shutdown: server background work still running after %s; going on", serverCloseWait)
+	}
 	mgr.Shutdown()
 }
+
+// serverCloseWait bounds the server's close at shutdown; mgr.Shutdown bounds
+// the harnesses' own.
+const serverCloseWait = 10 * time.Second
 
 // configureProviders loads provider instances from the user config, sweeping
 // any literal sensitive values into the secret store (and rewriting the config

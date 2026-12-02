@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,13 +68,13 @@ type Actor struct {
 	// after its harness exited is not a restart, and the manager clears it
 	// (adopt). Guarded by mu.
 	restored bool
-	// starts is the manager's start context (adopt): cancelled when the
+	// startCtx is the manager's start context (adopt): cancelled when the
 	// server shuts down, it ends a harness start still waiting on its
-	// process. Nil for an actor no manager adopted. Guarded by mu.
-	starts context.Context
-	// starting is set while startProcess is starting a harness, so a
-	// shutdown that gives up can name the threads it gave up on.
-	starting atomic.Bool
+	// process. onStart hears each start begin and end, so a shutdown that
+	// gives up can name the threads still starting. Both nil for an actor no
+	// manager adopted. Guarded by mu.
+	startCtx context.Context
+	onStart  func(starting bool)
 	// sendFirst is the queue id of a prompt a human sent into an idle thread
 	// past a held queue, typed or by Send now, while a control call was
 	// still on its way. It runs before the held prompts, the way it would
@@ -1346,9 +1345,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			Cwd: cwd, Model: model, Mode: mode, Effort: effort, ServiceTier: tier, Resume: c.resume,
 			Restart: restartDue && hasRunATurn(a.state),
 		}); err != nil {
-			// A start the shutdown cut short leaves the restart waiting: the
-			// next server's start carries it out.
-			if restartDue && !a.shuttingDown() {
+			if restartDue {
 				a.noteRestart(err)
 			}
 			c.reply <- cmdResult{err: err}
@@ -1875,10 +1872,16 @@ func (a *Actor) handle(c command) (stop bool) {
 // here. It is how activation starts a harness, and how a restart starts the
 // one that replaces it.
 func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) error {
-	ctx, cancel := a.startContext(ctx)
-	defer cancel()
-	a.starting.Store(true)
-	defer a.starting.Store(false)
+	ctx, done := a.startContext(ctx)
+	defer done()
+	err := a.startProcessCtx(ctx, o)
+	if err != nil && errors.Is(context.Cause(ctx), errShutdown) {
+		return errShutdown
+	}
+	return err
+}
+
+func (a *Actor) startProcessCtx(ctx context.Context, o adapter.CreateOptions) error {
 	cwd := o.Cwd
 	// A resumed thread's worktree can be deleted or moved while the server
 	// is down. A harness started there fails later with an error that never
@@ -1917,29 +1920,35 @@ func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) error
 	return nil
 }
 
-// startContext is ctx, also cancelled when the manager's starts are: a harness
-// start runs on the actor loop, which a shutdown can only reach through its
-// inbox, so a start that never answers would otherwise hold the loop, and the
-// Dispose waiting behind it, forever.
-func (a *Actor) startContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	a.mu.Lock()
-	starts := a.starts
-	a.mu.Unlock()
-	ctx, cancel := context.WithCancel(ctx)
-	if starts == nil {
-		return ctx, cancel
-	}
-	stop := context.AfterFunc(starts, cancel)
-	return ctx, func() { stop(); cancel() }
-}
+// errShutdown is what a harness start the server's shutdown cut short fails
+// with. Nothing went wrong with the thread: whatever the start was for is
+// left as it was, for the next server's start to carry out.
+var errShutdown = errors.New("the server is shutting down")
 
-// shuttingDown says the manager has cancelled its starts: the server is
-// going down, and a start that failed did so because it was cut short.
-func (a *Actor) shuttingDown() bool {
+// startContext is ctx, also cancelled with errShutdown when the manager's
+// start context is: a harness start runs on the actor loop, which a shutdown
+// can only reach through its inbox, so a start that never answers would
+// otherwise hold the loop, and the Dispose waiting behind it, forever. done
+// ends the start.
+func (a *Actor) startContext(ctx context.Context) (context.Context, func()) {
 	a.mu.Lock()
-	starts := a.starts
+	parent, onStart := a.startCtx, a.onStart
 	a.mu.Unlock()
-	return starts != nil && starts.Err() != nil
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := func() bool { return false }
+	if parent != nil {
+		stop = context.AfterFunc(parent, func() { cancel(context.Cause(parent)) })
+	}
+	if onStart != nil {
+		onStart(true)
+	}
+	return ctx, func() {
+		stop()
+		cancel(nil)
+		if onStart != nil {
+			onStart(false)
+		}
+	}
 }
 
 // settleResumed closes, for a process just started on a resumed

@@ -183,11 +183,7 @@ func (a *Actor) restart(ctx context.Context) error {
 		Resume: true, Restart: hasRunATurn(a.state),
 	})
 	if err != nil {
-		// Cut short by a shutdown, the restart is left waiting for the
-		// next server's start.
-		if !a.shuttingDown() {
-			a.noteRestart(err)
-		}
+		a.noteRestart(err)
 		return err
 	}
 	if fresh {
@@ -204,6 +200,11 @@ func (a *Actor) restart(ctx context.Context) error {
 // noteRestart logs a restart's outcome as the timeline's note, which also ends
 // a restart that was waiting. A failure goes to the server log too.
 func (a *Actor) noteRestart(err error) {
+	if errors.Is(err, errShutdown) {
+		// Not an outcome: the restart is left waiting for the next server's
+		// start.
+		return
+	}
 	if err == nil {
 		a.append(proto.Emit(proto.ThreadRestarted, proto.ThreadRestartedPayload{PromptRev: a.promptMovedTo}))
 		return

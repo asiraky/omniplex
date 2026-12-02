@@ -3,59 +3,15 @@ package thread
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/asiraky/omniplex/internal/adapter"
 	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
 )
-
-// deafAdapter is a harness whose start never answers and ignores its
-// context too, as a CLI stuck on an auth prompt does: CreateSession returns
-// only once release is closed.
-type deafAdapter struct {
-	fakeAdapter
-	started chan struct{}
-	release chan struct{}
-}
-
-func (d *deafAdapter) CreateSession(ctx context.Context, host adapter.HostServices, o adapter.CreateOptions) (adapter.Session, error) {
-	d.started <- struct{}{}
-	<-d.release
-	return d.fakeAdapter.CreateSession(context.Background(), host, o)
-}
-
-// logRecorder keeps what a manager logs.
-type logRecorder struct {
-	mu    sync.Mutex
-	lines []string
-}
-
-func (l *logRecorder) logf(format string, args ...any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lines = append(l.lines, fmt.Sprintf(format, args...))
-}
-
-func (l *logRecorder) has(substrs ...string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, line := range l.lines {
-		all := true
-		for _, s := range substrs {
-			all = all && strings.Contains(line, s)
-		}
-		if all {
-			return true
-		}
-	}
-	return false
-}
 
 // interruptedThread is a thread the last server left mid-turn: its row says
 // turn, and its log has a turn that never finished. extra is appended after.
@@ -77,20 +33,21 @@ func interruptedThread(t *testing.T, st *store.Store, id string, extra ...proto.
 	}
 }
 
-// shutdownWithin runs Shutdown and fails the test if it has not returned by
-// limit.
-func shutdownWithin(t *testing.T, m *Manager, limit time.Duration) {
+// shutdownWithin runs the shutdown, failing the test if it has not returned
+// by limit, and says what it gave up on.
+func shutdownWithin(t *testing.T, m *Manager, limit time.Duration) (starting []string, gaveUp bool) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
-		m.Shutdown()
+		starting, gaveUp = m.shutdown()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(limit):
-		t.Fatalf("Shutdown still running after %s", limit)
+		t.Fatalf("shutdown still running after %s", limit)
 	}
+	return starting, gaveUp
 }
 
 // expectRecovered starts the thread on a working harness and waits for the
@@ -141,9 +98,11 @@ func TestShutdownCancelsAHarnessStartThatNeverAnswers(t *testing.T) {
 	}()
 	<-started
 
-	shutdownWithin(t, m, 10*time.Second)
-	if err := <-got; !errors.Is(err, context.Canceled) {
-		t.Fatalf("Get during shutdown = %v, want context.Canceled", err)
+	if _, gaveUp := shutdownWithin(t, m, 10*time.Second); gaveUp {
+		t.Fatal("shutdown gave up on a start it had cancelled")
+	}
+	if err := <-got; !errors.Is(err, errShutdown) {
+		t.Fatalf("Get during shutdown = %v, want errShutdown", err)
 	}
 	meta, err := st.Thread(ctx, "stuck")
 	if err != nil {
@@ -171,25 +130,25 @@ func TestShutdownGivesUpOnAHarnessStartPastItsDeadline(t *testing.T) {
 	ctx := context.Background()
 	interruptedThread(t, st, "deaf")
 
-	da := &deafAdapter{started: make(chan struct{}, 1), release: make(chan struct{})}
-	logs := &logRecorder{}
-	m := newManager(st, logs.logf, da)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	fa := &fakeAdapter{createGate: release, createStarted: started, createDeaf: true}
+	m := newManager(st, func(string, ...any) {}, fa)
 	m.shutdownWait = 200 * time.Millisecond
 	stuck, err := m.View(ctx, "deaf")
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { _, _ = m.Get(ctx, "deaf") }()
-	<-da.started
+	<-started
 	defer func() {
 		// Let the abandoned start finish before the store closes under it.
-		close(da.release)
+		close(release)
 		<-stuck.quit
 	}()
 
-	shutdownWithin(t, m, 5*time.Second)
-	if !logs.has("gave up", "still starting", "deaf") {
-		t.Fatalf("shutdown did not name the thread it gave up on; logged %q", logs.lines)
+	starting, gaveUp := shutdownWithin(t, m, 5*time.Second)
+	if !gaveUp || !slices.Equal(starting, []string{"deaf"}) {
+		t.Fatalf("shutdown gave up = %v, still starting %q; want true, [deaf]", gaveUp, starting)
 	}
 	meta, err := st.Thread(ctx, "deaf")
 	if err != nil {
@@ -199,4 +158,68 @@ func TestShutdownGivesUpOnAHarnessStartPastItsDeadline(t *testing.T) {
 		t.Fatalf("phase after shutdown = %q, want turn", meta.Phase)
 	}
 	expectRecovered(t, st, "deaf")
+}
+
+func TestShutdownLeavesADueScheduleItsStartWasCutShortFor(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "schedule-start.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m := newManager(st, t.Logf, &fakeAdapter{})
+	a, err := m.Create(ctx, "fake", "", t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := scheduleInput("cut-short")
+	if err := a.Schedule(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ID
+	m.Shutdown()
+
+	// The schedule falls due on a dormant thread, and the start it needs
+	// does not answer before the server goes down.
+	started := make(chan struct{}, 1)
+	m = newManager(st, t.Logf, &fakeAdapter{createGate: make(chan struct{}), createStarted: started})
+	m.shutdownWait = time.Minute
+	a, err = m.View(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticked := make(chan error, 1)
+	go func() { ticked <- a.scheduleTick(ctx, p.DueAt) }()
+	<-started
+	shutdownWithin(t, m, 10*time.Second)
+	<-ticked
+	state, _, err := loadState(ctx, st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range state.Scheduled {
+		if s.ID == p.ID && s.Status != "ready" {
+			t.Fatalf("schedule after the cut-short start = %s (%s), want ready", s.Status, s.Error)
+		}
+	}
+
+	// The next server sends it.
+	fa := &fakeAdapter{}
+	m = newManager(st, t.Logf, fa)
+	defer m.Shutdown()
+	a, err = m.View(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.scheduleTick(ctx, p.DueAt+1); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-fa.thread().prompts:
+		if got.Text != p.Prompt {
+			t.Fatalf("prompt = %q, want the schedule's", got.Text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next server did not send the schedule")
+	}
 }
