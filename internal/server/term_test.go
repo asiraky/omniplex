@@ -299,22 +299,27 @@ func TestTermSyncMarksOutputFromBeforeTheAttachAsHistory(t *testing.T) {
 	if err := first.next(ctx); err != nil || first.live != 0 {
 		t.Fatalf("a shell this socket started has no history, got live %d (%v)", first.live, err)
 	}
-	// The snapshot below must be every byte the shell will write before the
-	// reattach. sh prints its prompt after the command's output, and under
-	// load that prompt lands after the snapshot, so it is emptied first:
-	// once "before" arrives the shell is silent until typed at.
-	first.input(t, ctx, "PS1=; echo be\"\"fore\n")
+	first.input(t, ctx, "echo be\"\"fore\n")
 	first.until(t, ctx, "before")
 	first.conn.Close(websocket.StatusNormalClosure, "")
 	sess := rig.session("history")
 	eventually(t, "the drop to detach", func() bool { return attachedCount(sess) == 0 })
-	sess.mu.Lock()
-	written := sess.ring.Total()
-	sess.mu.Unlock()
-
+	total := func() int64 {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.ring.Total()
+	}
+	// The shell is not done writing when "before" arrives: its prompt, the
+	// rest of the line, a terminal mode sequence can all follow at any time.
+	// So live is pinned between the totals on either side of the attach
+	// rather than to one of them.
+	written := total()
 	second := &termReader{conn: rig.dial(t, ctx, rig.client, "id=history&attach=1")}
-	if err := second.next(ctx); err != nil || second.live != written {
-		t.Fatalf("a reattach should mark the %d bytes already written as history, got live %d (%v)", written, second.live, err)
+	if err := second.next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if later := total(); second.live < written || second.live > later {
+		t.Fatalf("a reattach should mark what was written before it as history: live %d, want %d..%d", second.live, written, later)
 	}
 	second.until(t, ctx, "before")
 	second.input(t, ctx, "echo af\"\"ter\n")
