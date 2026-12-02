@@ -127,7 +127,8 @@ type TranscriptProps = {
   onRetryProvision: () => void;
   onCleanup: () => void;
   onForceDelete: () => void;
-  onContinue: () => void;
+  /** Carries a failed turn on, under this command id; rejects with what went wrong. */
+  onContinue: (commandId: string) => Promise<void>;
   /** Opens this thread provider's interactive sign-in flow, when it has one. */
   onLogin?: () => void;
   /** The provider instance named in authentication failures. */
@@ -554,7 +555,9 @@ function TranscriptBody({
 
             {interrupted && (
               <Suspense fallback={null}>
+                {/* Keyed, so a continuation that fails too gets a fresh card. */}
                 <InterruptedCard
+                  key={interrupted.id}
                   turn={interrupted}
                   switchedTo={switchedTo}
                   continuation={continuation}
