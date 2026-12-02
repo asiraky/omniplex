@@ -28,6 +28,7 @@ export const AgentRow = memo(function AgentRow({
   agent,
   thread,
   active,
+  reading,
   childNeedsYou = false,
   childBusy = false,
   reordering,
@@ -43,6 +44,9 @@ export const AgentRow = memo(function AgentRow({
   thread: ThreadMeta | undefined;
   /** The agent is on screen: its page, its thread, or what that thread delegated. */
   active: boolean;
+  /** Active and in front of the user, not behind a phone's drawer: nothing
+      here is news. */
+  reading: boolean;
   /** Something the agent's thread delegated is waiting on the user. */
   childNeedsYou?: boolean;
   /** Something the agent's thread delegated is still working. */
@@ -68,7 +72,7 @@ export const AgentRow = memo(function AgentRow({
   const busy = status === "busy" || (childBusy && status !== "new" && status !== "failed");
   // Done, or something to read, since you last looked: the name steps up, as
   // a thread row's title does. Only waiting on you earns the badge.
-  const fresh = !active && !busy && (status === "new" || status === "unread");
+  const fresh = !reading && !busy && (status === "new" || status === "unread");
   // Quiet unless it wants something, is working, or has news, like a read
   // thread's row.
   const recede = !active && !pending && !busy && !fresh;
@@ -107,7 +111,7 @@ export const AgentRow = memo(function AgentRow({
                 )}
               >
                 <BotIcon aria-hidden className="text-primary size-3.5 shrink-0" />
-                <span className={cn("min-w-0 truncate text-[13px]", (pending || fresh) && !active && "font-semibold")}>
+                <span className={cn("min-w-0 truncate text-[13px]", (pending || fresh) && !reading && "font-semibold")}>
                   {agent.name}
                 </span>
                 {thread && (

@@ -287,6 +287,7 @@ export const ThreadRow = memo(function ThreadRow({
   s,
   showProject,
   active,
+  reading,
   childActive = false,
   childNeedsYou = false,
   childBusy = false,
@@ -308,6 +309,9 @@ export const ThreadRow = memo(function ThreadRow({
   s: ThreadMeta;
   showProject: boolean;
   active: boolean;
+  /** Active and in front of the user, not behind a phone's drawer: nothing
+      here is news. */
+  reading: boolean;
   /** The open thread is one this thread delegated, which has no row of its
       own: this row stands for it. */
   childActive?: boolean;
@@ -349,7 +353,8 @@ export const ThreadRow = memo(function ThreadRow({
   // for an earlier request) says so whatever the children are doing.
   const status: RowStatus = childBusy && (own === "quiet" || own === "unread") ? "busy" : own;
   const working = status === "busy" || childBusy;
-  // The active row is being read, so it has nothing new to announce.
+  // The row being read has nothing new to announce. Open behind a phone's
+  // drawer it is not being read, so it announces like any other.
   // A delegated thread waiting on the user is louder than this one being
   // unread, and stays up while this thread is open: the wait is elsewhere.
   const badge: Badge | null =
@@ -357,14 +362,14 @@ export const ThreadRow = memo(function ThreadRow({
       ? "failed"
       : childNeedsYou
         ? "child"
-        : status === "new" && !active
+        : status === "new" && !reading
           ? "new"
           : null;
   const selected = active || childActive;
   // Anything here nobody has read earns a heavier title: with the badge when
   // it is new, alone when it is only unread (a loop's tick, a progress note),
   // and still when a child's wait has the badge instead.
-  const bold = !active && (status === "new" || status === "unread");
+  const bold = !reading && (status === "new" || status === "unread");
   // Only a badged or unread row is at full strength. Everything else — read,
   // idle, or busy with work nobody has to watch — recedes, so the badges stand
   // out by contrast.

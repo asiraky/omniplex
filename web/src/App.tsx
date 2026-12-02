@@ -15,6 +15,7 @@ import { usePaletteActions } from "./app/usePaletteActions";
 import { usePanel } from "./app/usePanel";
 import { usePinAgent } from "./app/usePinAgent";
 import { usePinThread } from "./app/usePinThread";
+import { usePageVisible } from "./app/usePageVisible";
 import { usePresence } from "./app/usePresence";
 import { useProjectActions } from "./app/useProjectActions";
 import { useProjectView } from "./app/useProjectView";
@@ -118,7 +119,11 @@ export function App() {
     onOpenLink: openedLink,
   });
   const { activeId, select } = nav;
-  usePresence(clientRef, activeId, screens.covering || nav.covering);
+  // The open thread is not what is on screen: a phone's drawer or a
+  // full-page screen is over it.
+  const covered = screens.covering || nav.covering;
+  const pageVisible = usePageVisible();
+  usePresence(clientRef, activeId, covered, pageVisible);
   usePruneScrollMemory(scroll, threads);
   const store = useComposerDrafts(threads);
   const schedule = useScheduleEditor(wire, store);
@@ -131,7 +136,7 @@ export function App() {
     sendWhenUploaded: commands.sendWhenUploaded,
   });
   const compare = useCompareThreads({ wire, store, select });
-  const setThreadUnread = useReadState(wire, activeId);
+  const setThreadUnread = useReadState(wire, activeId, !covered && pageVisible);
   const projectActions = useProjectActions(wire);
   const auth = useProviderAuth(wire);
   const copy = useTranscriptCopy(wire);
@@ -315,7 +320,7 @@ export function App() {
     threads: wire.threads,
     loaded: wire.threadsLoaded,
     activeId,
-    covered: screens.covering || nav.covering,
+    covered,
     open: openThread,
   });
   // The box terminal. Opened from anywhere, a phone's sheet steps aside for

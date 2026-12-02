@@ -286,6 +286,7 @@ function ThreadList({
   onReorderAgent,
   reordering,
   showJumpHints,
+  covering,
 }: Pick<
   SidebarProps,
   | "showJumpHints"
@@ -313,8 +314,13 @@ function ThreadList({
   /** Reorder mode: rows show a grip and open nothing when tapped. */
   reordering: boolean;
   projectView: ProjectView;
+  /** The list is a phone's drawer over the open thread, so nobody is reading
+      that thread: its row announces what is new like any other. */
+  covering: boolean;
 }) {
   const { rows, ask, deleting, exiting } = flow;
+  // The thread being read, which has nothing new to announce.
+  const readingId = covering ? null : activeId;
 
   // The sections are cut from the delete flow's rows — frozen order, exiting
   // row and all — so a departing thread folds away in place instead of
@@ -380,6 +386,7 @@ function ThreadList({
       s={s}
       showProject={showProject}
       active={s.id === activeId}
+      reading={s.id === readingId}
       childActive={marks.childActive.has(s.id)}
       childNeedsYou={marks.childNeedsYou.has(s.id)}
       childBusy={marks.childBusy.has(s.id)}
@@ -410,13 +417,16 @@ function ThreadList({
     </SortableRows>
   );
 
+  const agentActive = (a: Agent) =>
+    a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId));
   const agentRow = (a: Agent, drag: RowDrag | undefined) => (
     <AgentRow
       key={a.id}
       agent={a}
       thread={a.threadId ? tree.byId.get(a.threadId) : undefined}
       // Delegated threads have no rows, so the agent's stands for them.
-      active={a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId))}
+      active={agentActive(a)}
+      reading={!covering && agentActive(a)}
       childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
       childBusy={!!a.threadId && marks.childBusy.has(a.threadId)}
       reordering={reordering}
@@ -483,7 +493,7 @@ function ThreadList({
         name={name}
         count={threads.length + agentCount}
         noun={flatAgents ? "agent" : agentCount > 0 ? "item" : "thread"}
-        newCount={newCount(threads, activeId)}
+        newCount={newCount(threads, readingId)}
         folded={projectView.collapsed.has(key)}
         // The last thread in a group is taking the group with it. Without
         // this the row folds away and the header snaps out from under it a
@@ -696,6 +706,7 @@ function SidebarPanel({
             activeId={props.terminalOpen || props.pageOpen ? null : props.activeId}
             agents={props.agents}
             activeAgentId={props.terminalOpen ? null : props.activeAgentId}
+            covering={!isDesktop}
             onOpenAgentRow={props.onOpenAgentRow}
             onOpenAgent={props.onOpenAgent}
             onAgentAction={props.onAgentAction}

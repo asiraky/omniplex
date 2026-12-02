@@ -8,8 +8,13 @@ import type { Wire } from "./useWire";
 /**
  * Read and unread, reported to the server so paired devices agree: read on
  * open, and the explicit flag either way from a row's context menu.
+ *
+ * `onScreen` is whether the open thread is actually in front of the user. A
+ * thread behind a phone's open drawer or a full-page screen, or in a
+ * background tab, is open but unread: a turn ending there earns the same
+ * marker as anywhere else, and the read goes out once it comes into view.
  */
-export function useReadState(wire: Wire, activeId: string | null) {
+export function useReadState(wire: Wire, activeId: string | null, onScreen: boolean) {
   const { clientRef, threadStore, threads } = wire;
   // Read-on-open. The report carries the seq this page holds, not the
   // server's head: events landing mid-report stay unread. Gated on the phase:
@@ -39,6 +44,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
   // than selecting from it: a selection that changes with every frame would
   // rerender the app for each one, only to run this.
   useEffect(() => {
+    if (!onScreen) return;
     const report = () => {
       const state = threadStore.get();
       if (!state || state.threadId !== activeId) return;
@@ -55,7 +61,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
     };
     report();
     return threadStore.subscribe(report);
-  }, [activeId, threadStore, sendReadState]);
+  }, [activeId, onScreen, threadStore, sendReadState]);
 
   // The explicit flag back the other way, from the row's context menu.
   // Fire-and-forget like the label mutations: the threads broadcast is the
