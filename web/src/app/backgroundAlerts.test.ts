@@ -133,14 +133,14 @@ describe("alertToast", () => {
 
   it("leads with what the thread said it needs, its name underneath", () => {
     const prev = meta("needs_prompt", { askSeq: 3, askText: "Old question?" });
-    const next = meta("needs_prompt", { askSeq: 9, askText: "  Approve the deploy plan?  " });
+    const next = meta("needs_prompt", { askSeq: 9, askText: "Approve the deploy plan?" });
     const t = alertToast(alertFor(prev, next)!, next);
     expect(t.title).toBe("Approve the deploy plan?");
     expect(t.description).toBe("Fix the build");
   });
 
   it("falls back to the kind of alert when the ask said nothing", () => {
-    const next = meta("needs_prompt", { askSeq: 9, askText: "   " });
+    const next = meta("needs_prompt", { askSeq: 9 });
     expect(alertToast(alertFor(meta("working"), next)!, next).title).toBe("Question waiting");
   });
 
@@ -150,5 +150,11 @@ describe("alertToast", () => {
     const extra = { askSeq: 3, askText: "Old question?" };
     const next = meta("needs_answer", extra);
     expect(alertToast(alertFor(meta("working", extra), next)!, next).title).toBe("Question waiting");
+  });
+
+  it("lets a question tool waiting win over an ask in the same sighting", () => {
+    // A reconnect spans an ask a turn ago and the question tool pending now.
+    const next = meta("needs_answer", { askSeq: 9, askText: "Which branch?" });
+    expect(alertToast(alertFor(meta("working", { askSeq: 3 }), next)!, next).title).toBe("Question waiting");
   });
 });

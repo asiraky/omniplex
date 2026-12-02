@@ -925,9 +925,10 @@ export interface ThreadMeta {
    */
   askSeq?: number;
   /**
-   * What that ask said: the question, or the `notify` message. The server
-   * clips it to 160 characters, since every thread list carries it. Absent
-   * when the ask said nothing.
+   * What that ask said, when it was a `notify`: the message, clipped short by
+   * the server since every thread list carries it. Absent for a prose
+   * question, for a notify that said nothing, and once the person sends
+   * anything.
    */
   askText?: string;
   /**

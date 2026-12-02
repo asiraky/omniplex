@@ -30,17 +30,10 @@ createRoot(document.getElementById("root")!).render(
       <TooltipProvider delayDuration={400}>
         <App />
         <Suspense fallback={null}>
-          {/* Top on a phone keeps toasts clear of the composer and keyboard,
-              and below the header keeps them off its buttons: a toast over
-              "Show threads" stood between the person and the thread it was
-              announcing. Screen headers are 60px on a phone and 48px from
-              md up, under the status bar's inset in a home-screen install,
-              which draws edge to edge; 68px clears both with a gap. */}
-          <Toaster
-            position="top-center"
-            offset={{ top: "calc(68px + env(safe-area-inset-top))" }}
-            mobileOffset={{ top: "calc(68px + env(safe-area-inset-top))" }}
-          />
+          {/* Top on a phone keeps toasts clear of the composer and keyboard.
+              How far down is --toast-top, in index.css: below whatever header
+              is showing, so a toast never sits on its buttons. */}
+          <Toaster position="top-center" offset={{ top: "var(--toast-top)" }} mobileOffset={{ top: "var(--toast-top)" }} />
         </Suspense>
       </TooltipProvider>
     </ThemeProvider>

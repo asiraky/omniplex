@@ -199,7 +199,7 @@ func (s *Server) notify(ctx context.Context, t toolThread, body []byte) (string,
 	// Asking for the user is needing them, pushed or not: the thread's toast
 	// and badge say so too.
 	if a, ok := s.mgr.Peek(t.id); ok {
-		if err := a.Emit(ctx, proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: in.Body})); err != nil {
+		if err := a.Emit(ctx, proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: in.Body, Notify: true})); err != nil {
 			s.logf("notify signal on %s: %v", t.id, err)
 		}
 	}

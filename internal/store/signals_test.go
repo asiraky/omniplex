@@ -140,14 +140,15 @@ func (r *signalRig) row() ThreadMeta {
 	return m
 }
 
-// The row keeps what the latest ask asked, so a toast can say it: a later
-// ask replaces it, an ask with nothing to say clears it, a long one is
-// clipped, and other signals leave it be.
-func TestTheRowKeepsTheLatestAsksText(t *testing.T) {
+// The row keeps what the latest notify said, so a toast can say it: a later
+// notify replaces it, a prose question or a notify with nothing to say clears
+// it, the person sending anything clears it, a long one is clipped, and other
+// signals leave it be.
+func TestTheRowKeepsTheLatestNotifysText(t *testing.T) {
 	r := newSignalRig(t)
-	ask := func(text string) {
+	notify := func(text string) {
 		t.Helper()
-		r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: text})
+		r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: text, Notify: true})
 	}
 	want := func(step, text string) {
 		t.Helper()
@@ -163,24 +164,34 @@ func TestTheRowKeepsTheLatestAsksText(t *testing.T) {
 		}
 	}
 
-	ask("  Ship it?\n")
-	want("first ask", "Ship it?")
-	ask("Which branch?")
-	want("later ask", "Which branch?")
+	notify("  Ship it?\n")
+	want("first notify", "Ship it?")
+	notify("Which branch?")
+	want("later notify", "Which branch?")
 	for _, kind := range []proto.SignalKind{proto.SignalDone, proto.SignalUpdate, proto.SignalFailed, proto.SignalStopped} {
 		r.add(proto.SignalRaised, proto.SignalPayload{Kind: kind, Text: "not a question"})
 	}
 	want("other signals", "Which branch?")
-	ask("")
-	want("empty ask", "")
+	r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginScheduled})
+	want("a turn nobody asked for", "Which branch?")
+	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: "So, which one shall I take?"})
+	want("prose question", "")
 
-	ask(strings.Repeat("é", askTextLimit))
-	want("ask at the limit", strings.Repeat("é", askTextLimit))
-	ask(strings.Repeat("é", askTextLimit+1))
+	notify("Which branch?")
+	r.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q1", TurnID: "t1", Origin: proto.OriginHuman})
+	want("the person answering", "")
+
+	notify("Which branch?")
+	notify("")
+	want("empty notify", "")
+
+	notify(strings.Repeat("é", askTextLimit))
+	want("notify at the limit", strings.Repeat("é", askTextLimit))
+	notify(strings.Repeat("é", askTextLimit+1))
 	clipped := r.row().AskText
 	if n := utf8.RuneCountInString(clipped); n != askTextLimit || !strings.HasSuffix(clipped, "…") ||
 		!strings.HasPrefix(clipped, strings.Repeat("é", askTextLimit-1)) {
-		t.Fatalf("over-long ask kept %d runes: %q; want %d ending in an ellipsis", n, clipped, askTextLimit)
+		t.Fatalf("over-long notify kept %d runes: %q; want %d ending in an ellipsis", n, clipped, askTextLimit)
 	}
 }
 

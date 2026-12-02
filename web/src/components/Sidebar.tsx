@@ -807,6 +807,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             {...KEYBINDINGS_PASS}
             side="left"
             tabIndex={-1}
+            // Toasts move down below this sheet's taller header (index.css).
+            data-threads-drawer=""
             // Full-bleed on a phone. A 15% sliver of dimmed transcript is not
             // context, it is a target for a mis-tap, and with no thread
             // selected there is nothing behind the panel at all.

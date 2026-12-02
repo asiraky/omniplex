@@ -178,8 +178,9 @@ type ThreadMeta struct {
 	AskSeq    int64 `json:"askSeq,omitempty"`
 	FailSeq   int64 `json:"failSeq,omitempty"`
 	UpdateSeq int64 `json:"updateSeq,omitempty"`
-	// AskText is what the latest ask asked, clipped (see askTextLimit), so a
-	// toast raised from the list diff can say it without opening the thread.
+	// AskText is what the latest notify ask said, clipped (see askTextLimit),
+	// so a toast raised from the list diff can say it without opening the
+	// thread. Empty for a prose question, and once the person sends anything.
 	AskText string `json:"askText,omitempty"`
 	// Position is the user's own order for the sidebar, smallest first. A new
 	// thread takes one below the smallest, so it lands at the top; after that
@@ -594,8 +595,9 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 		}
 		if p.Origin == proto.OriginHuman {
 			// A request made while one is still owed carries it on, so
-			// request_at keeps the first (projection.State.request).
-			return `, request_at = CASE WHEN request_seq > done_seq THEN request_at ELSE ? END, request_seq = ?`, []any{ts, seq}, nil
+			// request_at keeps the first (projection.State.request). The
+			// person answering is the ask paid off, so its text goes.
+			return `, request_at = CASE WHEN request_seq > done_seq THEN request_at ELSE ? END, request_seq = ?, ask_text = ''`, []any{ts, seq}, nil
 		}
 	case proto.SignalRaised:
 		var p proto.SignalPayload
@@ -609,8 +611,14 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 			set, args := `, `+col+` = ?`, []any{seq}
 			if p.Kind == proto.SignalAsk {
 				// The text goes with its seq, even when empty, so an older
-				// ask's words never caption a newer one.
-				set, args = set+`, ask_text = ?`, append(args, clipAskText(p.Text))
+				// ask's words never caption a newer one. Only a notify's: a
+				// question paragraph is a reply's tail, its question last,
+				// and a toast's three lines would show the lead-up.
+				text := ""
+				if p.Notify {
+					text = clipAskText(p.Text)
+				}
+				set, args = set+`, ask_text = ?`, append(args, text)
 			}
 			return set, args, nil
 		}

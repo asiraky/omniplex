@@ -19,7 +19,7 @@ export type AlertKind = "finished" | "failed" | "permission" | "question";
 
 export interface Alert {
   kind: AlertKind;
-  /** What the thread said it needs, for a question it raised itself. */
+  /** What the agent said it needs, when it said so with notify. */
   text?: string;
 }
 
@@ -42,10 +42,11 @@ export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert 
   const now = next.attention;
   const moved = (k: "doneSeq" | "askSeq" | "failSeq") => (next[k] ?? 0) > (prev[k] ?? 0);
   if (now === "needs_permission" && was !== now) return { kind: "permission" };
-  // The text belongs to the ask that moved askSeq. A question tool pending
-  // on its own has none of it: the text on the row is an older ask's.
-  if (moved("askSeq")) return { kind: "question", text: next.askText?.trim() || undefined };
+  // A question tool waiting is what the person has to answer now, so it wins
+  // over an ask in the same sighting (after a reconnect, an ask turns back),
+  // and none of the row's ask text is its.
   if (now === "needs_answer" && was !== now) return { kind: "question" };
+  if (moved("askSeq")) return { kind: "question", text: next.askText };
   if ((now === "failed" && was !== now) || moved("failSeq")) return { kind: "failed" };
   if (moved("doneSeq")) {
     // A question or a failure nobody has read yet was said when it was
