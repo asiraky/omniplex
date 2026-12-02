@@ -30,14 +30,16 @@ createRoot(document.getElementById("root")!).render(
       <TooltipProvider delayDuration={400}>
         <App />
         <Suspense fallback={null}>
-          {/* Top on a phone keeps toasts clear of the composer and keyboard;
-              the inset keeps them out from under the status bar of a
-              home-screen install, which draws edge to edge. Sonner's own
-              gaps, 24px and 16px below 600px wide, plus the inset. */}
+          {/* Top on a phone keeps toasts clear of the composer and keyboard,
+              and below the header keeps them off its buttons: a toast over
+              "Show threads" stood between the person and the thread it was
+              announcing. Screen headers are 60px on a phone and 48px from
+              md up, under the status bar's inset in a home-screen install,
+              which draws edge to edge; 68px clears both with a gap. */}
           <Toaster
             position="top-center"
-            offset={{ top: "calc(24px + env(safe-area-inset-top))" }}
-            mobileOffset={{ top: "calc(16px + env(safe-area-inset-top))" }}
+            offset={{ top: "calc(68px + env(safe-area-inset-top))" }}
+            mobileOffset={{ top: "calc(68px + env(safe-area-inset-top))" }}
           />
         </Suspense>
       </TooltipProvider>
