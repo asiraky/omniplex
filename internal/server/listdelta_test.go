@@ -83,11 +83,14 @@ func (c *wsClient) noListFrame(d time.Duration) {
 		}
 	}
 	c.other = nil
-	ctx, cancel := context.WithTimeout(c.ctx, d)
-	defer cancel()
+	deadline := time.Now().Add(d)
 	for {
-		_, b, err := c.conn.Read(ctx)
-		if err != nil {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return
+		}
+		b := c.next(left)
+		if b == nil {
 			return
 		}
 		if s := string(b); strings.Contains(s, `"type":"threads`) {
