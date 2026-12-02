@@ -6,6 +6,7 @@ import { emptyState } from "~/apply";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
 import { OpenThreadContext } from "~/lib/threadMentions";
 import type { Item } from "~/protocol";
+import { sendRow, type LocalSend } from "~/rows";
 import { render } from "~/test/harness";
 
 import { UserMessage } from "./UserMessage";
@@ -35,5 +36,29 @@ describe("UserMessage thread links", () => {
     mount("[@Plan](omniplex-thread://t1)", null);
     expect(screen.queryByRole("button", { name: /Open thread/ })).toBeNull();
     expect(screen.getByText("Plan")).toBeTruthy();
+  });
+});
+
+describe("UserMessage taking a send over from another view", () => {
+  it("carries on the bubble's fade and the Sending label's wait from where another view drew it", () => {
+    let now = 5_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const s: LocalSend = { commandId: "c-first", text: "hi", attachments: [], status: "pending" };
+    const draw = () =>
+      render(
+        <ThreadStoreContext.Provider value={createThreadStore(emptyState("s1"))}>
+          <UserMessage item={sendRow(s).item} sent={s} threadId="s1" artefacts={[]} />
+        </ThreadStoreContext.Provider>,
+      );
+    const bubble = () => screen.getByText("hi").closest<HTMLElement>("[data-msg-id]")!;
+    const label = () => screen.getByText("Sending…");
+
+    draw().unmount();
+    now += 300;
+    draw();
+    expect(bubble().style.animationDelay).toBe("-300ms");
+    // What is left of its wait.
+    expect(label().getAttribute("style")).toContain("ease-out 500ms both");
+    clock.mockRestore();
   });
 });

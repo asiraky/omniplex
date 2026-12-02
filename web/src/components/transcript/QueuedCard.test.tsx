@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { QueuedPrompt } from "~/protocol";
+import type { LocalSend } from "~/rows";
 import { render } from "~/test/harness";
 
 import { QueuedCard } from "./QueuedCard";
@@ -138,5 +139,22 @@ describe("sending a queued prompt early", () => {
     const { onSend } = card({ held: true }, { busy: false, steers: false });
     fireEvent.click(screen.getByRole("button", { name: "Send now" }));
     expect(onSend).toHaveBeenCalledWith("q1");
+  });
+});
+
+describe("a send's card taking over from another view", () => {
+  it("carries on the fade another view started, where a first drawing starts its own", () => {
+    let now = 5_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const sent: LocalSend = { commandId: "c-card", text: "do the thing", attachments: [], status: "pending" };
+    const outer = () => document.querySelector<HTMLElement>(".fade-in")!;
+    card({ queueId: "", commandId: "c-card" }, { sent });
+    expect(outer().style.animationDelay).toBe("");
+    cleanup();
+
+    now += 300;
+    card({ queueId: "", commandId: "c-card" }, { sent });
+    expect(outer().style.animationDelay).toBe("-300ms");
+    clock.mockRestore();
   });
 });

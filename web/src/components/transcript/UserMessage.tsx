@@ -8,6 +8,7 @@ import type { Item } from "~/protocol";
 import { promptKey, type LocalSend } from "~/rows";
 
 import { PromptFiles, PromptImages, type OpenArtefact } from "./Attachments";
+import { sinceDrawn, useDrawnAge } from "./drawnSends";
 import { sentAttachments } from "./sentAttachments";
 import { FIND_TEXT_ATTR, useRevealOpen } from "./findReveal";
 import { MessageMeta } from "./MessageMeta";
@@ -62,6 +63,9 @@ export function UserMessage({
   // the fade.
   const [expanded, setExpanded] = useRevealOpen((id) => id === item.id);
   const [overflowing, setOverflowing] = useState(false);
+  const key = promptKey(item);
+  // A bubble another view already drew carries on where its fade is.
+  const age = useDrawnAge(key, !!sent);
   const wrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -100,7 +104,13 @@ export function UserMessage({
   };
 
   return (
-    <div ref={wrapRef} data-msg-id={promptKey(item)} data-item-id={item.id} className="group fade-in flex flex-col items-end">
+    <div
+      ref={wrapRef}
+      data-msg-id={key}
+      data-item-id={item.id}
+      style={sinceDrawn(age)}
+      className="group fade-in flex flex-col items-end"
+    >
       {item.images && item.images.length > 0 && (
         <PromptImages threadId={threadId} images={item.images} previews={local?.previews} />
       )}
@@ -152,19 +162,24 @@ export function UserMessage({
         </button>
       )}
       {/* Read-aloud reads the bubble; an attachment-only message has none. */}
-      {sent ? <Sending acked={sent.status === "acked"} /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
+      {sent ? <Sending acked={sent.status === "acked"} age={age} /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
     </div>
   );
 }
+
+const SENDING_WAIT_MS = 800;
 
 // In the footer's place, at its height, so the server's copy swapping the
 // real footer in moves nothing. Only shows once a send is slow enough to
 // wonder about: on a quick link the footer is in before it would. Once the
 // server has said it has the send, it is sent, though its copy is not in yet.
-export function Sending({ acked = false }: { acked?: boolean }) {
+// `age`: how long ago another view first drew it, whose wait this carries on.
+export function Sending({ acked = false, age = 0 }: { acked?: boolean; age?: number }) {
   return (
     <div className="text-muted-foreground flex items-center gap-1.5 text-[13px]">
-      <span className="px-1 py-0.5 [animation:fadeIn_0.18s_ease-out_0.8s_both]">{acked ? "Sent" : "Sending…"}</span>
+      <span className="px-1 py-0.5" style={{ animation: `fadeIn 0.18s ease-out ${SENDING_WAIT_MS - age}ms both` }}>
+        {acked ? "Sent" : "Sending…"}
+      </span>
     </div>
   );
 }
