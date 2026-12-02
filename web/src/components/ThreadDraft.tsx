@@ -154,8 +154,8 @@ export function ThreadDraft({
   status: ConnectionStatus;
   /** Where the message being typed lives, under the not-yet-a-thread key. */
   drafts: DraftStore;
-  /** `schedule` starts the thread empty and opens a schedule for the message. */
-  /** `commandId` is the message's id, the one the draft drew it under. */
+  /** `schedule` starts the thread empty and opens a schedule for the message.
+      `commandId` is the message's id, the one the draft drew it under. */
   onStart: (input: NewThreadInput, schedule?: boolean, commandId?: string) => Promise<void>;
   /**
    * Starts one thread per model, the draft's own first. Throws only when none
@@ -309,10 +309,10 @@ export function ThreadDraft({
     if (!project || blocker) return;
     setStarting(true);
     setError(null);
-    // A schedule does not send it now.
     // The message's id from here on, so each view that draws it after this
     // one takes the same bubble over.
     const commandId = uuid();
+    // A schedule does not send it now.
     if (!schedule) {
       const going = (attachments ?? []).filter((a) => a.status !== "error");
       setSent({ commandId, text, attachments: going, status: "pending" });

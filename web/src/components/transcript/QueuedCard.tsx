@@ -5,22 +5,21 @@ import { parseAttachedFiles, type Artefact } from "~/lib/artefacts";
 import { isComposing } from "~/lib/ime";
 import { cn } from "~/lib/utils";
 import type { PromptImage, QueuedPrompt } from "~/protocol";
-import type { LocalSend } from "~/rows";
+import { sendKey, type LocalSend } from "~/rows";
 import { useIsCoarsePointer } from "~/useMediaQuery";
 
 import { PromptFiles, PromptImages } from "./Attachments";
+import { sinceDrawn, useDrawnAge } from "./drawnSends";
 import { sentAttachments, type PromptFile } from "./sentAttachments";
 
 // The editor grows with what is typed up to this, then scrolls.
 const EDITOR_MAX_PX = 240;
 
-// Text-sized on a mouse; a finger gets the full 44px of height.
-const action =
-  "hover:text-foreground focus-visible:ring-ring inline-flex items-center rounded-sm px-1 py-0.5 transition-colors outline-none focus-visible:ring-2 pointer-coarse:min-h-11";
-
-// A status the footer shows alone, boxed like an action so the footer keeps
-// its height when "Sending…" turns into "Sent".
-const status = "inline-flex items-center px-1 py-0.5 pointer-coarse:min-h-11";
+// A footer part: text-sized on a mouse, the full 44px of height for a finger.
+// A status shown alone is boxed the same, so the footer keeps its height when
+// "Sending…" turns into "Sent".
+const part = "inline-flex items-center px-1 py-0.5 pointer-coarse:min-h-11";
+const action = `${part} hover:text-foreground focus-visible:ring-ring rounded-sm transition-colors outline-none focus-visible:ring-2`;
 
 // QueuedCard is a prompt the running turn has not read yet. It sits where it
 // will land and looks like the user bubble it is about to become, dimmed, so
@@ -87,9 +86,16 @@ export function QueuedCard({
   // A picture or a file can stand in for the words.
   const attached = images.length > 0 || files.length > 0;
   const open = editing && editable;
+  // A send another view drew first, as a new thread's first message is while
+  // its worktree is got ready, carries on where its fade is.
+  const age = useDrawnAge(queued.commandId ? sendKey(queued.commandId) : null, !!sent);
 
   return (
-    <div data-queue-id={queued.queueId || undefined} className="fade-in flex flex-col items-end">
+    <div
+      data-queue-id={queued.queueId || undefined}
+      style={sinceDrawn(age)}
+      className="fade-in flex flex-col items-end"
+    >
       <QueuedAttachments
         threadId={threadId}
         images={images}
@@ -113,7 +119,7 @@ export function QueuedCard({
       )}
       {sent ? (
         <div className="text-muted-foreground mt-1 flex items-center justify-end text-[12px]">
-          <span className={status}>Sending…</span>
+          <span className={part}>Sending…</span>
         </div>
       ) : !open && (
         <QueuedFooter
@@ -198,7 +204,7 @@ function QueuedFooter({
   return (
     <div className="text-muted-foreground mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[12px]">
       {queued.sent ? (
-        <span className={status}>Sent · read after the current step</span>
+        <span className={part}>Sent · read after the current step</span>
       ) : (
         <>
           <span className="px-1">{queued.held ? "Held" : "Queued"}</span>
