@@ -38,7 +38,7 @@ import { busy } from "~/threadStatus";
 import type { ThreadTree } from "~/threadTree";
 
 import { AgentPane } from "./AgentPane";
-import { jobCommand, jobLive, nodeActions, tails, useNow, type NodeAction, type WorkActions } from "./actions";
+import { jobCommand, jobLive, nodeActions, stopsJobs, tails, useNow, type NodeAction, type WorkActions } from "./actions";
 import { TailView } from "./TailView";
 import { FailedCard, NeedsYouCard, btnClass } from "./WorkCards";
 import { Confirm, FoldRow, NodeRow, RowMenu, SectionHeader } from "./WorkRow";
@@ -218,7 +218,7 @@ export function WorkSurface(props: WorkSurfaceProps) {
         phone={phone}
         now={now}
         actions={actions}
-        act={act(root)}
+        act={act}
         owner={root}
         section={section}
         onClose={onClose}
@@ -382,12 +382,13 @@ function Sections({
   phone: boolean;
   now: number;
   actions: WorkActions;
-  act: Run;
+  act: Act;
   /** A drilled thread: Running carries no count. */
   drilled?: boolean;
 }) {
+  const run = act(owner);
   const [allSince, setAllSince] = useState(false);
-  const ctx = { rootId, ownerId: owner.id, workAckSeq: owner.workAckSeq };
+  const ctx = { rootId, ownerId: owner.id, workAckSeq: owner.workAckSeq, harness: tree.byId.get(owner.id)?.harness };
   const since = allSince ? { shown: s.sinceLastLooked, more: 0 } : foldDone(s.sinceLastLooked);
   const dismissAll = () => {
     const ack = dismissal(owner.jobs, owner.workAckSeq);
@@ -431,11 +432,13 @@ function Sections({
               <FailedCard
                 key={j.id}
                 job={j}
+                threadId={owner.id}
+                command={actions.command}
                 phone={phone}
                 crumb={[...prefix, ...jobPath(owner.jobs, j.parentJobId).map((p) => `agent: ${jobLabel(p)}`)]}
-                onDismiss={() => act(node, "dismiss")}
-                onOpen={() => act(node, "open")}
-                onCopy={j.kind === "shell" ? () => act(node, "copy") : undefined}
+                onDismiss={() => run(node, "dismiss")}
+                onOpen={() => run(node, "open")}
+                onCopy={j.kind === "shell" ? () => run(node, "copy") : undefined}
               />
             );
           })}
@@ -444,7 +447,7 @@ function Sections({
       {s.running.length > 0 && (
         <section>
           <SectionHeader id="running">{drilled ? "Running" : `Running · ${s.runningCount}`}</SectionHeader>
-          <RunTree nodes={s.running} phone={phone} now={now} ctx={ctx} act={act} />
+          <RunTree nodes={s.running} tree={tree} phone={phone} now={now} ctx={ctx} act={act} owner={owner} />
         </section>
       )}
       {s.sinceLastLooked.length > 0 && (
@@ -458,8 +461,8 @@ function Sections({
               phone={phone}
               dim
               actions={nodeActions(n, ctx)}
-              onAction={(k) => act(n, k)}
-              onOpen={() => act(n, "drill")}
+              onAction={(k) => run(n, k)}
+              onOpen={() => run(n, "drill")}
             />
           ))}
           {since.more > 0 && (
@@ -477,23 +480,33 @@ function Sections({
  * The running tree. A desktop shows one level of children inline under a
  * twisty, and deeper ones behind a drill; a phone shows the top level only,
  * and every row drills in.
+ *
+ * A delegated thread's children inline are its own live jobs as well as the
+ * threads under it. Those jobs are not in the list, so a thread starts
+ * folded and reads its work (GET /work) only while unfolded.
  */
 function RunTree({
   nodes,
+  tree,
   phone,
   now,
   ctx,
   act,
+  owner,
 }: {
   nodes: WorkNode[];
+  tree: ThreadTree;
   phone: boolean;
   now: number;
   ctx: { rootId: string; ownerId: string; workAckSeq: number };
-  act: Run;
+  act: Act;
+  owner: Owner;
 }) {
-  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const run = act(owner);
+  // The rows whose fold the user flipped: jobs start unfolded, threads folded.
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
   const toggle = (id: string) =>
-    setFolded((f) => {
+    setFlipped((f) => {
       const next = new Set(f);
       if (!next.delete(id)) next.add(id);
       return next;
@@ -501,8 +514,9 @@ function RunTree({
   return (
     <>
       {nodes.map((n) => {
-        const kids = n.children.length > 0 || n.moreDone > 0;
-        const open = !phone && kids && !folded.has(n.id);
+        const thread = n.kind === "thread" && !!n.thread;
+        const kids = n.children.length > 0 || n.moreDone > 0 || (thread && ownWorkLive(n.thread!));
+        const open = !phone && kids && (thread ? flipped.has(n.id) : !flipped.has(n.id));
         return (
           <div key={n.id}>
             <NodeRow
@@ -510,36 +524,123 @@ function RunTree({
               now={now}
               phone={phone}
               actions={nodeActions(n, ctx)}
-              onAction={(k) => act(n, k)}
-              onOpen={() => act(n, "drill")}
+              onAction={(k) => run(n, k)}
+              onOpen={() => run(n, "drill")}
               twisty={!phone && kids ? { open, toggle: () => toggle(n.id) } : undefined}
               drill={phone && (kids || n.kind === "thread")}
             />
             {open && (
               <div className="border-border relative ml-[13px] border-l pl-2.5">
-                {n.children.map((c) => (
-                  <NodeRow
-                    key={c.id}
-                    node={c}
-                    now={now}
-                    phone={phone}
-                    dim={c.state === "done" || c.state === "stopped" || c.state === "interrupted"}
-                    actions={nodeActions(c, ctx)}
-                    onAction={(k) => act(c, k)}
-                    onOpen={() => act(c, "drill")}
-                    drill={c.children.length > 0 || c.moreDone > 0}
-                  />
-                ))}
-                {n.moreDone > 0 && (
-                  <FoldRow phone={phone} onClick={() => act(n, "drill")}>
-                    +{n.moreDone} done
-                  </FoldRow>
+                {thread ? (
+                  <ThreadKids node={n} tree={tree} phone={phone} now={now} rootId={ctx.rootId} act={act} />
+                ) : (
+                  <>
+                    <KidRows nodes={n.children} phone={phone} now={now} ctx={ctx} run={run} />
+                    {n.moreDone > 0 && (
+                      <FoldRow phone={phone} onClick={() => run(n, "drill")}>
+                        +{n.moreDone} done
+                      </FoldRow>
+                    )}
+                  </>
                 )}
               </div>
             )}
           </div>
         );
       })}
+    </>
+  );
+}
+
+/** A thread's own agents, shells or monitors are going: unfolding it shows
+    something even with no thread under it. */
+function ownWorkLive(t: ThreadMeta): boolean {
+  const w = t.work;
+  return busy(t) || (w?.a ?? 0) + (w?.s ?? 0) + (w?.m ?? 0) + (w?.w ?? 0) > 0;
+}
+
+/** The second level of the tree: rows that drill, never unfold. */
+function KidRows({
+  nodes,
+  phone,
+  now,
+  ctx,
+  run,
+}: {
+  nodes: readonly WorkNode[];
+  phone: boolean;
+  now: number;
+  ctx: { rootId: string; ownerId: string; workAckSeq: number };
+  run: Run;
+}) {
+  return (
+    <>
+      {nodes.map((c) => (
+        <NodeRow
+          key={c.id}
+          node={c}
+          now={now}
+          phone={phone}
+          dim={c.state === "done" || c.state === "stopped" || c.state === "interrupted"}
+          actions={nodeActions(c, ctx)}
+          onAction={(k) => run(c, k)}
+          onOpen={() => run(c, "drill")}
+          drill={c.kind === "thread" || c.children.length > 0 || c.moreDone > 0}
+        />
+      ))}
+    </>
+  );
+}
+
+/**
+ * An unfolded delegated thread: the top level of its running tree, read from
+ * its work, with the threads under it from the list until that lands. Its
+ * jobs' actions go to it, not to the thread whose panel this is.
+ */
+function ThreadKids({
+  node,
+  tree,
+  phone,
+  now,
+  rootId,
+  act,
+}: {
+  node: WorkNode;
+  tree: ThreadTree;
+  phone: boolean;
+  now: number;
+  rootId: string;
+  act: Act;
+}) {
+  const { work, failed, refetch } = useThreadWork(node.id, node.thread);
+  const s = useMemo(
+    () =>
+      work &&
+      workSections({
+        threadId: node.id,
+        tree,
+        jobs: work.jobs,
+        pending: work.pending,
+        workAckSeq: work.workAckSeq,
+        lastViewedSeq: work.lastViewedSeq,
+        historyCount: work.historyCount,
+        now,
+      }),
+    [node.id, tree, work, now],
+  );
+  const owner: Owner = { id: node.id, jobs: work?.jobs ?? NO_JOBS, workAckSeq: work?.workAckSeq ?? 0, items: NO_ITEMS };
+  const ctx = { rootId, ownerId: node.id, workAckSeq: owner.workAckSeq, harness: node.thread?.harness };
+  const rows = s ? s.running : node.children;
+  return (
+    <>
+      <KidRows nodes={rows} phone={phone} now={now} ctx={ctx} run={act(owner)} />
+      {!work && !failed && (
+        <p className="text-muted-foreground flex min-h-11 items-center gap-1.5 px-1.5 text-[12px]">
+          <Spinner className="size-3" /> Loading…
+        </p>
+      )}
+      {!work && failed && <RetryRow className="px-1.5" message="Could not load this thread's work." onRetry={refetch} />}
+      {work && rows.length === 0 && <p className="text-muted-foreground px-1.5 py-2 text-[12px]">Nothing running</p>}
     </>
   );
 }
@@ -569,7 +670,7 @@ function RootView({
   phone: boolean;
   now: number;
   actions: WorkActions;
-  act: Run;
+  act: Act;
   owner: Owner;
   section: { id: WorkSection; nonce: number } | null;
   onClose?: () => void;
@@ -602,7 +703,7 @@ function RootView({
   const historyCount = s.historyCount + unseen;
 
   const live = liveTotals(s.running);
-  const stoppable = stopTargets(state.jobs, s.running);
+  const stoppable = stopTargets(state.jobs, s.running, tree.byId.get(threadId)?.harness);
   const empty = !s.needsYou.length && !s.failed.length && !s.running.length && !s.sinceLastLooked.length;
 
   const stopAll = () => {
@@ -704,10 +805,11 @@ export function liveTotals(nodes: readonly WorkNode[]): { text: string } {
 }
 
 /** What "Stop all" stops: every live job of the thread, and every direct
-    child thread still going (its cascade takes what is under it). */
-export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[]) {
+    child thread still going (its cascade takes what is under it). No jobs
+    on a harness that cannot stop one. */
+export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[], harness: string | undefined) {
   return {
-    jobs: jobs.filter((j) => jobLive(j) && !j.hidden && j.kind !== "inert"),
+    jobs: stopsJobs(harness) ? jobs.filter((j) => jobLive(j) && !j.hidden && j.kind !== "inert") : [],
     threads: running
       .filter((n) => n.kind === "thread" && n.thread && (busy(n.thread) || n.state === "running" || n.state === "waiting"))
       .map((n) => n.thread!),
@@ -890,7 +992,7 @@ function ChildView({
         )}
         {!work && failed && <RetryRow className="px-1.5" message="Could not load this thread's work." onRetry={refetch} />}
         {work && (
-          <Sections s={s} owner={owner} rootId={rootId} tree={tree} phone={phone} now={now} actions={actions} act={act(owner)} drilled />
+          <Sections s={s} owner={owner} rootId={rootId} tree={tree} phone={phone} now={now} actions={actions} act={act} drilled />
         )}
         {work && work.historyCount > 0 && (
           <History
@@ -950,7 +1052,12 @@ function JobView({
     ? root
     : { id: view.threadId, jobs: remote.work?.jobs ?? NO_JOBS, workAckSeq: remote.work?.workAckSeq ?? 0, items: NO_ITEMS };
   const job = owner.jobs.find((j) => j.id === view.jobId) ?? view.job;
-  const ctx = { rootId: root.id, ownerId: owner.id, workAckSeq: owner.workAckSeq };
+  const ctx = {
+    rootId: root.id,
+    ownerId: owner.id,
+    workAckSeq: owner.workAckSeq,
+    harness: tree.byId.get(owner.id)?.harness,
+  };
   const run = act(owner);
   const kids = useMemo(
     () =>

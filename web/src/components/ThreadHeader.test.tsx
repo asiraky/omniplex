@@ -7,9 +7,11 @@ import type { PanelControls } from "~/app/usePanel";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import { render, viewport } from "~/test/harness";
 import { AgentNavContext, type AgentNav } from "~/lib/agentNav";
-import type { Agent, ThreadMeta, ThreadState } from "~/protocol";
+import type { Agent, Job, ThreadMeta, ThreadState } from "~/protocol";
+import { threadTree } from "~/threadTree";
 
 import { ThreadHeader } from "./ThreadHeader";
+import { WorkNewsSource } from "./work/workNews";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -25,6 +27,9 @@ function renderHeader({
   onOpenThread,
   nav = { openAgent: () => {}, openThread: () => {} },
   metaOver = {},
+  jobs = [],
+  openJobs = () => {},
+  news,
 }: {
   isDesktop: boolean;
   activeId?: string | null;
@@ -34,11 +39,22 @@ function renderHeader({
   onOpenThread?: (id: string) => void;
   nav?: AgentNav;
   metaOver?: Partial<ThreadMeta>;
+  jobs?: Job[];
+  openJobs?: () => void;
+  /** Mounts the thread view's count source beside the header, as the app does. */
+  news?: { lastViewedSeq: number };
 }) {
   const link = { copied: false, copy: vi.fn() };
   render(
     <AgentNavContext.Provider value={nav}>
-      <ThreadStoreContext.Provider value={createThreadStore(state)}>
+      <ThreadStoreContext.Provider value={createThreadStore({ ...state, jobs })}>
+        {news && activeId && (
+          <WorkNewsSource
+            threadId={activeId}
+            tree={threadTree([{ ...meta, ...metaOver }])}
+            lastViewedSeq={news.lastViewedSeq}
+          />
+        )}
         <ThreadHeader
           sidebarOpen
           onShowSidebar={() => {}}
@@ -51,7 +67,7 @@ function renderHeader({
           harness={{ modeOptions: [], ...harness } as unknown as ThreadHarness}
           copy={{ copied: false, copyAll: async () => {} }}
           link={link}
-          panel={{ open: false, toggle: () => {}, show: () => {} } as unknown as PanelControls}
+          panel={{ open: false, toggle: () => {}, show: () => {}, openJobs } as unknown as PanelControls}
           onShowMcp={() => {}}
           onFind={onFind}
           parent={parent}
@@ -364,5 +380,37 @@ describe("ThreadHeader: waiting on delegated threads", () => {
     viewport("phone");
     renderHeader({ isDesktop: false, metaOver: { attention: "needs_prompt", awaiting: 4 } });
     expect(waiting()).toBeNull();
+  });
+});
+
+describe("ThreadHeader: what finished since you last looked", () => {
+  const done = (id: string, finishedSeq: number): Job =>
+    ({ id, depth: 0, kind: "shell", name: id, status: "completed", usage: {}, finishedSeq }) as Job;
+  const chip = () => screen.queryByRole("button", { name: /new: open work$/ });
+
+  it("offers a phone the Work sheet with how many finished since it last looked", () => {
+    viewport("phone");
+    const openJobs = vi.fn();
+    renderHeader({ isDesktop: false, jobs: [done("a", 4), done("b", 9), done("c", 12)], news: { lastViewedSeq: 5 }, openJobs });
+    expect(chip()?.textContent).toBe("2 new");
+    fireEvent.click(chip()!);
+    expect(openJobs).toHaveBeenCalledOnce();
+  });
+
+  it("says nothing while something runs: the strip is the way in then", () => {
+    viewport("phone");
+    renderHeader({ isDesktop: false, jobs: [done("b", 9)], news: { lastViewedSeq: 5 }, metaOver: { work: { s: 1 } } });
+    expect(chip()).toBeNull();
+  });
+
+  it("says nothing when nothing is new", () => {
+    viewport("phone");
+    renderHeader({ isDesktop: false, jobs: [done("a", 4)], news: { lastViewedSeq: 5 } });
+    expect(chip()).toBeNull();
+  });
+
+  it("leaves it off a desktop's header", () => {
+    renderHeader({ isDesktop: true, jobs: [done("b", 9)], news: { lastViewedSeq: 5 } });
+    expect(chip()).toBeNull();
   });
 });

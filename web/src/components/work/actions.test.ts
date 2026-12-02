@@ -53,6 +53,11 @@ describe("nodeActions", () => {
     expect(keys(jobNode(job({ status: "completed" })))).not.toContain("stop");
   });
 
+  it("offers no stop for a job of a Pi thread, whose harness cannot stop one", () => {
+    expect(keys(jobNode(job()), { ...own, harness: "pi" })).toEqual(["tail", "copy", "jump"]);
+    expect(keys(jobNode(job()), { ...own, harness: "claude" })).toContain("stop");
+  });
+
   it("dismisses a failure until it is acknowledged", () => {
     const failed = jobNode(job({ status: "failed", finishedSeq: 5 }));
     expect(keys(failed, { ...own, workAckSeq: 4 })).toEqual(["tail", "copy", "jump", "dismiss"]);

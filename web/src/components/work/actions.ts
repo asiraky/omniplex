@@ -44,6 +44,16 @@ export function jobLive(j: Job): boolean {
   return j.status === "running" || j.status === "paused";
 }
 
+/**
+ * Whether a job of a thread on `harness` can be stopped from here. Pi's
+ * harness has no job stop, and the server refuses one ("this harness cannot
+ * stop a job"), so Stop is not offered for its jobs at all. An unknown
+ * harness (a row not on hand yet) is offered it: the server says if not.
+ */
+export function stopsJobs(harness: string | undefined): boolean {
+  return harness !== "pi";
+}
+
 /** What a shell runs, to copy: its command line when it is the job's name. */
 export function jobCommand(j: Job): string {
   return jobLabel(j);
@@ -61,7 +71,13 @@ export function tails(j: Job): boolean {
  */
 export function nodeActions(
   node: WorkNode,
-  ctx: { rootId: string; ownerId: string; workAckSeq: number },
+  ctx: {
+    rootId: string;
+    ownerId: string;
+    workAckSeq: number;
+    /** The owning thread's harness (ThreadMeta.harness): whether Stop is offered. */
+    harness?: string;
+  },
 ): NodeAction[] {
   const out: NodeAction[] = [];
   if (node.kind === "thread") {
@@ -74,7 +90,7 @@ export function nodeActions(
   }
   const j = node.job!;
   out.push(tails(j) ? { key: "tail", label: "Tail output" } : { key: "open", label: "Open" });
-  if (jobLive(j)) out.push({ key: "stop", label: "Stop", destructive: true });
+  if (jobLive(j) && stopsJobs(ctx.harness)) out.push({ key: "stop", label: "Stop", destructive: true });
   if (j.kind === "shell") out.push({ key: "copy", label: "Copy command" });
   if (j.toolCallId && ctx.ownerId === ctx.rootId) out.push({ key: "jump", label: "Jump to call" });
   if (failedUnacked(j, ctx.workAckSeq)) out.push({ key: "dismiss", label: "Dismiss" });

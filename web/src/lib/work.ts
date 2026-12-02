@@ -204,9 +204,9 @@ export interface WorkSections {
       any depth: "Running · N". */
   runningCount: number;
   /** Finished since the latched lastViewedSeq, newest first: jobs, and
-      direct children whose turn ended and that nobody has read since. Not
-      failures (those are in `failed`), not what you stopped, not anything
-      already in `running`. Fold with foldDone. */
+      direct children whose turn ended and that nobody has read since. A stop
+      fades like a finish (spec 6.2). Not failures (those are in `failed`),
+      not anything already in `running`. Fold with foldDone. */
   sinceLastLooked: WorkNode[];
   historyCount: number;
 }
@@ -301,9 +301,8 @@ export function workSections(input: WorkInput): WorkSections {
     const shown =
       inTree.has(j.id) ||
       // A finished job beside live work under the same parent: what that
-      // parent got done so far. Not a failure (that is pulled out to the
-      // top), and not a job the user stopped.
-      (p !== undefined && inTree.has(p) && !failedIds.has(j.id) && j.status !== "stopped");
+      // parent got done so far. Not a failure: that is pulled out to the top.
+      (p !== undefined && inTree.has(p) && !failedIds.has(j.id));
     if (!shown) continue;
     placed.add(j.id);
     const list = kids.get(p);
@@ -365,7 +364,7 @@ export function workSections(input: WorkInput): WorkSections {
 
   const since: WorkNode[] = [];
   for (const j of jobs) {
-    if (live(j) || j.status === "stopped" || failedIds.has(j.id) || placed.has(j.id)) continue;
+    if (live(j) || failedIds.has(j.id) || placed.has(j.id)) continue;
     if ((j.finishedSeq ?? 0) <= lastViewedSeq) continue;
     since.push({ kind: j.kind as WorkNode["kind"], id: j.id, state: jobState(j, now, pendingJobIds), job: j, children: [], moreDone: 0 });
   }

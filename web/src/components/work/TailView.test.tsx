@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Job, JobOutputResult } from "~/protocol";
 import { render } from "~/test/harness";
 
+import type { NodeAction } from "./actions";
 import { TailView } from "./TailView";
 
 const shell = (over: Partial<Job> = {}): Job => ({
@@ -22,7 +23,13 @@ const shell = (over: Partial<Job> = {}): Job => ({
 
 const reply = (over: Partial<JobOutputResult>): JobOutputResult => ({ text: "", offset: 0, done: false, ...over });
 
-function mount(job: Job, replies: JobOutputResult[], opts: { workAckSeq?: number; canJump?: boolean } = {}) {
+const STOP: NodeAction = { key: "stop", label: "Stop", destructive: true };
+
+function mount(
+  job: Job,
+  replies: JobOutputResult[],
+  opts: { workAckSeq?: number; canJump?: boolean; actions?: NodeAction[] } = {},
+) {
   const queue = [...replies];
   const command = vi.fn((_name: string, _args: unknown) => {
     const next = queue.shift();
@@ -37,7 +44,7 @@ function mount(job: Job, replies: JobOutputResult[], opts: { workAckSeq?: number
       command={command}
       workAckSeq={opts.workAckSeq ?? 0}
       phone={false}
-      actions={[]}
+      actions={opts.actions ?? [STOP]}
       onAction={onAction}
       onBack={() => {}}
       onCopy={onCopy}
@@ -137,23 +144,58 @@ describe("TailView", () => {
     expect(screen.getByTestId("tail-output").textContent).toBe("line 1\nline 2\n");
   });
 
-  it("says when a read fails, and stops asking", async () => {
-    const command = vi.fn(() => Promise.reject(new Error("no job")));
-    render(
+  it("offers no stop when the menu has none: the harness cannot stop a job", () => {
+    mount(shell(), [], { actions: [] });
+    expect(bar()).toEqual(["Copy", "Jump to end", "Following"]);
+  });
+
+  it("keeps what it shows through a failed read, says it is reconnecting, and retries with backoff", async () => {
+    vi.useFakeTimers();
+    const replies: (JobOutputResult | Error)[] = [
+      reply({ text: "a", offset: 1 }),
+      new Error("socket closed"),
+      new Error("socket closed"),
+      reply({ text: "b", offset: 2 }),
+    ];
+    const command = vi.fn((_name: string, _args: unknown) => {
+      const next = replies.shift();
+      if (next instanceof Error) return Promise.reject(next);
+      return next ? Promise.resolve(next) : new Promise(() => {});
+    });
+    const view = render(
       <TailView
         threadId="s1"
         job={shell()}
         command={command}
         workAckSeq={0}
         phone={false}
-        actions={[]}
+        actions={[STOP]}
         onAction={() => {}}
         onBack={() => {}}
         onCopy={() => {}}
         canJump={false}
       />,
     );
-    await waitFor(() => expect(screen.getByTestId("tail-output").textContent).toContain("no job"));
-    expect(command).toHaveBeenCalledOnce();
+    await act(async () => {});
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(screen.getByTestId("tail-output").textContent).toBe("a");
+    expect(screen.getByRole("status").textContent).toContain("reconnecting");
+
+    // The first retry waits 2s, the second longer; each asks from the same offset.
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(command).toHaveBeenCalledTimes(3);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(command).toHaveBeenCalledTimes(3);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(command).toHaveBeenCalledTimes(4);
+    expect(command.mock.calls.map((c) => (c[1] as { offset: number }).offset)).toEqual([0, 1, 1, 1]);
+    expect(screen.getByTestId("tail-output").textContent).toBe("ab");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // Closed, it asks nothing more.
+    view.unmount();
+    replies.push(new Error("gone"));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(command).toHaveBeenCalledTimes(4);
   });
 });

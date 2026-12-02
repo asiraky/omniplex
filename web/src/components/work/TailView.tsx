@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 import { Button } from "~/components/ui/button";
 import { jobLabel } from "~/lib/jobs";
+import { RETRY_MS } from "~/lib/useThreadWork";
 import { cn } from "~/lib/utils";
 import { failedUnacked } from "~/lib/work";
 import type { Job, JobOutputResult } from "~/protocol";
@@ -19,12 +20,12 @@ const POLL_MS = 1500;
     which is fresher while the tail is open. */
 export type TailState = Pick<Job, "status" | "exitCode" | "finishedAt" | "lastActivityAt">;
 
-/** What the tail's bar offers (decision 5): a running shell can be stopped,
-    copied, followed; an ended one copied, dismissed when it failed, and found
-    in the transcript. */
-export function tailBar(state: TailState, opts: { failedUnacked: boolean; canJump: boolean }) {
+/** What the tail's bar offers (decision 5): a running shell can be stopped
+    (when its harness can stop one), copied, followed; an ended one copied,
+    dismissed when it failed, and found in the transcript. */
+export function tailBar(state: TailState, opts: { failedUnacked: boolean; canJump: boolean; canStop: boolean }) {
   const running = state.status === "running" || state.status === "paused";
-  if (running) return ["stop", "copy", "end", "follow"] as const;
+  if (running) return [...(opts.canStop ? (["stop"] as const) : []), "copy" as const, "end" as const, "follow" as const];
   return [...(opts.failedUnacked ? (["dismiss"] as const) : []), "copy" as const, ...(opts.canJump ? (["jump"] as const) : [])];
 }
 
@@ -40,6 +41,10 @@ function ago(ms: number): string {
  * resumes where the last left off, so a re-render never reads the file
  * twice), with a sticky bar of what can be done to it. Full screen on a
  * phone; the panel's body on a desktop.
+ *
+ * A failed read is retried with backoff rather than ending the tail: on a
+ * phone's link a dropped request is routine, and what is already shown
+ * stays while it reconnects.
  */
 export function TailView({
   threadId,
@@ -58,7 +63,8 @@ export function TailView({
   command: (name: string, args: unknown) => Promise<any>;
   workAckSeq: number;
   phone: boolean;
-  /** The ⋯ menu's actions. */
+  /** The ⋯ menu's actions. Stop is in the bar only when it is here too:
+      nodeActions leaves it out for a harness that cannot stop a job. */
   actions: NodeAction[];
   onAction: (a: NodeAction["key"]) => void;
   onBack: () => void;
@@ -68,7 +74,9 @@ export function TailView({
   const preRef = useRef<HTMLPreElement>(null);
   const [text, setText] = useState("");
   const [done, setDone] = useState(false);
-  const [error, setError] = useState("");
+  // Why the last read failed, while the next is pending; cleared by a read
+  // that lands.
+  const [retrying, setRetrying] = useState("");
   const [read, setRead] = useState<Partial<TailState>>({});
   const [following, setFollowing] = useState(true);
   const now = useNow(5000);
@@ -83,6 +91,7 @@ export function TailView({
   useEffect(() => {
     let stopped = false;
     let timer = 0;
+    let fails = 0;
     const poll = async () => {
       try {
         const res = (await commandRef.current("thread_job_output", {
@@ -91,6 +100,8 @@ export function TailView({
           offset: offsetRef.current,
         })) as JobOutputResult;
         if (stopped) return;
+        fails = 0;
+        setRetrying("");
         offsetRef.current = res.offset;
         if (res.replace) {
           setText(res.text.length > TAIL_CAP ? res.text.slice(res.text.length - TAIL_CAP) : res.text);
@@ -112,7 +123,9 @@ export function TailView({
         }
       } catch (e) {
         if (stopped) return;
-        setError(e instanceof Error ? e.message : String(e));
+        // The offset is unchanged, so the retry asks for the same bytes.
+        setRetrying(e instanceof Error ? e.message : String(e));
+        timer = window.setTimeout(() => void poll(), RETRY_MS[Math.min(fails++, RETRY_MS.length - 1)]);
         return;
       }
       timer = window.setTimeout(() => void poll(), POLL_MS);
@@ -146,7 +159,11 @@ export function TailView({
   };
   const running = state.status === "running" || state.status === "paused";
   const failed = state.status === "failed";
-  const bar = tailBar(state, { failedUnacked: failedUnacked({ ...job, ...state }, workAckSeq), canJump });
+  const bar = tailBar(state, {
+    failedUnacked: failedUnacked({ ...job, ...state }, workAckSeq),
+    canJump,
+    canStop: actions.some((a) => a.key === "stop"),
+  });
   const big = phone ? "h-10 px-3.5 text-[13px]" : "h-8 px-2.5 text-[12px] md:h-8";
   const since = state.lastActivityAt ?? job.startedAt;
 
@@ -175,6 +192,11 @@ export function TailView({
             {state.status === "stopped" || state.status === "interrupted" ? <Pill>{state.status}</Pill> : null}
           </>
         )}
+        {retrying && (
+          <span role="status" title={retrying}>
+            <Pill warn>reconnecting…</Pill>
+          </span>
+        )}
       </div>
       <pre
         ref={preRef}
@@ -182,8 +204,7 @@ export function TailView({
         data-testid="tail-output"
         className="scroll-thin text-foreground/85 bg-muted min-h-0 flex-1 overflow-auto px-3 py-2.5 font-mono text-[11.5px] leading-normal break-all whitespace-pre-wrap"
       >
-        {text || (done ? "(no output)" : error ? "" : "waiting for output…")}
-        {error && `\nTail failed: ${error}`}
+        {text || (done ? "(no output)" : "waiting for output…")}
       </pre>
       <div
         role="toolbar"
@@ -250,12 +271,13 @@ export function TailView({
   );
 }
 
-function Pill({ fail, children }: { fail?: boolean; children: ReactNode }) {
+function Pill({ fail, warn, children }: { fail?: boolean; warn?: boolean; children: ReactNode }) {
   return (
     <span
       className={cn(
         "bg-card inline-flex items-center rounded-full border px-2 py-0.5 whitespace-nowrap tabular-nums",
         fail && "border-destructive/55 text-destructive",
+        warn && "border-attention/55 text-attention-foreground",
       )}
     >
       {children}

@@ -235,11 +235,11 @@ describe("workSections: running", () => {
       job("agent"),
       ...done,
       job("bad", { kind: "shell", parentJobId: "agent", status: "failed", finishedSeq: 50 }),
-      job("stopped", { kind: "shell", parentJobId: "agent", status: "stopped", finishedSeq: 51 }),
+      job("stopped", { kind: "shell", parentJobId: "agent", status: "stopped", startedAt: 8, finishedAt: 200, finishedSeq: 51 }),
     ];
     const s = sections({ jobs });
     expect(shape(s.running)).toEqual([
-      ["agent:running +2", ["d2:done", "d3:done", "d4:done", "d5:done", "d6:done"]],
+      ["agent:running +3", ["d3:done", "d4:done", "d5:done", "d6:done", "stopped:stopped"]],
     ]);
     // Neither those folded away nor the shown ones are listed again.
     expect(s.sinceLastLooked).toEqual([]);
@@ -276,18 +276,19 @@ describe("workSections: running", () => {
 });
 
 describe("workSections: since you last looked", () => {
-  it("lists what finished after the latched seq, newest first, but not failures, stops or live work", () => {
+  it("lists what finished or stopped after the latched seq, newest first, but not open failures or live work", () => {
     const jobs = [
       job("seen", { status: "completed", finishedSeq: 5, finishedAt: 5 }),
       job("a", { status: "completed", finishedSeq: 6, finishedAt: 6 }),
       job("b", { kind: "shell", status: "interrupted", finishedSeq: 8, finishedAt: 8 }),
       job("acked", { status: "failed", finishedSeq: 7, finishedAt: 7 }),
       job("open", { status: "failed", finishedSeq: 9, finishedAt: 9 }),
-      job("stop", { status: "stopped", finishedSeq: 9, finishedAt: 9 }),
+      job("stop", { status: "stopped", finishedSeq: 10, finishedAt: 10 }),
+      job("seenStop", { status: "stopped", finishedSeq: 4, finishedAt: 4 }),
       job("live"),
     ];
     const s = sections({ jobs, lastViewedSeq: 5, workAckSeq: 7 });
-    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["b:interrupted", "acked:failed", "a:done"]);
+    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["stop:stopped", "b:interrupted", "acked:failed", "a:done"]);
   });
 
   it("lists direct children whose turn ended unread, but not closed or busy ones", () => {

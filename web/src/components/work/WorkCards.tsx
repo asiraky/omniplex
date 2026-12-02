@@ -1,14 +1,15 @@
 import { ChevronRightIcon, CircleAlertIcon, TriangleAlertIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import type { ChildPrompt } from "~/lib/childPrompts";
 import { jobLabel } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
 import type { NeedsYouEntry } from "~/lib/work";
-import type { Job, PendingPermission } from "~/protocol";
+import type { Job, JobOutputResult, PendingPermission } from "~/protocol";
 import { formatDuration } from "~/rows";
 import { childStatus } from "~/threadTree";
+import { useLatest } from "~/useLatest";
 
 /** Where a request or a failure came from: `#441 › agent: e2e › Bash`. */
 function Crumb({ parts }: { parts: string[] }) {
@@ -160,15 +161,64 @@ export function tailLines(s: string | undefined, n: number): string {
   return s.trimEnd().split("\n").slice(-n).join("\n");
 }
 
+/** How much of a failed shell's output its card reads: the end of the file,
+    enough for its last few lines, small enough for a phone's link. */
+export const FAILED_TAIL_BYTES = 2048;
+
 /**
- * A failed job, kept until dismissed (design 2.4). It shows what the job
- * said when it failed: the snapshot carries that, where the output file
- * would be a read of up to 64KB per card over a phone's link.
+ * The end of a failed shell's output, read once when its card mounts: what
+ * the snapshot holds is the harness's summary of the call (Claude) or
+ * nothing (Codex, Pi), not what the shell printed. A negative offset asks
+ * the server for the last that many bytes; a job with no output file
+ * answers with its call's text, whole. Empty until it lands, and on a
+ * failed read, which leaves the card to what the snapshot says.
+ */
+function useFailedOutput(
+  threadId: string | undefined,
+  job: Job,
+  command: ((name: string, args: unknown) => Promise<any>) | undefined,
+  want: boolean,
+): string {
+  const [read, setRead] = useState<{ jobId: string; text: string } | null>(null);
+  // Through a ref, so a new command function never asks again.
+  const commandRef = useLatest(command);
+  const can = want && !!threadId && !!command;
+  useEffect(() => {
+    const run = commandRef.current;
+    if (!can || !threadId || !run) return;
+    let live = true;
+    run("thread_job_output", { threadId, jobId: job.id, offset: -FAILED_TAIL_BYTES })
+      .then((res: JobOutputResult) => {
+        if (live) setRead({ jobId: job.id, text: res.replace ? res.text : fromLineStart(res) });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [can, threadId, job.id, commandRef]);
+  return read?.jobId === job.id ? read.text : "";
+}
+
+/** A read from the middle of a file starts mid-line: that fragment is
+    dropped, when there is a whole line after it. */
+function fromLineStart(res: JobOutputResult): string {
+  const whole = new TextEncoder().encode(res.text).length >= res.offset;
+  if (whole) return res.text;
+  const nl = res.text.indexOf("\n");
+  return nl >= 0 && nl < res.text.trimEnd().length ? res.text.slice(nl + 1) : res.text;
+}
+
+/**
+ * A failed job, kept until dismissed (design 2.4). A shell shows the end
+ * of its output (useFailedOutput), what the snapshot says until that lands;
+ * an agent shows its error.
  */
 export function FailedCard({
   job,
   phone,
   crumb,
+  threadId,
+  command,
   onDismiss,
   onOpen,
   onCopy,
@@ -176,13 +226,18 @@ export function FailedCard({
   job: Job;
   phone: boolean;
   crumb: string[];
+  /** The thread the job is of, and the ws command to read its output with;
+      without both, the card shows what the snapshot says. */
+  threadId?: string;
+  command?: (name: string, args: unknown) => Promise<any>;
   onDismiss: () => void;
   onOpen: () => void;
   onCopy?: () => void;
 }) {
   const b = btnClass(phone);
   const shell = job.kind === "shell" || job.kind === "monitor";
-  const out = tailLines(job.error || job.activity, phone ? 2 : 3);
+  const output = useFailedOutput(threadId, job, command, shell);
+  const out = tailLines(output.trim() ? output : job.error || job.activity, phone ? 2 : 3);
   const ran = job.startedAt && job.finishedAt ? formatDuration(job.finishedAt - job.startedAt) : "";
   return (
     <div

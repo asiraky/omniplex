@@ -320,6 +320,42 @@ describe("WorkSurface delegated threads", () => {
     expect(row("c1")).toBeTruthy();
   });
 
+  it("unfolds a child thread on a desktop into its live jobs, read only once unfolded, and stops them in it", async () => {
+    vi.mocked(fetchWork).mockResolvedValue({
+      jobs: [job("csh", { name: "go test ./..." })],
+      pending: [],
+      historyCount: 0,
+      lastViewedSeq: 0,
+      workAckSeq: 0,
+    });
+    const { actions } = mount({ threads: threads() });
+    expect(fetchWork).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Unfold Fix login" }));
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    await waitFor(() => expect(row("csh")).toBeTruthy());
+    expect(fetchWork).toHaveBeenCalledWith("c1", expect.anything());
+    expect(screen.queryByText("Loading…")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop go test ./..." }));
+    expect(actions.command).toHaveBeenCalledWith("stop_job", { threadId: "c1", jobId: "csh" });
+  });
+
+  it("lists a drilled child's job stopped since it was last viewed", async () => {
+    viewport("phone");
+    vi.mocked(fetchWork).mockResolvedValue({
+      jobs: [job("stopped", { name: "npm run dev", status: "stopped", finishedSeq: 9, finishedAt: NOW })],
+      pending: [],
+      historyCount: 0,
+      lastViewedSeq: 5,
+      workAckSeq: 0,
+    });
+    mount({ threads: threads(), phone: true });
+    fireEvent.click(screen.getByRole("button", { name: /^Fix login/ }));
+    await waitFor(() => expect(row("stopped")).toBeTruthy());
+    expect(headings()).toContain("Since you last looked");
+  });
+
   it("offers no Interrupt in a drilled child that has stopped working", async () => {
     viewport("phone");
     vi.mocked(fetchWork).mockResolvedValue({ jobs: [], pending: [], historyCount: 0, lastViewedSeq: 0, workAckSeq: 0 });

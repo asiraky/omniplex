@@ -13,6 +13,7 @@ import type { ThreadTree } from "~/threadTree";
 import { useIsDesktop } from "~/useMediaQuery";
 
 import type { WorkActions } from "./actions";
+import { WorkNewsSource } from "./workNews";
 import { WorkSurface } from "./WorkSurface";
 
 const failed = (what: string) => (e: unknown) =>
@@ -117,6 +118,8 @@ export function ThreadWork({
 
   return (
     <>
+      {/* The phone header's "N new" (no strip, nothing running). */}
+      {!desktop && <WorkNewsSource threadId={threadId} tree={tree} lastViewedSeq={lastViewedSeq} />}
       {workSlot && !(workSheet && !desktop) && createPortal(surface(!desktop), workSlot)}
       {!desktop && (
         <Sheet open={workSheet} onOpenChange={(o) => !o && closeWorkSheet()}>
@@ -127,7 +130,10 @@ export function ThreadWork({
               "gap-0 overflow-hidden",
               full
                 ? "h-dvh rounded-none pt-[env(safe-area-inset-top)]"
-                : "max-h-[85dvh] min-h-[40dvh] rounded-t-[18px] pb-[env(safe-area-inset-bottom)]",
+                : // Full height (spec 6.4) less a sliver under the status bar, so
+                  // it still reads as a sheet over the thread; fixed, not sized
+                  // to its content, so the list does not jump as rows come and go.
+                  "h-[calc(100dvh-env(safe-area-inset-top)-12px)] rounded-t-[18px] pb-[env(safe-area-inset-bottom)]",
             )}
           >
             <SheetTitle className="sr-only">Work</SheetTitle>

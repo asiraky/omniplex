@@ -38,6 +38,7 @@ import { useShortcutLabel } from "~/useShortcuts";
 
 import { NewAgentThreadDialog, RestartAgentDialog } from "./agents/lazyDialogs";
 import { ExtensionStatuses } from "./ExtensionStatuses";
+import { useWorkNews } from "./work/workNews";
 import { IconButton } from "./IconButton";
 import { TitleEditor } from "./TitleEditor";
 import { Button } from "./ui/button";
@@ -199,6 +200,7 @@ export function ThreadHeader({
             )}
             {isDesktop && <ExtensionStatuses statuses={thread.extensionStatuses} inline />}
             {SHOW_MODE_SWITCHER && !thread.closed && <ModeSwitcher harness={harness} />}
+            {!isDesktop && <WorkNewsChip threadId={activeId} onOpen={() => panel.openJobs()} />}
             {isDesktop ? <DesktopActions actions={actions} /> : <PhoneActions actions={actions} />}
             {/* An assistant chat has nothing to land, so being done with it
                 is closing it, one tap away. */}
@@ -241,6 +243,28 @@ export function ThreadHeader({
 function idleAwaiting(meta: ThreadMeta | undefined): number {
   if (!meta || meta.attention !== "needs_prompt") return 0;
   return meta.awaiting ?? 0;
+}
+
+/**
+ * A phone's way into the Work sheet when nothing runs (spec 6.4, mockup A):
+ * "3 new", what finished since the reader last looked. While anything runs
+ * the strip above the composer is the way in, and this is not shown.
+ */
+function WorkNewsChip({ threadId, onOpen }: { threadId: string | null; onOpen: () => void }) {
+  const count = useWorkNews(threadId);
+  if (count === 0) return null;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={`${count} new: open work`}
+      title="Finished since you last looked"
+      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring hit-44 relative flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11.5px] tabular-nums outline-none focus-visible:ring-2"
+    >
+      <span aria-hidden className="bg-success size-1.5 rounded-full" />
+      {count} new
+    </button>
+  );
 }
 
 /** The title row's stand-in while there is no thread state to show. */
