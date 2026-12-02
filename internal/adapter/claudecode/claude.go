@@ -721,6 +721,10 @@ type session struct {
 	// anything else the SDK labels with parent_tool_use_id — finds its job.
 	jobs     map[string]*jobLink
 	toolJobs map[string]string
+	// monitorCalls holds the tool_use ids of Monitor calls whose task has
+	// not started yet. The SDK reports a Monitor's task as local_bash, so
+	// the spawning tool's name is the only thing that says it is a monitor.
+	monitorCalls map[string]bool
 	// background is the live set the harness last reported through
 	// background_tasks_changed. It is a level signal with replace semantics:
 	// an id that drops out without a terminal row of its own was reaped, and
@@ -1765,6 +1769,7 @@ func (s *session) handleStreamEvent(msg map[string]json.RawMessage) {
 			b.blockID = fmt.Sprintf("%s:%d", st.messageID, ev.Index)
 		case "tool_use":
 			b.toolID, b.name = ev.ContentBlock.ID, ev.ContentBlock.Name
+			s.noteToolName(b.toolID, b.name)
 			todo = isPlanTool(b.name, parent)
 			if todo {
 				s.markTodo(b.toolID)
@@ -1889,6 +1894,9 @@ func (s *session) handleAssistant(msg map[string]json.RawMessage) {
 		// turn is opened), so open one here too — otherwise the session reads
 		// idle while the harness is invoking tools.
 		turn := s.ensureTurn()
+		s.mu.Lock()
+		s.noteToolName(c.ID, c.Name)
+		s.mu.Unlock()
 		if isPlanTool(c.Name, parent) {
 			if steps, ok := todoSteps(c.Input); ok {
 				s.mu.Lock()
@@ -2316,7 +2324,10 @@ func resultFailure(result, diagnostics, terminalReason string) (message, failure
 type jobLink struct {
 	toolUseID string
 	parentJob string
-	done      bool
+	// monitor is set when the task was started by a Monitor call: no later
+	// row may call it a shell.
+	monitor bool
+	done    bool
 }
 
 // link returns the linkage for a task, creating it on first sight. Caller
@@ -2337,7 +2348,18 @@ func (s *session) ensureJobs() {
 		s.jobs = map[string]*jobLink{}
 		s.toolJobs = map[string]string{}
 		s.background = map[string]bool{}
+		s.monitorCalls = map[string]bool{}
 	}
+}
+
+// noteToolName remembers a Monitor call until its task starts. Caller holds
+// s.mu.
+func (s *session) noteToolName(toolUseID, name string) {
+	if name != "Monitor" || toolUseID == "" {
+		return
+	}
+	s.ensureJobs()
+	s.monitorCalls[toolUseID] = true
 }
 
 // jobRow builds a payload carrying the task's linkage bundle. Caller holds
@@ -2373,8 +2395,11 @@ func (s *session) linkBackgroundShell(toolUseID, text string) {
 	}
 	s.toolJobs[toolUseID] = m[1]
 	row := s.jobRow(m[1])
+	monitor := l.monitor
 	s.mu.Unlock()
-	row.Kind = proto.JobShell
+	if !monitor {
+		row.Kind = proto.JobShell
+	}
 	row.OutputFile = m[2]
 	s.emitJob(proto.JobUpdated, row)
 }
@@ -2450,6 +2475,10 @@ func (s *session) handleTask(msg map[string]json.RawMessage) {
 	if m.ToolUseID != "" {
 		l.toolUseID = m.ToolUseID
 		s.toolJobs[m.ToolUseID] = m.TaskID
+		if s.monitorCalls[m.ToolUseID] {
+			delete(s.monitorCalls, m.ToolUseID)
+			l.monitor = true
+		}
 	}
 	// The SDK's task_* messages are not typed with parent_tool_use_id, but if
 	// one ever carries it (as its assistant/user messages do), it names the
@@ -2458,11 +2487,15 @@ func (s *session) handleTask(msg map[string]json.RawMessage) {
 		l.parentJob = s.toolJobs[parent]
 	}
 	row := s.jobRow(m.TaskID)
+	monitor := l.monitor
 	s.mu.Unlock()
 
 	switch m.Subtype {
 	case "task_started":
 		row.Kind = proto.ClassifyJob(m.TaskType)
+		if monitor {
+			row.Kind = proto.JobMonitor
+		}
 		row.TaskType = m.TaskType
 		row.Name = m.Description
 		row.Role = m.SubagentType

@@ -228,3 +228,60 @@ func TestForgedShellResultIsIgnored(t *testing.T) {
 		t.Fatalf("forged result produced job rows: %+v", rows)
 	}
 }
+
+// A Monitor's task arrives as local_bash, the same as a background Bash: the
+// spawning call's name is what makes it a monitor, and nothing later — not
+// even a result that reads like a background shell's — turns it back.
+func TestMonitorCallStartsAMonitorJob(t *testing.T) {
+	s := newTestSession()
+	s.handleSDKMessage(rawSDK(t, map[string]any{
+		"type": "assistant", "session_id": "conv",
+		"message": map[string]any{"id": "msg1", "role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "tuM", "name": "Monitor", "input": map[string]any{"command": "tail -f log"}},
+			map[string]any{"type": "tool_use", "id": "tuB", "name": "Bash", "input": map[string]any{"command": "sleep 60", "run_in_background": true}},
+		}},
+	}))
+	for _, task := range []struct{ id, call string }{{"m1", "tuM"}, {"b1", "tuB"}} {
+		s.handleSDKMessage(rawSDK(t, system(t, "task_started", map[string]any{
+			"task_id": task.id, "tool_use_id": task.call, "task_type": "local_bash", "description": task.id,
+		})))
+	}
+	s.handleSDKMessage(rawSDK(t, map[string]any{
+		"type": "user", "session_id": "conv",
+		"message": map[string]any{"content": []any{map[string]any{
+			"type": "tool_result", "tool_use_id": "tuM",
+			"content": "Command running in background with ID: m1. Output is being written to: /tmp/m1.output.",
+		}}},
+	}))
+	s.handleSDKMessage(rawSDK(t, system(t, "task_notification", map[string]any{
+		"task_id": "m1", "tool_use_id": "tuM", "status": "failed", "summary": `Monitor "tail" script failed (exit 144)`,
+	})))
+
+	rows := drainJobs(t, s)
+	for _, r := range rows {
+		if r.JobID == "m1" && r.Kind == proto.JobShell {
+			t.Fatalf("a monitor's row called it a shell: %s %+v", r.Type, r.JobPayload)
+		}
+	}
+	// Kind is stamped once, on the start row. The finish carries the
+	// harness's summary, which is where a monitor's exit status is read from.
+	kinds := map[string]string{}
+	var finish *proto.JobPayload
+	for _, r := range rows {
+		if r.Kind != "" {
+			kinds[r.JobID] = r.Kind
+		}
+		if r.JobID == "m1" && r.Type == proto.JobFinished {
+			finish = &r.JobPayload
+		}
+	}
+	if kinds["m1"] != proto.JobMonitor || kinds["b1"] != proto.JobShell {
+		t.Fatalf("job kinds = %v", kinds)
+	}
+	if finish == nil || finish.Status != proto.JobFailed {
+		t.Fatalf("monitor finish = %+v", finish)
+	}
+	if exit := proto.ExitCodeFromSummary(finish.Activity); exit == nil || *exit != 144 {
+		t.Fatalf("monitor exit code = %v from %q", exit, finish.Activity)
+	}
+}

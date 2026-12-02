@@ -190,6 +190,19 @@ type ThreadMeta struct {
 	// reordering one thread writes one row and nothing else shifts. Never
 	// omitted: zero is a real place in the order.
 	Position float64 `json:"position"`
+	// Work is the thread's own running work, nil when there is none. Stored,
+	// written by the thread's actor when it changes, so the failures it
+	// counts outlive the actor; the live counts are zeroed when the server
+	// starts, since nothing is running then.
+	Work *Work `json:"work,omitempty"`
+	// Awaiting is how many threads this one delegated still owe it a result.
+	// Not a column: the orchestrator knows, and the manager asks it when it
+	// serves a list.
+	Awaiting int `json:"awaiting,omitempty"`
+	// WorkAckSeq dismisses failed jobs: one that finished at or below it is
+	// no longer counted in Work.F. Like LastViewedSeq, one cursor shared by
+	// every device, and it only moves forward.
+	WorkAckSeq int64 `json:"workAckSeq,omitempty"`
 	// Private is a thread that is never written to disk: its rows live in the
 	// store's in-memory database and are gone when the server stops. Read off
 	// the id, not stored, so it cannot disagree with where the rows are.
@@ -302,6 +315,7 @@ func migrate(db *sql.DB) (*Store, error) {
 		`ALTER TABLE threads ADD COLUMN update_seq INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE threads ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE threads ADD COLUMN delete_worktree INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN work TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(migration); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate schema: %w", err)
@@ -324,6 +338,22 @@ func migrate(db *sql.DB) (*Store, error) {
 	} else if _, err := tx.Exec(`UPDATE threads SET last_viewed_seq = head_seq`); err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("backfill last_viewed_seq: %w", err)
+	} else if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+	// work_ack_seq likewise: a database upgraded today holds months of
+	// failed jobs nobody needs told about, so every one of them is
+	// acknowledged as of the upgrade.
+	if tx, err := db.Begin(); err != nil {
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	} else if _, err := tx.Exec(`ALTER TABLE threads ADD COLUMN work_ack_seq INTEGER NOT NULL DEFAULT 0`); err != nil {
+		tx.Rollback()
+		if !strings.Contains(err.Error(), "duplicate column name") {
+			return nil, fmt.Errorf("migrate schema: %w", err)
+		}
+	} else if _, err := tx.Exec(`UPDATE threads SET work_ack_seq = head_seq`); err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("backfill work_ack_seq: %w", err)
 	} else if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
@@ -832,10 +862,12 @@ func (s *Store) Thread(ctx context.Context, id string) (ThreadMeta, error) {
 	}
 	var m ThreadMeta
 	var provisionResult []byte
+	var work string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, deleting, delete_worktree, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
-		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.Deleting, &m.DeleteWorktree, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, deleting, delete_worktree, work, work_ack_seq, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
+		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.Deleting, &m.DeleteWorktree, &work, &m.WorkAckSeq, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
 	m.ProvisionResult = json.RawMessage(provisionResult)
+	m.Work = parseWork(work)
 	m.Private = ephemeral.Is(m.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
@@ -878,7 +910,7 @@ func (s *Store) ListThreads(ctx context.Context) ([]ThreadMeta, error) {
 
 func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, deleting, delete_worktree
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, deleting, delete_worktree, work, work_ack_seq
 		 FROM threads ORDER BY position ASC, created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -888,9 +920,11 @@ func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	out := []ThreadMeta{}
 	for rows.Next() {
 		var m ThreadMeta
-		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.Deleting, &m.DeleteWorktree); err != nil {
+		var work string
+		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.Deleting, &m.DeleteWorktree, &work, &m.WorkAckSeq); err != nil {
 			return nil, err
 		}
+		m.Work = parseWork(work)
 		m.Private = ephemeral.Is(m.ID)
 		out = append(out, m)
 	}

@@ -36,6 +36,7 @@ import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useLatest } from "~/useLatest";
 
 import type { OpenArtefact } from "./transcript/Attachments";
+import { offerChatJump } from "./transcript/chatJump";
 import { EmptyTranscript } from "./transcript/EmptyTranscript";
 import { FindRevealProvider, type Reveal } from "./transcript/findReveal";
 import { MergedCard } from "./transcript/MergedCard";
@@ -96,9 +97,13 @@ function FindBarSlot(props: ComponentProps<typeof import("./transcript/FindBar")
 // Room reserved beneath the transcript's tail: the overlay's measured height
 // (`--composer-h`, published by App from a ResizeObserver) plus a headroom band
 // so the last message rests clear of the composer with air above it rather than
-// pinned to its top edge. The 9rem fallback matches the collapsed composer for
-// the first frame, before the measurement lands.
-const TAIL_RESERVE = "calc(var(--composer-h, 9rem) + 6rem)";
+// pinned to its top edge. The 7rem fallback, for the first frame, is under any
+// composer's height so the measurement only ever adds room: room taken away
+// pulls the view up, and if more arrives in the same frame the pin reads that
+// as the reader leaving.
+// A thread with work asks for more (`--tail-room`, ThreadView), so the strip's
+// list opens over empty room rather than over the last message.
+const TAIL_RESERVE = "calc(var(--composer-h, 7rem) + var(--tail-room, 6rem))";
 // The tail's room plus whatever extra the scroll hook is asking for to lift a
 // just-sent prompt clear of the composer (`--anchor-reserve`, 0 when it is not).
 const CONTENT_RESERVE = `calc(${TAIL_RESERVE} + var(--anchor-reserve, 0px))`;
@@ -203,12 +208,13 @@ type TranscriptProps = {
 //
 // It clears the 2rem fade band that sits on top of the composer and
 // stacks above it, so the gradient washes over scrolling content but
-// never across the button's face.
+// never across the button's face. It clears the strip's list too, while that
+// is open (`--strip-list`, its height).
 function ScrollToBottom({ onClick }: { onClick: () => void }) {
   return (
     <div
       className="pointer-events-none absolute inset-x-0 z-20 flex justify-center"
-      style={{ bottom: "calc(var(--composer-h, 9rem) + 2rem)" }}
+      style={{ bottom: "calc(var(--composer-h, 9rem) + max(2rem, var(--strip-list, 0px) + 0.75rem))" }}
     >
       <IconButton
         label="Scroll to bottom"
@@ -422,6 +428,7 @@ function TranscriptBody({
   const sentinelRef = useOlderPages(scrollerRef, contentRef, state, hasOlder, onLoadOlder);
   const { reveal, onJump, onClear, revealItem } = useFindJump(scrollerRef, state, find, release);
   useSeqJumpTo(state, onLoadOlder, revealItem);
+  useEffect(() => offerChatJump(state.threadId, (to) => onJump(to, "")), [state.threadId, onJump]);
   const cuts = useTimelineCuts(state.turns);
 
   const {

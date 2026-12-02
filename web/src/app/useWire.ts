@@ -19,9 +19,10 @@ import { threadIdFromPath } from "~/lib/threadLinks";
 import { toast } from "~/lib/toast";
 import { loadResume } from "~/resume";
 
-import { reuseThreads } from "./reuseThreads";
+import { applyThreadsDelta, reuseThreads } from "./reuseThreads";
 import { LAST_THREAD } from "./threadKeys";
 import { createThreadStore, useThread } from "./threadStore";
+import { addAck, holdAcks, type WorkAck, type WorkAcks } from "./workAcks";
 
 export type Wire = ReturnType<typeof useWire>;
 
@@ -113,16 +114,32 @@ export function useWire() {
   // thread's status on the next one, even before the client's clear lands.
   const [heldStatus, setHeldStatus] = useState<{ threadId: string; status: TurnStatus } | null>(null);
   const clientRef = useRef<Client | null>(null);
+  // Failure dismissals sent but not yet on the server's rows: held over
+  // every list frame until one shows them (see holdAcks).
+  const workAcks = useRef<WorkAcks>(new Map());
+  // The server's own work fields for each row an ack is held over, as its
+  // latest frame said: what a refused ack puts back. Rows arrive one at a
+  // time in delta frames, so nothing else would undo the optimistic rewrite
+  // until that row next changed.
+  const serverWork = useRef<Map<string, ServerWork>>(new Map());
+  const withAcks = useCallback((list: ThreadMeta[]) => {
+    for (const t of list) if (workAcks.current.has(t.id)) serverWork.current.set(t.id, workOf(t));
+    const out = holdAcks(list, workAcks.current);
+    for (const id of serverWork.current.keys()) if (!workAcks.current.has(id)) serverWork.current.delete(id);
+    return out;
+  }, []);
 
   useEffect(() => {
     const client = new Client(wsURL(), {
       onStatus: setStatus,
       onThreads: (list) => {
-        // Each broadcast is the whole list as fresh JSON; the threads that
-        // did not change keep their objects, so their memoised rows skip it.
-        setThreads((prev) => reuseThreads(prev, list));
+        // The whole list as fresh JSON; the threads that did not change keep
+        // their objects, so their memoised rows skip it.
+        setThreads((prev) => withAcks(reuseThreads(prev, list)));
         setThreadsLoaded(true);
       },
+      // Only the rows that changed, applied over the list the welcome sent.
+      onThreadsDelta: (ops) => setThreads((prev) => withAcks(applyThreadsDelta(prev, ops))),
       onHarnesses: setHarnesses,
       onComposerItemsChanged: (id) => {
         if (id === activeRef.current) setComposerRevision((revision) => revision + 1);
@@ -152,7 +169,7 @@ export function useWire() {
     else if (boot.thread) client.attach(boot.thread);
     client.connect();
     return () => client.close();
-  }, [boot, threadStore]);
+  }, [boot, threadStore, withAcks]);
 
   // User-scope preferences are read once the socket is up, and again after a
   // reconnect only if we never got them; they change far less often than state.
@@ -202,6 +219,36 @@ export function useWire() {
     }),
   );
 
+  // Dismiss a thread's failed work up to `ack.seq` (lib/work.ts dismissal):
+  // on its row at once, then on the server, which every device's row
+  // follows. A refused ack is let go and the row's failures come back as
+  // the server last sent them; one a later ack still holds stays held.
+  const ackWork = useCallback((threadId: string, ack: WorkAck) => {
+    addAck(workAcks.current, threadId, ack);
+    setThreads((prev) => {
+      // The row as the server sent it, unless an earlier ack already holds
+      // it (then serverWork has it from before that rewrite).
+      const row = prev.find((t) => t.id === threadId);
+      if (row && !serverWork.current.has(threadId)) serverWork.current.set(threadId, workOf(row));
+      const out = holdAcks(prev, workAcks.current);
+      if (!workAcks.current.has(threadId)) serverWork.current.delete(threadId);
+      return out;
+    });
+    const client = clientRef.current;
+    const sent = client ? client.ackWork(threadId, ack.seq) : Promise.reject(new Error("Not connected."));
+    return sent.catch((e: Error) => {
+      toast.error("Could not dismiss that", { description: e.message });
+      // Superseded by a later ack, or caught up by a frame: nothing of this
+      // one's is on the row to take back.
+      if (workAcks.current.get(threadId) !== ack) return;
+      workAcks.current.delete(threadId);
+      const base = serverWork.current.get(threadId);
+      serverWork.current.delete(threadId);
+      if (!base) return;
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? withWork(t, base) : t)));
+    });
+  }, []);
+
   const attachedId = useThread(threadStore, threadIdOf);
   const turnStatus = heldStatus && heldStatus.threadId === attachedId ? heldStatus.status : null;
 
@@ -217,6 +264,7 @@ export function useWire() {
     status,
     threads,
     threadsLoaded,
+    ackWork,
     harnesses,
     setHarnesses,
     projects,
@@ -238,6 +286,19 @@ export function useWire() {
     composerRevision,
     turnStatus,
   };
+}
+
+/** The fields of a row an ack rewrites. */
+type ServerWork = Pick<ThreadMeta, "work" | "workAckSeq">;
+
+const workOf = (t: ThreadMeta): ServerWork => ({ work: t.work, workAckSeq: t.workAckSeq });
+
+/** `t` with `w`'s fields, leaving out what the server's row had none of. */
+function withWork(t: ThreadMeta, w: ServerWork): ThreadMeta {
+  const next: ThreadMeta = { ...t, work: w.work, workAckSeq: w.workAckSeq };
+  if (w.work === undefined) delete next.work;
+  if (w.workAckSeq === undefined) delete next.workAckSeq;
+  return next;
 }
 
 function isAttached(s: unknown) {

@@ -119,3 +119,36 @@ func TestItemsFromJumpsToAMatchsTurn(t *testing.T) {
 		t.Errorf("ghost from= returned %d, want 404", code)
 	}
 }
+
+func TestWorkOriginRouteFindsWhatStartedIt(t *testing.T) {
+	handler, _, st := testServerWithStore(t)
+	seedConversation(t, st)
+	ctx := context.Background()
+	for _, em := range []proto.Emission{
+		proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t4", Prompt: "spawn"}),
+		proto.Emit(proto.ToolCallStarted, proto.ToolCallStartedPayload{TurnID: "t4", ToolCallID: "call", Title: "Task"}),
+		proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "j1", ToolCallID: "call"}),
+	} {
+		if _, err := st.Append(ctx, "t1", em); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	base := ts.URL + "/api/threads/t1/work/origin"
+
+	var got projection.Match
+	if code := getJSON(t, base+"?job=j1", &got); code != http.StatusOK || got != (projection.Match{ID: "call", Index: 7}) {
+		t.Fatalf("origin = %+v status %d, want the call at 7", got, code)
+	}
+	for q, want := range map[string]int{
+		"?job=ghost":      http.StatusNotFound,
+		"?thread=ghost":   http.StatusNotFound,
+		"":                http.StatusBadRequest,
+		"?job=a&thread=b": http.StatusBadRequest,
+	} {
+		if code := getJSON(t, base+q, nil); code != want {
+			t.Errorf("%q returned %d, want %d", q, code, want)
+		}
+	}
+}

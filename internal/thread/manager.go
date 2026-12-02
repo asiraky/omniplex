@@ -20,7 +20,6 @@ import (
 	"github.com/asiraky/omniplex/internal/attachment"
 	"github.com/asiraky/omniplex/internal/ephemeral"
 	"github.com/asiraky/omniplex/internal/project"
-	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/provider"
 	"github.com/asiraky/omniplex/internal/store"
@@ -149,7 +148,16 @@ type Manager struct {
 
 	// Broadcast of thread-list changes, so presenters can refresh the sidebar.
 	listMu  sync.Mutex
-	listSub map[string]chan struct{}
+	listSub map[string]*listWatcher
+	// rollMu guards the rollup debounce (listbus.go): when each thread's row
+	// last went out, and the timer holding back its next rollup change.
+	rollMu    sync.Mutex
+	rollLast  map[string]time.Time
+	rollTimer map[string]*time.Timer
+	// awaiting counts, by parent id, the delegated threads that still owe a
+	// result (SetAwaiting). Nil until the orchestrator installs it.
+	awaitMu  sync.RWMutex
+	awaiting func() map[string]int
 	// Broadcast of harness changes — a model list that arrived after the
 	// welcome frame — so a picker opened later shows the live catalogue
 	// without the user reconnecting.
@@ -284,7 +292,9 @@ func NewManager(st *store.Store, logf func(string, ...any), ads ...adapter.Adapt
 		probes:          map[string]probeResult{},
 		models:          map[string]modelResult{},
 		refreshing:      map[string]bool{},
-		listSub:         map[string]chan struct{}{},
+		listSub:         map[string]*listWatcher{},
+		rollLast:        map[string]time.Time{},
+		rollTimer:       map[string]*time.Timer{},
 		harnessSub:      map[string]chan struct{}{},
 		projectSub:      map[string]chan struct{}{},
 		agentSub:        map[string]chan struct{}{},
@@ -847,7 +857,6 @@ func (m *Manager) RecheckHarnesses() {
 	m.models = map[string]modelResult{}
 	m.modelGen++
 	m.modelsMu.Unlock()
-	m.notifyList()
 }
 
 // invalidateDriver is for a new binary the server noticed itself, from its own
@@ -1057,7 +1066,7 @@ func (m *Manager) Create(ctx context.Context, harness, instance, cwd, model, mod
 	}
 
 	m.adopt(a)
-	m.notifyList()
+	m.notifyThread(meta.ID)
 
 	return a, nil
 }
@@ -1274,7 +1283,7 @@ func (m *Manager) CreateProject(ctx context.Context, o CreateProjectOptions) (*A
 	}
 	a := StartPending(m.store, reg.ad, meta, env, m.logf)
 	m.adopt(a)
-	m.notifyList()
+	m.notifyThread(meta.ID)
 	go m.provision(meta, f, a)
 	return a, nil
 }
@@ -1403,8 +1412,8 @@ func (m *Manager) DeleteProject(ctx context.Context, id string) error {
 		m.agentLocks.Delete(aid)
 	}
 	m.notifyProjects()
-	if len(metas) > 0 {
-		m.notifyList()
+	for _, meta := range metas {
+		m.notifyThread(meta.ID)
 	}
 	if len(agentIDs) > 0 {
 		m.notifyAgents()
@@ -1627,7 +1636,7 @@ func (m *Manager) get(ctx context.Context, id string, activate bool) (*Actor, er
 			_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupFailed, proto.WorkspaceFailedPayload{Hook: "deprovision", Error: "server restarted while cleaning up; retry is safe"}))
 		}
 		if err == nil {
-			m.notifyList()
+			m.notifyThread(meta.ID)
 		}
 	} else {
 		reg, regErr := m.instanceFor(meta)
@@ -1719,7 +1728,9 @@ func (m *Manager) adopt(a *Actor) {
 		a.restored = false
 	}
 	a.onExit = m.forgetFn(a.ID, a)
-	a.onPhase = m.notifyList
+	id := a.ID
+	a.onPhase = func() { m.notifyThread(id) }
+	a.onRollup = func() { m.notifyRollup(id) }
 	a.onAgents = m.notifyAgents
 	a.imagePath = m.imagePath
 	a.toolImage = m.toolImage
@@ -1771,42 +1782,8 @@ func (m *Manager) forgetFn(id string, a *Actor) func() {
 			}
 		}
 		m.mu.Unlock()
-		m.notifyList()
+		m.notifyThread(id)
 	}
-}
-
-func (m *Manager) List(ctx context.Context) ([]store.ThreadMeta, error) {
-	metas, err := m.store.ListThreads(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// Attention is derived, never stored: a live actor answers from its
-	// projection (which knows about pending permissions and questions), and a
-	// thread with no actor answers from its phase — a dead actor cancelled
-	// its pending requests on the way down, so the phase is the whole story.
-	// TurnFailed is derived the same way but only a live actor knows it. The
-	// client reads it only to classify a working → idle edge it saw live, so
-	// a thread with no actor reports it only when its harness just exited on
-	// the failure: that edge reaches the list after the actor has gone.
-	m.mu.Lock()
-	for i := range metas {
-		if a, ok := m.actors[metas[i].ID]; ok {
-			metas[i].Attention = a.Attention()
-			metas[i].TurnFailed = a.TurnFailed()
-		} else {
-			metas[i].Attention = projection.AttentionForPhase(metas[i].Phase)
-			metas[i].TurnFailed = m.exitedFailed[metas[i].ID]
-		}
-	}
-	m.mu.Unlock()
-	counts, err := m.store.ScheduleCounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range metas {
-		metas[i].ScheduledCount = counts[metas[i].ID]
-	}
-	return metas, nil
 }
 
 // Close disposes a thread's harness. The log is untouched.
@@ -1843,7 +1820,7 @@ func (m *Manager) closeLocked(ctx context.Context, id, reason string) error {
 		// No actor means no checkpointer to drop this thread's snapshots.
 		purgeCheckpoints(ctx, meta.Cwd, id, m.logf)
 	}
-	m.notifyList()
+	m.notifyThread(id)
 	return nil
 }
 
@@ -1858,7 +1835,7 @@ func (m *Manager) deleteUnprojected(ctx context.Context, id string) error {
 		return err
 	}
 	m.purgeAttachments(id)
-	m.notifyList()
+	m.notifyThread(id)
 	return nil
 }
 
@@ -1906,7 +1883,7 @@ func (m *Manager) Delete(ctx context.Context, id string, removeWorktree bool) er
 			return err
 		}
 		m.purgeAttachments(id)
-		m.notifyList()
+		m.notifyThread(id)
 		return nil
 	}
 	if meta.ProjectID == "" {
@@ -2046,7 +2023,7 @@ func (m *Manager) ForceDelete(ctx context.Context, id string) error {
 		return err
 	}
 	m.purgeAttachments(id)
-	m.notifyList()
+	m.notifyThread(id)
 	return nil
 }
 
@@ -2141,21 +2118,6 @@ func (m *Manager) shutdown() (starting []string, gaveUp bool) {
 
 // ---- thread-list change notifications ----
 
-func (m *Manager) SubscribeList() (string, chan struct{}) {
-	id := uuid.NewString()
-	ch := make(chan struct{}, 1)
-	m.listMu.Lock()
-	m.listSub[id] = ch
-	m.listMu.Unlock()
-	return id, ch
-}
-
-func (m *Manager) UnsubscribeList(id string) {
-	m.listMu.Lock()
-	delete(m.listSub, id)
-	m.listMu.Unlock()
-}
-
 // SubscribeHarnesses registers for harness changes: a background model
 // listing landing, and nothing else today.
 func (m *Manager) SubscribeHarnesses() (string, chan struct{}) {
@@ -2206,20 +2168,6 @@ func (m *Manager) notifyProjects() {
 	m.listMu.Lock()
 	defer m.listMu.Unlock()
 	for _, ch := range m.projectSub {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-}
-
-// NotifyList wakes every list subscriber; used after a title or phase change.
-func (m *Manager) NotifyList() { m.notifyList() }
-
-func (m *Manager) notifyList() {
-	m.listMu.Lock()
-	defer m.listMu.Unlock()
-	for _, ch := range m.listSub {
 		select {
 		case ch <- struct{}{}:
 		default:

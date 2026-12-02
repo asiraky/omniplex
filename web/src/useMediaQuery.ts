@@ -14,7 +14,7 @@ export const CAN_HOVER = "(hover: hover) and (pointer: fine)";
 
 // Room for the transcript and a docked side panel both: below this the panel
 // is a full-screen sheet. A phone on its side clears `md` but not this.
-const DOCKS_PANEL = "(min-width: 1024px)";
+export const DOCKS_PANEL = "(min-width: 1024px)";
 
 function useMatches(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);

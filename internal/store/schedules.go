@@ -71,6 +71,16 @@ func (s *Store) ScheduleCounts(ctx context.Context) (map[string]int, error) {
 	return out, err
 }
 
+// ScheduleCount is one thread's pending schedules.
+func (s *Store) ScheduleCount(ctx context.Context, threadID string) (int, error) {
+	if p := s.private(threadID); p != nil {
+		return p.ScheduleCount(ctx, threadID)
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scheduled_prompts WHERE thread_id = ? AND status IN ('pending','ready')`, threadID).Scan(&n)
+	return n, err
+}
+
 func (s *Store) scheduleCounts(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT thread_id,COUNT(*) FROM scheduled_prompts WHERE status IN ('pending','ready') GROUP BY thread_id`)
 	if err != nil {

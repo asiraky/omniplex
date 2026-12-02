@@ -199,7 +199,7 @@ export function ToolCard({ threadId, item }: { threadId: string; item: Item }) {
   );
 
   return (
-    <div className="fade-in bg-card/60 rounded-lg border">
+    <div data-item-id={item.id} className="fade-in bg-card/60 rounded-lg border">
       <div className="flex items-center">
         <button
           type="button"
@@ -322,7 +322,8 @@ function ExpandedItems({ threadId, items }: { threadId: string; items: Item[] })
 // the fix this design carries: nothing at the tail of a working transcript
 // disappears out from under the reader.
 export function ToolRun({ threadId, items, live }: { threadId: string; items: Item[]; live: boolean }) {
-  const [open, setOpen] = useState(false);
+  // Opens itself when a jump lands on one of its calls.
+  const [open, setOpen] = useRevealOpen((id) => items.some((i) => i.id === id));
   const active = items.filter(running).pop() ?? items[items.length - 1];
   const failed = items.some((i) => i.status === "failed");
   const declined = items.some((i) => i.status === "declined");

@@ -9,7 +9,7 @@ import { emptyState } from "~/apply";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
 import { usePanel, type PanelControls } from "~/app/usePanel";
 import { savePanel } from "~/lib/panel";
-import type { DiffScope, Job, ThreadChanges } from "~/protocol";
+import type { DiffScope, ThreadChanges, ThreadMeta } from "~/protocol";
 import { render, viewport, wrap } from "~/test/harness";
 
 function renderPanel(onClose: () => void) {
@@ -18,7 +18,6 @@ function renderPanel(onClose: () => void) {
     <>
       <Panel
         threadId="s1"
-        command={never}
         open
         onClose={onClose}
         revision="r"
@@ -79,7 +78,6 @@ function props(overrides: Partial<PanelProps> = {}): PanelProps {
   const never = () => new Promise<never>(() => {});
   return {
     threadId: "s1",
-    command: never,
     open: true,
     onClose: () => {},
     revision: "r",
@@ -111,7 +109,7 @@ describe("Panel requests", () => {
     const request: PanelRequest = { kind: "path", path: "src/a.ts", nonce: 1 };
     render(<Panel {...props({ loadChanges: () => changes.promise, loadDiff, request })} />);
 
-    expect(selectedTab()?.textContent).toBe("Jobs");
+    expect(selectedTab()?.textContent).toBe("Work");
     await act(async () => changes.resolve(changesWith("src/a.ts")));
 
     expect(selectedTab()?.textContent).toBe("Diff");
@@ -205,7 +203,7 @@ describe("Panel requests across remounts", () => {
     await screen.findByRole("tablist");
     // Give a replayed path request the change list it waits for.
     await act(async () => {});
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Jobs"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Work"]);
 
     // Asking for the same file again is a new request, and is routed.
     act(() => panel().openPath("src/b.ts"));
@@ -219,22 +217,26 @@ describe("Panel jobs request", () => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
-  // A panel on the Diff tab, driven through usePanel, for a thread with one
-  // running agent.
-  function mountJobsPanel() {
-    const agent: Job = { id: "j1", toolCallId: "task", depth: 0, kind: "agent", name: "Explore", status: "running", usage: {} };
-    const threadStore = createThreadStore({
-      ...emptyState("s1"),
-      jobs: [agent],
-      items: [{ id: "task", kind: "tool" }, { id: "m1", kind: "message", role: "agent", parentId: "task", text: "exploring" }],
-    });
+  const thread = (id: string, over: Partial<ThreadMeta> = {}) =>
+    ({ id, title: `Thread ${id}`, createdAt: 0, ...over }) as ThreadMeta;
+
+  // A panel on the Diff tab, driven through usePanel as the thread view
+  // drives it.
+  function mountJobsPanel(threads?: ThreadMeta[]) {
+    const threadStore = createThreadStore(emptyState("s1"));
     savePanel("s1", { surfaces: [{ id: "diff", kind: "diff" }], active: "diff" });
+    const onWorkSlot = vi.fn();
     let controls!: PanelControls;
     function Host() {
       const panel = usePanel(threadStore);
       controls = panel;
       return (
-        <Panel {...props()} open={panel.open} request={panel.request} onRequestRouted={panel.requestRouted} />
+        <Panel
+          {...props({ threads, onWorkSlot })}
+          open={panel.open}
+          request={panel.request}
+          onRequestRouted={panel.requestRouted}
+        />
       );
     }
     render(
@@ -242,30 +244,37 @@ describe("Panel jobs request", () => {
         <Host />
       </ThreadStoreContext.Provider>,
     );
-    return () => controls;
+    return { controls: () => controls, onWorkSlot };
   }
 
-  it("opens the jobs tab on the job a request names", () => {
-    const controls = mountJobsPanel();
-    act(() => controls().openJobs("j1"));
-    expect(selectedTab()?.textContent).toMatch(/^Jobs/);
-    expect(screen.getByText("exploring")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Back to jobs" })).toBeTruthy();
+  it("opens the Work tab and hands its body to the thread view", () => {
+    const { controls, onWorkSlot } = mountJobsPanel();
+    const slot = () => onWorkSlot.mock.lastCall?.[0];
+    expect(slot()).toBeUndefined();
 
-    // Leaving the tab spends the focus: coming back shows the roster.
+    act(() => controls().openJobs("j1"));
+    expect(selectedTab()?.textContent).toBe("Work");
+    expect(slot()).toBeInstanceOf(HTMLElement);
+    expect(screen.getByRole("complementary", { name: "Thread panel" }).contains(slot())).toBe(true);
+
+    // Leaving the tab takes the slot away.
     fireEvent.click(screen.getByRole("tab", { name: /Diff/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /Jobs/ }));
-    expect(screen.queryByRole("button", { name: "Back to jobs" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Stop Explore" })).toBeTruthy();
+    expect(slot()).toBeNull();
   });
 
-  it("goes back to the roster when the strip asks after a row opened an agent", () => {
-    const controls = mountJobsPanel();
-    act(() => controls().openJobs("j1"));
-    expect(screen.getByRole("button", { name: "Back to jobs" })).toBeTruthy();
+  it("badges the Work tab with the work under the thread", () => {
+    const { controls } = mountJobsPanel([
+      thread("s1"),
+      thread("c1", { parentId: "s1", work: { a: 0, s: 0, m: 0, w: 0, f: 2 } }),
+    ]);
     act(() => controls().openJobs());
-    expect(screen.queryByRole("button", { name: "Back to jobs" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Stop Explore" })).toBeTruthy();
+    expect(selectedTab()?.textContent).toBe("Work2");
+  });
+
+  it("puts no badge on the Work tab when only finished work is left", () => {
+    const { controls } = mountJobsPanel([thread("s1"), thread("c1", { parentId: "s1" })]);
+    act(() => controls().openJobs());
+    expect(selectedTab()?.textContent).toBe("Work");
   });
 });
 

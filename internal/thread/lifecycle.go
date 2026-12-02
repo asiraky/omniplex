@@ -57,7 +57,7 @@ func (m *Manager) provision(meta store.ThreadMeta, f project.Folder, a *Actor) {
 		ProjectID: meta.ProjectID, ProjectRoot: f.Path, Mode: meta.WorkspaceMode, Branch: meta.Branch, BaseRef: baseRefFor(meta, f),
 	}))
 	_ = m.store.SetPhase(ctx, meta.ID, "provisioning")
-	m.notifyList()
+	m.notifyThread(meta.ID)
 
 	// meta.Cwd is the project root for a local thread and the borrowed
 	// checkout for an attached one; either way it is already the answer when
@@ -104,7 +104,7 @@ func (m *Manager) provision(meta store.ThreadMeta, f project.Folder, a *Actor) {
 		m.provisionFailed(meta.ID, a, fmt.Errorf("start harness: %w", err))
 		return
 	}
-	m.notifyList()
+	m.notifyThread(meta.ID)
 }
 
 func (m *Manager) provisionFailed(id string, a *Actor, err error) {
@@ -115,7 +115,7 @@ func (m *Manager) provisionFailed(id string, a *Actor, err error) {
 	}
 	_ = m.store.SetPhase(context.Background(), id, "provision_failed")
 	_ = a.Emit(context.Background(), proto.Emit(proto.WorkspaceFailed, proto.WorkspaceFailedPayload{Hook: "provision", Error: err.Error()}))
-	m.notifyList()
+	m.notifyThread(id)
 }
 
 func (m *Manager) runProvisionHook(ctx context.Context, meta store.ThreadMeta, f project.Folder, a *Actor) (provisionResult, error) {
@@ -634,7 +634,7 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 	ctx := context.Background()
 	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupStarted, map[string]any{"purge": purge, "removeWorktree": removeWorktree}))
 	_ = m.store.SetPhase(ctx, meta.ID, "cleaning")
-	m.notifyList()
+	m.notifyThread(meta.ID)
 
 	// The snapshots have to go before the checkout does. They are refs in the
 	// repository this worktree belongs to, so removing the worktree strands
@@ -685,7 +685,7 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 			m.logf("marking %s cleanup_failed: %v", meta.ID, phaseErr)
 		}
 		_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupFailed, proto.WorkspaceFailedPayload{Hook: stage, Error: err.Error()}))
-		m.notifyList()
+		m.notifyThread(meta.ID)
 		return Teardown{}, fmt.Errorf("%w: %s: %v", ErrCleanupFailed, stage, err)
 	}
 	_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupFinished, map[string]any{}))
@@ -708,7 +708,7 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 		}
 	}
 	m.lifecycle.Unlock()
-	m.notifyList()
+	m.notifyThread(meta.ID)
 	return done, nil
 }
 

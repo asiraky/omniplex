@@ -3,7 +3,7 @@
 // screen — the rest can arrive as the reader scrolls up. The window is a
 // presentation concern only: Seq still means "everything up to here", the
 // event log and attach/replay are untouched, and the actor's own state is
-// never windowed. Only copies headed for a client are (see WireCopy).
+// never windowed. Only copies headed for a client are (see WireCopyWindow).
 package projection
 
 // windowStart walks backwards from `end` until maxTop top-level items are

@@ -19,7 +19,6 @@ import { IconButton } from "~/components/IconButton";
 
 import { DiffSurface, type CommitRange, type DiffOptions } from "~/components/panel/DiffSurface";
 import { FileBrowser } from "~/components/panel/FileBrowser";
-import { JobsSurface, type JobFocus } from "~/components/panel/JobsSurface";
 import { TerminalSurface } from "~/components/panel/TerminalSurface";
 import {
   DropdownMenu,
@@ -29,7 +28,7 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import { fileIconFor } from "~/lib/fileIcons";
-import { liveJobCount } from "~/lib/jobs";
+import { tabBadge, threadRollup } from "~/lib/work";
 import type { Artefact } from "~/lib/artefacts";
 import {
   artefactSurface,
@@ -60,6 +59,7 @@ import type {
   ThreadState,
 } from "~/protocol";
 import { useLatest } from "~/useLatest";
+import { threadTree } from "~/threadTree";
 import { useDocksPanel } from "~/useMediaQuery";
 
 const NO_ARTEFACTS: Artefact[] = [];
@@ -74,8 +74,6 @@ export interface PanelRequest {
   path?: string;
   line?: number;
   artefactId?: string;
-  /** For a jobs request: the job to open rather than the roster. */
-  jobId?: string;
   /** For a diff request: the turn whose changes to show. */
   turn?: DiffTurn;
   nonce: number;
@@ -83,10 +81,6 @@ export interface PanelRequest {
 
 export interface PanelProps {
   threadId: string;
-  /** A ws command, for stopping a job and tailing a shell's output. */
-  command: (command: string, args: unknown) => Promise<any>;
-  /** The jobs the snapshot left out, for the jobs surface. */
-  loadAllJobs?: () => Promise<ThreadState | null>;
   open: boolean;
   onClose: () => void;
   /** One click to the full content width, one click back. No in-between. */
@@ -117,10 +111,12 @@ export interface PanelProps {
   onAddComment?: (block: string) => void;
   /** A file path clicked in a terminal's output. */
   onOpenPath?: (path: string, line?: number) => void;
-  /** Every thread, for the jobs surface's list of the ones this one delegated. */
+  /** Every thread, for the Work tab's badge: this thread's work and its
+      delegated threads'. */
   threads?: ThreadMeta[];
-  /** Opens a delegated thread in full. */
-  onOpenThread?: (id: string) => void;
+  /** The Work tab's body. The thread view renders the Work view into it,
+      beside the prompts and actions it already holds. */
+  onWorkSlot?: (el: HTMLElement | null) => void;
 }
 
 function surfaceLabel(s: Surface, artefacts: Artefact[]): string {
@@ -134,7 +130,7 @@ function surfaceLabel(s: Surface, artefacts: Artefact[]): string {
     case "files":
       return "Files";
     case "jobs":
-      return "Jobs";
+      return "Work";
     case "terminal":
       return `Term ${s.id.slice("terminal:".length)}`;
     case "file":
@@ -149,8 +145,6 @@ interface Route {
   reveal?: { path: string; nonce: number };
   /** The turn whose changes the diff surface should switch to. */
   turn?: DiffTurn;
-  /** What the jobs surface should show: a job, or the roster (null). */
-  job?: JobFocus;
   /** Set only when a file tab opens: the line to scroll to, if any. */
   file?: { line?: number };
 }
@@ -184,15 +178,10 @@ function routeRequest(
         reveal: path ? { path, nonce } : undefined,
         turn: request.turn,
       };
-    case "jobs": {
-      const { jobId } = request;
-      return {
-        update: (p) => openSurface(p, { id: "jobs", kind: "jobs" }),
-        // No job named is still an ask: the roster, not whichever agent a
-        // row tapped earlier left open.
-        job: { jobId: jobId ?? null, nonce },
-      };
-    }
+    // What the Work view shows is the thread view's (usePanel's workFocus):
+    // the panel only puts its tab up.
+    case "jobs":
+      return { update: (p) => openSurface(p, { id: "jobs", kind: "jobs" }) };
     case "artefacts":
       return { update: (p) => openSurface(p, { id: "artefacts", kind: "artefacts" }) };
     case "artefact": {
@@ -237,8 +226,6 @@ function SurfaceIcon({ s, className }: { s: Surface; className?: string }) {
 
 function PanelBody({
   threadId,
-  command,
-  loadAllJobs,
   open,
   onClose,
   expanded: panelExpanded,
@@ -257,7 +244,7 @@ function PanelBody({
   onAddComment,
   onOpenPath,
   threads,
-  onOpenThread,
+  onWorkSlot,
   inSheet,
 }: PanelProps & { inSheet?: boolean }) {
   // The tab model, persisted per thread so the panel reopens as it was left.
@@ -389,12 +376,6 @@ function PanelBody({
 
   // ---- requests from outside ----
   const [reveal, setReveal] = useState<{ path: string; nonce: number } | null>(null);
-  const [jobFocus, setJobFocus] = useState<JobFocus | undefined>(undefined);
-  // A focus is for the jobs tab it opened. Leaving the tab spends it, so
-  // coming back (which remounts the surface) shows the roster, not the agent
-  // the reader may since have backed out of. Checked before routing: a
-  // request routed below sees this render's tab, not the one it is opening.
-  if (jobFocus && active?.kind !== "jobs") setJobFocus(undefined);
   // Once on screen a reveal is spent: the diff surface remounting (a tab
   // switch) restores where it was left rather than jumping back to it.
   const revealHandled = useCallback(
@@ -419,7 +400,6 @@ function PanelBody({
       setRoutedNonce(request.nonce);
       if (route.update) setPanel(route.update);
       if (route.reveal) setReveal(route.reveal);
-      if (route.job) setJobFocus(route.job);
       if (route.file) setFileLine(route.file.line);
       // In this same pass, so the reveal waits for the turn's list rather
       // than firing on whatever list was on screen before.
@@ -435,10 +415,14 @@ function PanelBody({
     setPanel((p) => openSurface(p, fileSurface(path)));
   }, []);
 
-  // What the tabs show of the thread, selected so a job's progress rerenders
-  // the panel only when it changes how many are live. The jobs surface
-  // selects the jobs themselves.
-  const { jobCount, artefacts } = useThread(useThreadStore(), panelFields, shallow);
+  // What the tabs show of the thread. The Work tab's badge is the strip's
+  // count, off the same rollup: the list rows, never the jobs themselves, so
+  // a job's progress does not rerender the panel.
+  const { artefacts } = useThread(useThreadStore(), panelFields, shallow);
+  const badge = useMemo(
+    () => (threads ? tabBadge(threadRollup(threadTree(threads), threadId)) : null),
+    [threads, threadId],
+  );
   const openArtefact = useCallback(
     (id: string) => setPanel((p) => putSurface(p, artefactSurface(id))),
     [],
@@ -493,9 +477,16 @@ function PanelBody({
                 >
                   <SurfaceIcon s={s} className="size-3.5 shrink-0" />
                   <span className="max-w-32 truncate">{surfaceLabel(s, artefacts)}</span>
-                  {s.kind === "jobs" && jobCount > 0 && (
-                    <span className="bg-primary/15 text-primary rounded-full px-1.5 text-[10px] tabular-nums">
-                      {jobCount}
+                  {s.kind === "jobs" && badge && (
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 text-[10px] tabular-nums",
+                        badge.tone === "amber" && "bg-attention font-semibold text-[color:oklch(0.2_0.02_70)]",
+                        badge.tone === "red" && "bg-destructive font-semibold text-white",
+                        badge.tone === "plain" && "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {badge.count}
                     </span>
                   )}
                 </button>
@@ -541,7 +532,7 @@ function PanelBody({
                 <FolderTreeIcon className="size-3.5" /> Files
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => addSurface({ id: "jobs", kind: "jobs" })}>
-                <BotIcon className="size-3.5" /> Jobs
+                <BotIcon className="size-3.5" /> Work
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => addSurface({ id: "artefacts", kind: "artefacts" })}>
                 <PackageIcon className="size-3.5" /> Artefacts
@@ -607,16 +598,7 @@ function PanelBody({
             loadFile={loadFile}
           />
         )}
-        {active?.kind === "jobs" && (
-          <JobsSurface
-            threadId={threadId}
-            command={command}
-            loadAllJobs={loadAllJobs}
-            focus={jobFocus}
-            threads={threads}
-            onOpenThread={onOpenThread}
-          />
-        )}
+        {active?.kind === "jobs" && <div ref={onWorkSlot} className="flex h-full min-h-0 flex-col" />}
         {active?.kind === "artefacts" && <ArtefactList artefacts={artefacts} onOpen={openArtefact} />}
         {active?.kind === "artefact" &&
           (shownArtefact ? (
@@ -652,7 +634,7 @@ function PanelBody({
 }
 
 /**
- * The right-hand panel: a tabbed surface — diff, files, jobs, terminal —
+ * The right-hand panel: a tabbed surface — diff, files, work, terminal —
  * docked to the right on a desktop and a full-screen sheet on a phone, where a
  * squeezed side panel would leave neither the transcript nor the panel
  * readable.
@@ -791,7 +773,6 @@ function readCommits(threadId: string): CommitRange | null {
 
 function panelFields(state: ThreadState | null) {
   return {
-    jobCount: state ? liveJobCount(state.jobs) : 0,
     artefacts: state?.artefacts ?? NO_ARTEFACTS,
   };
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os/exec"
@@ -445,7 +446,7 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		// finished at once.
 		s.orch.owe(actor.ID, parent.ID, 0)
 	}
-	s.mgr.NotifyList()
+	s.mgr.NotifyThread(actor.ID)
 
 	if !a.Wait {
 		b.WriteString(" It runs on its own: you will be woken with its result when it finishes. Do not poll it or wait on it; carry on with your own work.")
@@ -792,7 +793,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 		since, how = before.Last.Index, "steered into its running turn"
 	}
 	s.orch.owe(meta.ID, t.id, since)
-	s.mgr.NotifyList()
+	s.mgr.NotifyThread(meta.ID)
 	return fmt.Sprintf("Sent to %s: %s. You will be woken with its result when it finishes; do not poll it.", meta.ID, how), nil
 }
 
@@ -841,11 +842,8 @@ func closeError(meta store.ThreadMeta, err error, more string) error {
 	return &toolError{code: http.StatusConflict, msg: fmt.Sprintf("cleanup_failed: %s (%s) in %s: %v%s", meta.ID, cmp.Or(meta.Title, "untitled"), meta.Cwd, err, more)}
 }
 
-// threadClose stops a delegated thread and its descendants, then cleans up
-// their workspaces, deepest first: a descendant sharing the child's worktree
-// is a borrowed thread on that path, and keeps it from being removed until
-// it is released. Uncommitted work goes with a removed worktree; committing
-// it first is the caller's job.
+// threadClose stops a delegated thread and its descendants and cleans up
+// their workspaces (closeTree), and says what became of them.
 func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (string, error) {
 	var a struct {
 		ID string `json:"id"`
@@ -857,66 +855,92 @@ func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (st
 	if err != nil {
 		return "", err
 	}
-	wasClosed := meta.Phase == "closed"
-	// Stopped first, so a caller that gives up while this waits has still
-	// stopped the tree.
-	if _, err := s.stopTree(ctx, meta.ID); err != nil {
-		return "", err
-	}
-	defer s.mgr.NotifyList()
-	// A worktree still being made is waited for: cleaning up under a running
-	// provision would find no worktree yet, and the provision would then make
-	// one nobody owns. A child that finishes provisioning starts its harness,
-	// so the tree is stopped again once it has, and only then listed.
-	if meta, err = s.awaitProvisioned(ctx, meta.ID); err != nil {
-		return "", err
-	}
-	if _, err := s.stopTree(ctx, meta.ID); err != nil {
-		return "", err
-	}
-	desc, err := s.mgr.Descendants(ctx, meta.ID)
+	c, err := s.closeTree(ctx, meta)
 	if err != nil {
 		return "", err
 	}
-	for i, d := range desc {
-		if desc[i], err = s.awaitProvisioned(ctx, d.ID); err != nil {
-			return "", err
-		}
-	}
-	// Descendants is breadth first, so backwards is deepest first. The
-	// request's context bounds each wait: a caller that leaves stops
-	// waiting, and the teardown carries on without it.
-	for i := len(desc) - 1; i >= 0; i-- {
-		if _, err := s.mgr.CleanupWait(ctx, desc[i].ID); err != nil {
-			return "", closeError(desc[i], err, fmt.Sprintf("; %s was stopped but its workspace was left in place", meta.ID))
-		}
-	}
-	td, err := s.mgr.CleanupWait(ctx, meta.ID)
-	if err != nil {
-		return "", closeError(meta, err, "")
-	}
+	meta = c.meta
 
 	var b strings.Builder
 	switch {
-	case wasClosed:
+	case c.wasClosed:
 		fmt.Fprintf(&b, "%s was already closed; its workspace was not touched.", meta.ID)
 	case meta.Private:
 		fmt.Fprintf(&b, "Closed %s and deleted it: a private chat is not kept once closed.", meta.ID)
-	case td.Removed:
+	case c.td.Removed:
 		fmt.Fprintf(&b, "Closed %s: removed its worktree %s", meta.ID, meta.Cwd)
 		if meta.Branch != "" {
 			fmt.Fprintf(&b, " (branch %s kept)", meta.Branch)
 		}
 		b.WriteString(".")
-	case td.KeptFor != "":
-		fmt.Fprintf(&b, "Closed %s, but kept %s: %s still uses it.", meta.ID, meta.Cwd, td.KeptFor)
+	case c.td.KeptFor != "":
+		fmt.Fprintf(&b, "Closed %s, but kept %s: %s still uses it.", meta.ID, meta.Cwd, c.td.KeptFor)
 	default:
 		fmt.Fprintf(&b, "Closed %s; it worked in %s, which is not a worktree it was given, so nothing was deleted.", meta.ID, meta.Cwd)
 	}
-	if n := len(desc); n > 0 {
+	if n := c.descendants; n > 0 {
 		fmt.Fprintf(&b, " The %d %s it delegated %s closed with it.", n, plural(n, "thread", "threads"), plural(n, "was", "were"))
 	}
 	return b.String(), nil
+}
+
+// closed is what closeTree did: the thread as it stood once its workspace
+// was made, whether it was closed already, how its own teardown went, and how
+// many threads under it went with it.
+type closed struct {
+	meta        store.ThreadMeta
+	wasClosed   bool
+	td          thread.Teardown
+	descendants int
+}
+
+// closeTree stops a thread and its descendants (stopTree: the stop is no
+// one's news, so no parent is woken with it), then cleans up their
+// workspaces, deepest first: a descendant sharing the thread's worktree is a
+// borrowed thread on that path, and keeps it from being removed until it is
+// released. Uncommitted work goes with a removed worktree; committing it
+// first is the caller's job. Bounded by ctx; a teardown already started
+// carries on without it.
+func (s *Server) closeTree(ctx context.Context, meta store.ThreadMeta) (closed, error) {
+	c := closed{wasClosed: meta.Phase == "closed"}
+	// Stopped first, so a caller that gives up while this waits has still
+	// stopped the tree.
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
+		return c, err
+	}
+	defer s.mgr.NotifyThread(meta.ID)
+	// A worktree still being made is waited for: cleaning up under a running
+	// provision would find no worktree yet, and the provision would then make
+	// one nobody owns. A child that finishes provisioning starts its harness,
+	// so the tree is stopped again once it has, and only then listed.
+	meta, err := s.awaitProvisioned(ctx, meta.ID)
+	if err != nil {
+		return c, err
+	}
+	c.meta = meta
+	if _, err := s.stopTree(ctx, meta.ID); err != nil {
+		return c, err
+	}
+	desc, err := s.mgr.Descendants(ctx, meta.ID)
+	if err != nil {
+		return c, err
+	}
+	for i, d := range desc {
+		if desc[i], err = s.awaitProvisioned(ctx, d.ID); err != nil {
+			return c, err
+		}
+	}
+	// Descendants is breadth first, so backwards is deepest first.
+	for i := len(desc) - 1; i >= 0; i-- {
+		if _, err := s.mgr.CleanupWait(ctx, desc[i].ID); err != nil {
+			return c, closeError(desc[i], err, fmt.Sprintf("; %s was stopped but its workspace was left in place", meta.ID))
+		}
+	}
+	c.descendants = len(desc)
+	if c.td, err = s.mgr.CleanupWait(ctx, meta.ID); err != nil {
+		return c, closeError(meta, err, "")
+	}
+	return c, nil
 }
 
 // awaitProvisioned waits until a thread's workspace is no longer being made,
@@ -1382,7 +1406,7 @@ func (s *Server) threadPending(ctx context.Context, t toolThread, body []byte) (
 		if err != nil {
 			return "", err
 		}
-		s.mgr.NotifyList()
+		s.mgr.NotifyThread(meta.ID)
 		return fmt.Sprintf("Answered %s; thread %s carries on.", q.RequestID, meta.ID), nil
 	}
 	return "", badArgs("action is list, read or respond, not %q", a.Action)
@@ -1579,6 +1603,10 @@ type orchestrator struct {
 	// in it and whatever the thread does between them.
 	failed map[string]int64
 	primed bool
+	// awaiting is, by parent, how many threads in owed still owe it a
+	// result: what its list row says (ThreadMeta.Awaiting). Kept in step by
+	// noteAwaiting.
+	awaiting map[string]int
 	// settleTimer rescans when the earliest shell-only hold on a request
 	// runs out, at settleAt (ms).
 	settleTimer *time.Timer
@@ -1610,7 +1638,7 @@ type orchestrator struct {
 }
 
 func newOrchestrator(s *Server) *orchestrator {
-	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), stop: make(chan struct{}), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}, failed: map[string]int64{}}
+	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), stop: make(chan struct{}), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}, failed: map[string]int64{}, awaiting: map[string]int{}}
 	if s.push != nil {
 		o.send = func(ctx context.Context, m push.Message) {
 			if _, err := s.push.Send(ctx, m); err != nil {
@@ -1629,6 +1657,7 @@ func (o *orchestrator) start() {
 	for _, parent := range o.load() {
 		o.spawn(func() { o.flush(parent) })
 	}
+	o.s.mgr.SetAwaiting(o.awaitingNow)
 	sub, ping := o.s.mgr.SubscribeList()
 	go func() {
 		defer close(o.done)
@@ -1668,6 +1697,7 @@ func (o *orchestrator) load() []string {
 	for _, r := range owedRows {
 		o.owed[r.Child] = owed{parent: r.Parent, since: r.Since, at: now}
 	}
+	o.noteAwaiting()
 	var parents []string
 	for _, r := range wakeRows {
 		b := &wakeBatch{queueID: r.QueueID, sent: min(max(r.Sent, 0), len(r.Entries)), restored: r.QueueID != ""}
@@ -1773,6 +1803,7 @@ func (o *orchestrator) owe(child, parent string, since int) {
 	o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 	delete(o.abandoned, child)
 	o.persistOwed(child)
+	o.noteAwaiting()
 	o.mu.Unlock()
 }
 
@@ -1787,6 +1818,7 @@ func (o *orchestrator) oweUnlessOwed(child, parent string, since int) {
 		}
 		// Either way the wait's provisional row goes (hold).
 		o.persistOwed(child)
+		o.noteAwaiting()
 	}
 	o.mu.Unlock()
 }
@@ -1800,6 +1832,7 @@ func (o *orchestrator) claim(child, parent string, since int) {
 		o.persistOwed(child)
 	}
 	delete(o.abandoned, child)
+	o.noteAwaiting()
 	o.mu.Unlock()
 }
 
@@ -1810,6 +1843,7 @@ func (o *orchestrator) abandon(child string) {
 	defer o.mu.Unlock()
 	o.drop(child)
 	o.abandoned[child] = true
+	o.noteAwaiting()
 }
 
 // busy reports a thread still collecting what it delegated: a result owed
@@ -1861,6 +1895,7 @@ func (o *orchestrator) delivered(child string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.drop(child)
+	o.noteAwaiting()
 }
 
 // drop is delivered under o.mu.
@@ -1878,6 +1913,46 @@ func (o *orchestrator) drop(child string) {
 			o.persistWake(parent)
 		}
 	}
+}
+
+// noteAwaiting recounts, by parent, the threads that still owe it a result,
+// and tells the list of every parent whose count moved. Under o.mu, after
+// every change to owed: telling the list never blocks.
+func (o *orchestrator) noteAwaiting() {
+	if o.s.mgr == nil {
+		return
+	}
+	now := o.countAwaiting()
+	for parent, n := range now {
+		if o.awaiting[parent] != n {
+			o.s.mgr.NotifyThread(parent)
+		}
+	}
+	for parent := range o.awaiting {
+		if _, ok := now[parent]; !ok {
+			o.s.mgr.NotifyThread(parent)
+		}
+	}
+	o.awaiting = now
+}
+
+// countAwaiting counts owed by parent, as busy does. Under o.mu.
+func (o *orchestrator) countAwaiting() map[string]int {
+	n := map[string]int{}
+	for child, w := range o.owed {
+		if !o.abandoned[child] {
+			n[w.parent]++
+		}
+	}
+	return n
+}
+
+// awaitingNow is the list's view of awaiting: a copy, taken under o.mu,
+// which nothing holding it calls into the list for.
+func (o *orchestrator) awaitingNow() map[string]int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return maps.Clone(o.awaiting)
 }
 
 func (o *orchestrator) since(child string) int {
@@ -2011,6 +2086,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			}
 			delete(o.owed, c.child)
 			o.persistOwed(c.child)
+			o.noteAwaiting()
 			fresh, queued := o.enqueue(c.parent, wakeEntry{id: c.child, title: title, status: st, text: reply})
 			o.mu.Unlock()
 			o.sendAfter(c.parent, fresh, queued)
@@ -2179,7 +2255,7 @@ func (o *orchestrator) flush(parent string) {
 			o.forget(parent, b)
 			return
 		}
-		o.s.mgr.NotifyList()
+		o.s.mgr.NotifyThread(parent)
 		o.mu.Lock()
 		b.sent = len(entries)
 		if res.Queued() {

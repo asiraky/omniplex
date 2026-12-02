@@ -1,12 +1,14 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
 import { ranIntoError } from "~/app/sendLanding";
+import { useThread, useThreadStore } from "~/app/threadStore";
 import type { Item, QueuedPrompt } from "~/protocol";
 import { buildRows, promptKey, reuseRows, sendRow, type LocalSend, type Row } from "~/rows";
 
 import { liveActivity } from "./liveActivity";
 import type { Recovered } from "./Message";
 import type { TranscriptState } from "./transcriptState";
+import { backgroundCallsKey, parseBackgroundCalls } from "./workCalls";
 
 function newestAgentText(items: Item[]): Item | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
@@ -151,6 +153,12 @@ export function useTranscriptModel(
   // interleaving three agents' tool calls into one column reads as noise.
   const ownItems = useMemo(() => state.items.filter((it) => !it.parentId), [state.items]);
 
+  // The calls whose jobs say they started a shell or a monitor: they draw as
+  // work cards rather than plain calls. Picked from the jobs as a string, so
+  // a job tick that starts nothing new rebuilds nothing.
+  const callsKey = useThread(useThreadStore(), backgroundCallsKey);
+  const calls = useMemo(() => parseBackgroundCalls(callsKey), [callsKey]);
+
   const liveAgentId = useMemo(() => {
     const newest = newestAgentText(ownItems);
     if (!newest) return undefined;
@@ -162,8 +170,8 @@ export function useTranscriptModel(
   // What the working line at the tail says, while a turn runs.
   const asking = (state.pendingPermissions?.length ?? 0) + (state.pendingElicitations?.length ?? 0) > 0;
   const activity = useMemo(
-    () => liveActivity(ownItems, state.turns, state.phase, asking),
-    [ownItems, state.turns, state.phase, asking],
+    () => liveActivity(ownItems, state.turns, state.phase, asking, calls),
+    [ownItems, state.turns, state.phase, asking, calls],
   );
 
   // Sending a prompt should not leave it jammed against the composer with the
@@ -185,9 +193,9 @@ export function useTranscriptModel(
   // an interrupted transition) never becomes what the next one matches against.
   const prevRows = useRef<Row[]>([]);
   const rows = useMemo(() => {
-    const built = buildRows(ownItems, state.turns, state.phase, state.artefacts);
+    const built = buildRows(ownItems, state.turns, state.phase, state.artefacts, calls);
     return reuseRows(prevRows.current, bubbles.length ? [...built, ...bubbles.map(sendRow)] : built);
-  }, [ownItems, state.turns, state.phase, state.artefacts, bubbles]);
+  }, [ownItems, state.turns, state.phase, state.artefacts, calls, bubbles]);
   useLayoutEffect(() => {
     prevRows.current = rows;
   }, [rows]);

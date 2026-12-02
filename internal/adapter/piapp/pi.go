@@ -405,6 +405,14 @@ type session struct {
 	pendingFin *proto.TurnFinishedPayload
 	finishing  sync.WaitGroup
 	refTimeout time.Duration
+
+	// shells holds the shell calls running, by item id, each on its way to
+	// becoming a job if it runs long (see shells.go). shellMu guards it and
+	// orders a promotion's job.started against the call's end. after
+	// schedules the promotion: realAfter when nil.
+	shellMu sync.Mutex
+	shells  map[string]*runningShell
+	after   func(time.Duration, func()) func() bool
 }
 
 // turnPrompt is what was sent to pi for a turn: the message text pi received
@@ -892,6 +900,9 @@ func (s *session) watchExit() {
 	turn := s.turnID
 	s.turnID = ""
 	s.mu.Unlock()
+	for _, row := range s.shellsLeft() {
+		s.emit(proto.Emit(proto.JobFinished, row))
+	}
 	if turn != "" {
 		reason, failure := s.exitReason()
 		s.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{
@@ -1021,15 +1032,37 @@ func (s *session) handleEvent(typ string, raw json.RawMessage) {
 				s.mu.Unlock()
 			}
 		}
+		itemID, title := toolItemID(turn, p.ToolCallID), toolTitle(p.ToolName, p.Args)
 		s.emit(proto.Emit(proto.ToolCallStarted, proto.ToolCallStartedPayload{
-			TurnID: turn, ToolCallID: toolItemID(turn, p.ToolCallID),
-			Kind: toolKind(p.ToolName), Title: toolTitle(p.ToolName, p.Args),
+			TurnID: turn, ToolCallID: itemID,
+			Kind: toolKind(p.ToolName), Title: title,
 			Status: proto.StatusInProgress, RawInput: p.Args,
 		}))
+		s.shellStarted(itemID, p.ToolName, title)
 
 	case "tool_execution_update":
-		// Streamed partial results are dropped; tool_execution_end carries the
-		// aggregate, which is what the timeline renders.
+		// Streamed partial results are dropped, tool_execution_end carries the
+		// aggregate, which is what the timeline renders: except a shell call
+		// that became a job, whose output is the job's sign of life.
+		var p struct {
+			ToolCallID    string `json:"toolCallId"`
+			PartialResult struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"partialResult"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.ToolCallID == "" {
+			return
+		}
+		var out strings.Builder
+		for _, c := range p.PartialResult.Content {
+			if c.Type == "text" {
+				out.WriteString(c.Text)
+			}
+		}
+		s.shellOutput(toolItemID(s.currentTurn(), p.ToolCallID), out.String())
 
 	case "tool_execution_end":
 		s.handleToolEnd(raw)
@@ -1176,10 +1209,12 @@ func (s *session) handleToolEnd(raw json.RawMessage) {
 		status = proto.StatusFailed
 	}
 	var content []proto.ToolContent
+	var text strings.Builder
 	for _, c := range p.Result.Content {
 		switch {
 		case c.Type == "text" && c.Text != "":
 			content = append(content, proto.ToolContent{Type: "text", Text: c.Text})
+			text.WriteString(c.Text)
 		case c.Type == "image" && c.Data != "":
 			content = append(content, adapter.ToolImage(s.host, c.Data))
 		}
@@ -1195,9 +1230,15 @@ func (s *session) handleToolEnd(raw json.RawMessage) {
 			content = append(content, proto.ToolContent{Type: "diff", Path: path, Text: d.Patch})
 		}
 	}
+	// Out of the running shells before the call's end goes out, so a
+	// promotion cannot land after it.
+	job, isJob := s.shellEnded(itemID, p.IsError, text.String())
 	s.emit(proto.Emit(proto.ToolCallUpdated, proto.ToolCallUpdatedPayload{
 		ToolCallID: itemID, Status: status, Content: content,
 	}))
+	if isJob {
+		s.emit(proto.Emit(proto.JobFinished, job))
+	}
 }
 
 // editPath is the file an edit call names. Pi still accepts file_path from
@@ -1347,6 +1388,11 @@ func (s *session) endTurnAndUnlock() {
 	// emitting an empty turn id would confuse every projection downstream.
 	if turn == "" {
 		return
+	}
+	// Pi ends its tools before it settles; one it did not end is over all
+	// the same, and its job must finish before the turn does.
+	for _, row := range s.shellsLeft() {
+		s.emit(proto.Emit(proto.JobFinished, row))
 	}
 	// Pi is done with the turn, so it is done with its dialogs, whether or
 	// not it said so: one raised as Stop was pressed lands after Cancel's

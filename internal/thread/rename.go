@@ -33,7 +33,7 @@ func (m *Manager) RenameThread(ctx context.Context, threadID, title string) (str
 	if err := m.store.RenameThread(ctx, threadID, title); err != nil {
 		return "", err
 	}
-	m.notifyList()
+	m.notifyThread(threadID)
 	return title, nil
 }
 

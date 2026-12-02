@@ -33,7 +33,6 @@ export function ThreadPanel({
   onAddToChat,
   onAddComment,
   threads,
-  onOpenThread,
 }: {
   clientRef: RefObject<Client | null>;
   threadId: string;
@@ -43,16 +42,10 @@ export function ThreadPanel({
   onAddToChat: (quoted: string) => void;
   /** A comment on a diff line, as a block for the composer. */
   onAddComment: (block: string) => void;
-  /** Every thread, for the ones this one delegated. */
+  /** Every thread, for the Work tab's badge. */
   threads: ThreadMeta[];
-  onOpenThread: (id: string) => void;
 }) {
   const threadStore = useThreadStore();
-
-  const command = useCallback(
-    (cmd: string, args: unknown) => clientRef.current!.command(cmd, args),
-    [clientRef],
-  );
 
   // Git is the source of truth for what a thread changed: it catches the
   // formatter and the codemod as well as the edits we parsed out of tool calls.
@@ -115,13 +108,6 @@ export function ThreadPanel({
     [clientRef, threadId],
   );
 
-  // The jobs a snapshot left out. The client merges and publishes them, so the
-  // roster picks them up through state like any other update.
-  const loadAllJobs = useCallback(
-    async () => (await clientRef.current?.loadAllJobs()) ?? null,
-    [clientRef],
-  );
-
   // A path a terminal printed. The terminal hands over one under the shell's
   // start directory, the checkout root, already relative to it; anything else
   // is absolute, or as printed when the shell could not say where it was. The
@@ -152,8 +138,6 @@ export function ThreadPanel({
         // Remounted per thread: the tab model is per-thread state.
         key={threadId}
         threadId={threadId}
-        command={command}
-        loadAllJobs={loadAllJobs}
         open={panel.open}
         onClose={panel.close}
         expanded={panel.expanded}
@@ -173,7 +157,7 @@ export function ThreadPanel({
         onAddComment={onAddComment}
         onOpenPath={openTerminalPath}
         threads={threads}
-        onOpenThread={onOpenThread}
+        onWorkSlot={panel.setWorkSlot}
       />
     </Suspense>
   );

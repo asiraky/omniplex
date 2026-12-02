@@ -1,4 +1,6 @@
 import {
+  ChevronDownIcon,
+  ChevronRightIcon,
   FolderIcon,
   GitBranchIcon,
   HatGlassesIcon,
@@ -9,6 +11,7 @@ import {
 import { memo, useRef, useState } from "react";
 
 import { HarnessBadge } from "~/components/HarnessBadge";
+import { RollupChips } from "~/components/RollupChips";
 import { TitleEditor } from "~/components/TitleEditor";
 import {
   ContextMenu,
@@ -27,6 +30,7 @@ import { useShortcut } from "~/useShortcuts";
 import { useNow } from "~/useNow";
 
 import { DragHandle, PinControl, RowControl } from "./RowControls";
+import type { RowWork } from "./rowWork";
 import type { RowDrag } from "./SortableRows";
 import { ThreadHoverCard } from "./ThreadHoverCard";
 
@@ -108,13 +112,11 @@ function TitleLine({
   );
 }
 
-/** `child`: a thread this one delegated is waiting on the user. */
-type Badge = "new" | "failed" | "child";
+type Badge = "new" | "failed";
 
 const BADGE_LABEL: Record<Badge, string> = {
   new: "New since you last looked",
   failed: "Workspace failed",
-  child: "A delegated thread needs you",
 };
 
 /** The one loud thing a row can carry. Lowercase on purpose: it is a tag, not
@@ -128,15 +130,11 @@ function StatusBadge({ badge }: { badge: Badge }) {
         "rounded-full px-1.5 font-sans text-[10px] leading-[15px] font-semibold whitespace-nowrap",
         // Dark mode's accents are light, so the 10px label goes dark on them
         // to stay readable.
-        badge === "new"
-          ? "bg-primary text-primary-foreground"
-          : badge === "child"
-            ? "bg-attention text-white"
-            : "bg-destructive text-white",
+        badge === "new" ? "bg-primary text-primary-foreground" : "bg-destructive text-white",
         "dark:text-background",
       )}
     >
-      {badge === "child" ? "needs you" : badge}
+      {badge}
     </span>
   );
 }
@@ -144,15 +142,14 @@ function StatusBadge({ badge }: { badge: Badge }) {
 /** The line under the title: where the thread works, and on what. */
 function DetailLine({
   s,
-  working,
+  work,
   badge,
   showProject,
   projectName,
   accentOf,
 }: {
   s: ThreadMeta;
-  /** The thread, or one it delegated, is still working. */
-  working: boolean;
+  work: RowWork;
   badge: Badge | null;
   showProject: boolean;
   projectName: (id?: string) => string | undefined;
@@ -212,13 +209,18 @@ function DetailLine({
          it lines up down the list, and well clear of the pin on the line
          above. */}
       <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1.5">
+        {/* The thread's work and everything it delegated, worst first. */}
+        <RollupChips rollup={work.rollup} />
         {badge && <StatusBadge badge={badge} />}
         <span className="relative flex">
           <HarnessBadge harness={s.harness} accent={accentOf(s.harness)} className="size-3.5" />
           {/* Busy is something you can find if you look for it, and
              nothing more: a thin ring turning round the harness's own
-             mark, no colour of its own to compete with the badge. */}
-          {working && (
+             mark, no colour of its own to compete with the badge. It
+             turns for the thread's own turn, its subagents, or a thread
+             it delegated busy by the same rule; never for a shell or a
+             monitor, which run beside a thread that is done. */}
+          {work.ring && (
             <span
               role="status"
               aria-label="Working"
@@ -289,8 +291,9 @@ export const ThreadRow = memo(function ThreadRow({
   active,
   reading,
   childActive = false,
-  childNeedsYou = false,
-  childBusy = false,
+  work,
+  kidsOpen,
+  onToggleKids,
   leaving,
   going,
   reordering,
@@ -315,10 +318,12 @@ export const ThreadRow = memo(function ThreadRow({
   /** The open thread is one this thread delegated, which has no row of its
       own: this row stands for it. */
   childActive?: boolean;
-  /** A thread this one delegated is waiting on the user. */
-  childNeedsYou?: boolean;
-  /** A thread this one delegated is still working. */
-  childBusy?: boolean;
+  /** The work under this thread: chips, ring, and the children its
+      disclosure lists. */
+  work: RowWork;
+  /** The children disclosure is open. */
+  kidsOpen: boolean;
+  onToggleKids: (threadId: string) => void;
   /** Already out of the list, and folding away. */
   leaving: boolean;
   /** Being deleted, and still in the list. */
@@ -347,33 +352,28 @@ export const ThreadRow = memo(function ThreadRow({
   // opened. This says the close is ours, so the menu leaves focus alone.
   const renameChosen = useRef(false);
   const own = rowStatus(s);
-  // A thread whose turn ended while what it delegated still runs is not done:
-  // it reads as working until the last of them stops. Anything it has to say
-  // (waiting on you, a failure, a done the server raised past children made
-  // for an earlier request) says so whatever the children are doing.
-  const status: RowStatus = childBusy && (own === "quiet" || own === "unread") ? "busy" : own;
-  const working = status === "busy" || childBusy;
+  // A thread whose turn ended while work under it still runs (a subagent, a
+  // thread it delegated) is not done: it reads as working until the last of
+  // them stops. Anything it has to say (waiting on you, a failure, a done the
+  // server raised past children made for an earlier request) says so whatever
+  // the children are doing.
+  const status: RowStatus = work.ring && (own === "quiet" || own === "unread") ? "busy" : own;
   // The row being read has nothing new to announce. Open behind a phone's
   // drawer it is not being read, so it announces like any other.
-  // A delegated thread waiting on the user is louder than this one being
-  // unread, and stays up while this thread is open: the wait is elsewhere.
-  const badge: Badge | null =
-    status === "failed"
-      ? "failed"
-      : childNeedsYou
-        ? "child"
-        : status === "new" && !reading
-          ? "new"
-          : null;
+  const badge: Badge | null = status === "failed" ? "failed" : status === "new" && !reading ? "new" : null;
   const selected = active || childActive;
   // Anything here nobody has read earns a heavier title: with the badge when
-  // it is new, alone when it is only unread (a loop's tick, a progress note),
-  // and still when a child's wait has the badge instead.
+  // it is new, alone when it is only unread (a loop's tick, a progress note).
   const bold = !reading && (status === "new" || status === "unread");
-  // Only a badged or unread row is at full strength. Everything else — read,
-  // idle, or busy with work nobody has to watch — recedes, so the badges stand
-  // out by contrast.
-  const recede = !selected && !bold && badge === null;
+  // Only a row with something to look at is at full strength: a badge, an
+  // unread title, or work under it that waits on the user or failed.
+  // Everything else — read, idle, or busy with work nobody has to watch —
+  // recedes, so those stand out by contrast.
+  const loud = badge !== null || bold || work.rollup.needsYou > 0 || work.rollup.failed > 0;
+  const recede = !selected && !loud;
+  // The caret, while there are children worth listing. In reorder mode the
+  // grip has the left edge.
+  const caret = work.kids.length > 0 && !reordering;
   // Files dragged from the OS, never a row: a reorder is pointer events, and
   // the drop handlers answer only a drag that carries files. A thread whose
   // composer would refuse them refuses them here too, and so does a row in
@@ -455,7 +455,7 @@ export const ThreadRow = memo(function ThreadRow({
                 </span>
                 <DetailLine
                   s={s}
-                  working={working}
+                  work={work}
                   badge={badge}
                   showProject={showProject}
                   projectName={projectName}
@@ -484,6 +484,8 @@ export const ThreadRow = memo(function ThreadRow({
                       "focus-visible:ring-ring block w-full min-w-0 cursor-pointer rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2",
                       // The grip's column, in reorder mode only.
                       reordering && "cursor-default pl-11",
+                      // The caret's column, on a row that has one.
+                      caret && "pl-6 not-mouse:pl-8",
                     )}
                   >
                     {/* Two matched lines: text on the left, a small mark on the
@@ -496,7 +498,7 @@ export const ThreadRow = memo(function ThreadRow({
                     />
                     <DetailLine
                       s={s}
-                      working={working}
+                      work={work}
                       badge={badge}
                       showProject={showProject}
                       projectName={projectName}
@@ -505,6 +507,24 @@ export const ThreadRow = memo(function ThreadRow({
                   </button>
                 </ThreadHoverCard>
 
+                {caret && (
+                  // Down the row's left edge, its full height. On touch it
+                  // draws 32px wide and takes taps 44px wide, the extra
+                  // split between the row's edge and the title's first glyph.
+                  <button
+                    type="button"
+                    onClick={() => onToggleKids(s.id)}
+                    aria-expanded={kidsOpen}
+                    aria-label={`Delegated threads of ${s.title || "Untitled"}`}
+                    className="text-muted-foreground hover:text-foreground focus-visible:ring-ring hit-44 absolute inset-y-0 left-0 flex w-6 cursor-pointer [--hit-h:0px] items-center justify-center rounded-l-lg outline-none focus-visible:ring-2 not-mouse:w-8"
+                  >
+                    {kidsOpen ? (
+                      <ChevronDownIcon aria-hidden className="size-3.5" />
+                    ) : (
+                      <ChevronRightIcon aria-hidden className="size-3.5" />
+                    )}
+                  </button>
+                )}
                 {reordering ? (
                   <DragHandle label={`thread ${s.title || "Untitled"}`} id={s.id} drag={drag} />
                 ) : (

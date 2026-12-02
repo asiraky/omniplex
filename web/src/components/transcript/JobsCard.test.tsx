@@ -30,7 +30,7 @@ function mount(state: ThreadState, ui: React.ReactElement) {
   return render(<ThreadStoreContext.Provider value={createThreadStore(state)}>{ui}</ThreadStoreContext.Provider>);
 }
 
-describe("the agents card", () => {
+describe("a batch of subagents", () => {
   it("opens the panel on the agent tapped, or on the roster when it has no job yet", () => {
     const onOpen = vi.fn();
     const state: ThreadState = {
@@ -42,58 +42,39 @@ describe("the agents card", () => {
     fireEvent.click(screen.getByRole("button", { name: /Explore, running/ }));
     expect(onOpen).toHaveBeenLastCalledWith("j1");
 
-    fireEvent.click(screen.getByRole("button", { name: /spawn b, queued/ }));
+    fireEvent.click(screen.getByRole("button", { name: /spawn b, starting/ }));
     expect(onOpen).toHaveBeenLastCalledWith(undefined);
   });
 
-  it("shows what a running agent is doing, and why a failed one failed", () => {
+  const rows = () => screen.getAllByRole("listitem").map((li) => li.textContent);
+
+  it("is one line an agent, live or ended", () => {
+    const now = Date.now();
     const state: ThreadState = {
       ...emptyState("s1"),
       jobs: [
-        job({ id: "j1", toolCallId: "a", name: "Explore", activity: "Reading rows.ts" }),
-        job({ id: "j2", toolCallId: "b", name: "Fix", status: "failed", error: "rate limited" }),
+        job({ id: "j1", toolCallId: "a", name: "Live", activity: "Reading rows.ts", startedAt: now }),
+        job({ id: "j2", toolCallId: "b", name: "Done", status: "completed", startedAt: now - 130_000, finishedAt: now }),
+        job({ id: "j3", toolCallId: "c", name: "Broke", status: "failed", error: "rate limited\nat x" }),
+        job({ id: "j4", toolCallId: "d", name: "Cut", status: "stopped" }),
       ],
     };
-    mount(state, <JobsCard items={[spawn("a"), spawn("b")]} />);
-    expect(screen.getByText("Reading rows.ts")).toBeTruthy();
-    expect(screen.getByText("rate limited")).toBeTruthy();
-    expect(screen.getByText("2 agents")).toBeTruthy();
+    mount(state, <JobsCard items={[spawn("a"), spawn("b"), spawn("c"), spawn("d")]} />);
+    expect(rows()).toEqual(["Liverunning", "Donedone · 2m 10s", "Brokefailed · rate limited", "Cutstopped"]);
   });
 
-  it("as a recap, keeps each agent to one line", () => {
+  it("goes by the call when no job is held for it", () => {
+    mount(emptyState("s1"), <JobsCard items={[spawn("a", { status: "completed" }), spawn("b", { status: "cancelled" })]} />);
+    expect(rows()).toEqual(["spawn adone", "spawn bcancelled"]);
+  });
+
+  it("says an agent with a request waiting waits on you", () => {
     const state: ThreadState = {
       ...emptyState("s1"),
-      jobs: [job({ id: "j1", toolCallId: "a", name: "Explore", status: "completed", activity: "Reading rows.ts" })],
+      jobs: [job({ id: "j1", toolCallId: "a", name: "Explore" })],
+      pendingPermissions: [{ requestId: "r1", jobId: "j1" } as ThreadState["pendingPermissions"][number]],
     };
-    mount(state, <JobsCard items={[spawn("a", { status: "completed" })]} recap />);
-    expect(screen.getByText("1 agent from this turn")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Explore, done/ })).toBeTruthy();
-    expect(screen.queryByText("Reading rows.ts")).toBeNull();
-  });
-
-  it("ticks a running agent's time and freezes a finished one's", () => {
-    vi.useFakeTimers();
-    try {
-      const now = Date.now();
-      const state: ThreadState = {
-        ...emptyState("s1"),
-        jobs: [
-          job({ id: "j1", toolCallId: "a", name: "Live", startedAt: now - 5_000 }),
-          job({ id: "j2", toolCallId: "b", name: "Done", status: "completed", startedAt: now - 90_000, finishedAt: now - 30_000 }),
-          // Settled but never stamped: no clock rather than one that runs forever.
-          job({ id: "j3", toolCallId: "c", name: "Old", status: "completed", startedAt: now - 10_000 }),
-        ],
-      };
-      mount(state, <JobsCard items={[spawn("a"), spawn("b"), spawn("c")]} />);
-      const time = (name: RegExp) => screen.getByRole("button", { name }).textContent;
-      expect(time(/Live/)).toContain("5s");
-      expect(time(/Done/)).toContain("1m 0s");
-      vi.advanceTimersByTime(3_000);
-      expect(time(/Live/)).toContain("8s");
-      expect(time(/Done/)).toContain("1m 0s");
-      expect(time(/Old/)).not.toMatch(/\d+s/);
-    } finally {
-      vi.useRealTimers();
-    }
+    mount(state, <JobsCard items={[spawn("a")]} />);
+    expect(rows()).toEqual(["Explorewaiting on you"]);
   });
 });

@@ -308,7 +308,7 @@ func (m *Manager) startAgentThread(ctx context.Context, ag store.Agent, first st
 			m.logf("first message of agent thread %s: %v", a.ID, err)
 			start.PromptError = err.Error()
 		}
-		m.notifyList()
+		m.notifyThread(a.ID)
 	}
 	return start, nil
 }
@@ -358,7 +358,7 @@ func (m *Manager) applyToLiveThread(ctx context.Context, old, ag store.Agent) er
 		if err := m.store.RenameThread(ctx, ag.ThreadID, normaliseTitle(ag.Name)); err != nil && !errors.Is(err, store.ErrNotFound) {
 			m.logf("title of agent thread %s: %v", ag.ThreadID, err)
 		}
-		m.notifyList()
+		m.notifyThread(ag.ThreadID)
 	}
 	var s agentSettings
 	if ag.Model != old.Model && ag.Model != "" {

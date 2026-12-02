@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -35,12 +36,12 @@ const (
 	// AttentionNeedsAnswer: the harness asked a question (elicitation) and is
 	// blocked on the reply. The user's turn.
 	AttentionNeedsAnswer = "needs_answer"
-	// AttentionBackground: no turn is open, but work the agent will come
-	// back with is still live — a subagent finishing up, a monitor waiting on
-	// its condition. Not the user's turn: the composer is sendable, but
-	// "waiting for you" would be a lie while that work is running. A live
-	// shell alone does not count: a dev server or a tail runs beside the
-	// thread for as long as it likes, and nobody is waiting on it.
+	// AttentionBackground: no turn is open, but a subagent the agent will
+	// come back with is still running. Not the user's turn: the composer is
+	// sendable, but "waiting for you" would be a lie while it works. A live
+	// shell or monitor alone does not count: a dev server runs beside the
+	// thread for as long as it likes, and a monitor sits quiet for half an
+	// hour; neither is the thread being busy (see JobCounts.Working).
 	AttentionBackground = "background"
 	// AttentionNeedsPrompt: idle — the conversation is with the user.
 	AttentionNeedsPrompt = "needs_prompt"
@@ -130,21 +131,30 @@ type JobCounts struct {
 
 func (c JobCounts) Any() bool { return c.Agents+c.Shells+c.Monitors > 0 }
 
-// Working: some live job will hand the agent something to come back with — a
-// subagent's result, a monitor's event. Shells are left out: a dev server is
-// still running, but no one is waiting on it to finish.
-func (c JobCounts) Working() bool { return c.Agents+c.Monitors > 0 }
+// Working: a subagent is running, so the thread is busy even with no turn
+// open. It is what drives AttentionBackground and the sidebar's busy ring.
+// Shells and monitors are left out: a dev server is still running and a
+// monitor still watching, but neither is the thread working.
+func (c JobCounts) Working() bool { return c.Agents > 0 }
+
+// HoldsBackground: some live job will hand the agent something to come back
+// with — a subagent's result, a monitor's event. Wider than Working: a
+// thread holding a monitor is not busy, but if the process goes away it
+// still owes the agent word that the monitor died, and must be woken to
+// hear it. Shells are left out: no one is waiting on them to finish.
+func (c JobCounts) HoldsBackground() bool { return c.Agents+c.Monitors > 0 }
 
 // LiveJobs counts the jobs that are still running, by kind. Inert jobs are
 // never live: they are the harness's own housekeeping, not work anyone is
 // waiting on. Liveness is a channel parallel to the turn, not part of it —
 // the turn settles on its own terms, and this says what is still going.
+// It reads the live set, not the roster: a long thread holds thousands of
+// finished jobs.
 func (s *State) LiveJobs() JobCounts {
 	var c JobCounts
-	for _, j := range s.Jobs {
-		if proto.JobDone(j.Status) {
-			continue
-		}
+	s.indexJobs()
+	for i := range s.liveJobs {
+		j := &s.Jobs[i]
 		switch j.Kind {
 		case proto.JobAgent:
 			c.Agents++
@@ -249,7 +259,7 @@ type Item struct {
 	// still has it whole.
 	Truncated bool `json:"truncated,omitempty"`
 	// ChildrenBefore is how many of this item's child items a wire copy left
-	// out (see WireCopy). Zero on the actor's own state.
+	// out (see WireCopyWindow). Zero on the actor's own state.
 	ChildrenBefore int `json:"childrenBefore,omitempty"`
 
 	// notice
@@ -379,6 +389,19 @@ type Job struct {
 	TurnID       string         `json:"turnId,omitempty"`
 	StartedAt    int64          `json:"startedAt,omitempty"`
 	FinishedAt   int64          `json:"finishedAt,omitempty"`
+	// FinishedSeq is the seq of the event that finished the job, so "done
+	// since you last looked" reads against the thread's lastViewedSeq and a
+	// failure against its workAckSeq. Zero while it runs.
+	FinishedSeq int64 `json:"finishedSeq,omitempty"`
+	// LastActivityAt is when the job last showed signs of life, in millis:
+	// its own latest row, or for a job with a spawn call, the latest event
+	// on that call or on anything running inside it (a subagent's tools and
+	// narration, a Codex shell's output). A Claude shell's output goes to a
+	// file and never through the log: see OutputActivity.
+	LastActivityAt int64 `json:"lastActivityAt,omitempty"`
+	// ExitCode is a finished shell's or monitor's exit status, when the
+	// harness reported one (or, for Claude, stated it in its summary).
+	ExitCode *int `json:"exitCode,omitempty"`
 }
 
 // Turn records the lifecycle of one prompt/response cycle.
@@ -403,6 +426,9 @@ type Turn struct {
 	// is measured here rather than in any presenter.
 	StartedAt  int64 `json:"startedAt,omitempty"`
 	FinishedAt int64 `json:"finishedAt,omitempty"`
+	// StartSeq is the seq of the turn.started event. Kept in stored state
+	// for the work history's grouping, stripped from wire copies.
+	StartSeq int64 `json:"startSeq,omitempty"`
 	// HarnessRef is the adapter's anchor for this turn, from turn.finished.
 	// It is kept in stored state and snapshots, and stripped from every wire
 	// copy, where Rewindable stands in for it.
@@ -443,6 +469,9 @@ type PendingPermission struct {
 	Title      string                   `json:"title"`
 	Input      json.RawMessage          `json:"input,omitempty"`
 	Options    []proto.PermissionOption `json:"options"`
+	// JobID is the subagent job whose tool call asked, derived from the
+	// call's parent: empty for the thread's own tools.
+	JobID string `json:"jobId,omitempty"`
 }
 
 type PendingElicitation struct {
@@ -539,6 +568,20 @@ type WorkspaceState struct {
 	DeleteAfterCleanup bool           `json:"deleteAfterCleanup,omitempty"`
 }
 
+// SnapshotVersion is stamped on every State New makes, and FromSnapshot
+// refuses a stored snapshot carrying any other. Bump it when a derivation
+// changes what applying the log produces (a field derived from events the
+// snapshot already folded): the stored state is then rebuilt by replaying
+// the whole log, so old threads get the new derivation too.
+//
+// 1: jobs' finishedSeq, lastActivityAt, exitCode, derived parentJobId and
+// monitor kind; pending permissions' jobId; turns' startSeq.
+const SnapshotVersion = 1
+
+// ErrStaleSnapshot is FromSnapshot's answer to a snapshot from another
+// SnapshotVersion: fold the log from the start instead.
+var ErrStaleSnapshot = errors.New("projection: stored snapshot predates this projection")
+
 // State is the complete renderable state of a thread as of Seq.
 type State struct {
 	Scheduled []proto.ScheduledPrompt `json:"scheduledPrompts,omitempty"`
@@ -564,16 +607,17 @@ type State struct {
 
 	Items []Item `json:"items"`
 	// ItemsBefore is how many items were trimmed from the front of Items when
-	// this state was windowed for the wire (see WireCopy). Zero on the actor's
-	// own state and on stored snapshots: only copies sent to a client carry a
-	// window, and the count doubles as the client's cursor for paging older
-	// items back in.
+	// this state was windowed for the wire (see WireCopyWindow). Zero on the
+	// actor's own state and on stored snapshots: only copies sent to a client
+	// carry a window, and the count doubles as the client's cursor for paging
+	// older items back in.
 	ItemsBefore int    `json:"itemsBefore,omitempty"`
 	Turns       []Turn `json:"turns"`
 	Jobs        []Job  `json:"jobs"`
-	// JobsBefore is how many jobs a wire copy left out of Jobs (see
-	// WireCopy). Zero on the actor's own state and on stored snapshots.
-	JobsBefore   int                       `json:"jobsBefore,omitempty"`
+	// HistoryCount is how many finished jobs a windowed wire copy left out of
+	// Jobs (see WireCopyWindow): what the work history pages through. Zero
+	// on the actor's own state and on stored snapshots.
+	HistoryCount int                       `json:"historyCount,omitempty"`
 	Usage        proto.UsageUpdatedPayload `json:"usage"`
 	Pending      []PendingPermission       `json:"pendingPermissions"`
 	Elicitations []PendingElicitation      `json:"pendingElicitations"`
@@ -592,6 +636,9 @@ type State struct {
 	// nil when it has none or a newer turn has started. Replaced whole,
 	// never edited in place, so a clone may share it.
 	Suggestion *proto.TurnSuggestedPayload `json:"suggestion,omitempty"`
+	// SnapshotVersion is the projection version that built this state (see
+	// the const). Stripped from wire copies.
+	SnapshotVersion int `json:"snapshotVersion,omitempty"`
 
 	// RequestSeq is the seq of the latest human request: a turn a human
 	// started, or a human prompt read into a running turn. RequestAt is the
@@ -616,7 +663,16 @@ type State struct {
 	Asked []string `json:"asked,omitempty"`
 
 	itemIndex map[string]int `json:"-"`
-	jobIndex  map[string]int `json:"-"`
+	// The job indexes, built together by reindexJobs and nil together
+	// until then (see indexJobs). jobIndex is id→position; jobByCall is
+	// spawn tool call id→position; liveJobs is the positions of jobs not
+	// done; failedJobs is the failed ones in finishedSeq order, with
+	// failedAt the seq each was filed under.
+	jobIndex   map[string]int
+	jobByCall  map[string]int
+	liveJobs   map[int]struct{}
+	failedJobs []jobSeq
+	failedAt   map[int]int64
 	// recapped is set by FromSnapshot when the stored snapshot held tool
 	// content over the cap: the row on disk is still the big one and wants
 	// rewriting.
@@ -633,6 +689,7 @@ func (s *State) settings() TurnSettings { return TurnSettings{Model: s.Model, Ef
 
 func New(threadID string) *State {
 	return &State{
+		SnapshotVersion:   SnapshotVersion,
 		ThreadID:          threadID,
 		Phase:             "idle",
 		Items:             []Item{},
@@ -644,7 +701,6 @@ func New(threadID string) *State {
 		Artefacts:         []Artefact{},
 		ExtensionStatuses: []ExtensionStatus{},
 		itemIndex:         map[string]int{},
-		jobIndex:          map[string]int{},
 	}
 }
 
@@ -659,8 +715,16 @@ func (s *State) reindex() {
 
 func (s *State) reindexJobs() {
 	s.jobIndex = make(map[string]int, len(s.Jobs))
+	s.jobByCall = make(map[string]int, len(s.Jobs))
+	s.liveJobs = map[int]struct{}{}
+	s.failedJobs = nil
+	s.failedAt = map[int]int64{}
 	for i, j := range s.Jobs {
 		s.jobIndex[j.ID] = i
+		if j.ToolCallID != "" {
+			s.jobByCall[j.ToolCallID] = i
+		}
+		s.trackJob(i)
 	}
 }
 
@@ -673,6 +737,9 @@ func FromSnapshot(blob json.RawMessage) (*State, error) {
 	var s State
 	if err := json.Unmarshal(blob, &s); err != nil {
 		return nil, err
+	}
+	if s.SnapshotVersion != SnapshotVersion {
+		return nil, ErrStaleSnapshot
 	}
 	if s.Artefacts == nil {
 		s.Artefacts = []Artefact{}
@@ -708,9 +775,7 @@ func (s *State) ItemByID(id string) (Item, bool) {
 // thousands of jobs and folds a job.updated for every usage tick, so a scan
 // here made replay quadratic.
 func (s *State) job(id string) *Job {
-	if s.jobIndex == nil {
-		s.reindexJobs()
-	}
+	s.indexJobs()
 	if i, ok := s.jobIndex[id]; ok {
 		return &s.Jobs[i]
 	}
@@ -725,11 +790,16 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 	if p.JobID == "" {
 		return
 	}
-	j := s.job(p.JobID)
-	if j == nil {
+	s.indexJobs()
+	at, ok := s.jobIndex[p.JobID]
+	if !ok {
 		s.Jobs = append(s.Jobs, Job{ID: p.JobID, Status: proto.JobRunning, StartedAt: ev.Timestamp})
-		s.jobIndex[p.JobID] = len(s.Jobs) - 1
-		j = &s.Jobs[len(s.Jobs)-1]
+		at = len(s.Jobs) - 1
+		s.jobIndex[p.JobID] = at
+	}
+	j := &s.Jobs[at]
+	defer s.trackJob(at)
+	if !ok {
 		// The turn that spawned it, for the transcript to pin its card to.
 		for i := range s.Turns {
 			if !s.Turns[i].Done {
@@ -738,7 +808,14 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 		}
 	}
 	if p.ToolCallID != "" {
-		j.ToolCallID = p.ToolCallID
+		// The spawn call stays the job's. A resumed subagent's row names the
+		// SendMessage call that woke it, but its work still runs inside its
+		// Task call, which is where its parent is derived from and what its
+		// finish settles.
+		if j.ToolCallID == "" {
+			j.ToolCallID = p.ToolCallID
+		}
+		s.jobByCall[p.ToolCallID] = at
 	}
 	if p.ParentJobID != "" {
 		j.ParentJobID = p.ParentJobID
@@ -746,7 +823,10 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 			j.Depth = parent.Depth + 1
 		}
 	}
-	if p.Kind != "" {
+	// A monitor stays one: Claude reports its Monitor tasks as local_bash,
+	// and a later row (the Bash-result link) saying shell must not undo
+	// what the spawning tool's name settled.
+	if p.Kind != "" && j.Kind != proto.JobMonitor {
 		j.Kind = p.Kind
 	}
 	if j.Kind == "" {
@@ -795,11 +875,17 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 	if p.Hidden {
 		j.Hidden = true
 	}
+	if p.ExitCode != nil {
+		j.ExitCode = p.ExitCode
+	}
+	s.deriveJob(j)
+	j.LastActivityAt = max(j.LastActivityAt, ev.Timestamp)
 	if p.Status != "" {
 		// A finished job reported running again was reopened (a Codex
-		// subagent taking a new turn): its elapsed clock runs again.
+		// subagent taking a new turn): its elapsed clock runs again, and
+		// it has no finish or exit status until it ends again.
 		if !finished && !proto.JobDone(p.Status) {
-			j.FinishedAt = 0
+			j.FinishedAt, j.FinishedSeq, j.ExitCode = 0, 0, nil
 		}
 		j.Status = p.Status
 	}
@@ -807,9 +893,9 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 		if !proto.JobDone(j.Status) {
 			j.Status = proto.JobCompleted
 		}
-		if j.FinishedAt == 0 {
-			j.FinishedAt = ev.Timestamp
-		}
+		s.finishJob(j, ev)
+		// Out of the live set before the settling below reads it.
+		s.trackJob(at)
 		// The spawning tool call, if it was still waiting on this job, is
 		// settled by it: a stopped agent's Task row must not spin forever.
 		// So is the job's own work left mid-flight (a stopped subagent's
@@ -839,17 +925,35 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 				}
 			}
 		}
-	} else if proto.JobDone(j.Status) && j.FinishedAt == 0 {
+	} else if proto.JobDone(j.Status) {
+		s.finishJob(j, ev)
+	}
+}
+
+// finishJob stamps a job that is done with when it finished — the first
+// finish only: a later terminal row (a notification after a kill) merges
+// into the record, it does not move it — and, for a command, the exit status
+// Claude states in its summary when the row carried none. Mirrored in
+// web/src/lib/jobDerive.ts.
+func (s *State) finishJob(j *Job, ev proto.Event) {
+	if j.FinishedAt == 0 {
 		j.FinishedAt = ev.Timestamp
+	}
+	if j.FinishedSeq == 0 {
+		j.FinishedSeq = ev.Seq
+	}
+	if j.ExitCode == nil && (j.Kind == proto.JobShell || j.Kind == proto.JobMonitor) {
+		j.ExitCode = proto.ExitCodeFromSummary(j.Activity)
 	}
 }
 
 // liveJobCalls is the tool calls standing for jobs still running.
 func (s *State) liveJobCalls() map[string]bool {
-	live := map[string]bool{}
-	for _, j := range s.Jobs {
-		if j.ToolCallID != "" && !proto.JobDone(j.Status) {
-			live[j.ToolCallID] = true
+	s.indexJobs()
+	live := make(map[string]bool, len(s.liveJobs))
+	for i := range s.liveJobs {
+		if c := s.Jobs[i].ToolCallID; c != "" {
+			live[c] = true
 		}
 	}
 	return live
@@ -1043,7 +1147,7 @@ func (s *State) Apply(ev proto.Event) {
 				}
 			}
 		}
-		s.Turns = append(s.Turns, Turn{ID: p.TurnID, Prompt: p.Prompt, Images: p.Images, Recovery: p.Recovery, StartedAt: ev.Timestamp, Origin: p.Origin})
+		s.Turns = append(s.Turns, Turn{ID: p.TurnID, Prompt: p.Prompt, Images: p.Images, Recovery: p.Recovery, StartedAt: ev.Timestamp, StartSeq: ev.Seq, Origin: p.Origin})
 		if p.Origin == proto.OriginHuman {
 			s.request(ev)
 		}
@@ -1312,6 +1416,7 @@ func (s *State) Apply(ev proto.Event) {
 			}
 			it.Text += p.Delta
 		})
+		s.jobActive(p.ParentToolCallID, ev.Timestamp)
 
 	case proto.ToolCallStarted:
 		var p proto.ToolCallStartedPayload
@@ -1338,6 +1443,7 @@ func (s *State) Apply(ev proto.Event) {
 				it.ParentID = p.ParentToolCallID
 			}
 		})
+		s.toolTouched(p.ToolCallID, ev.Timestamp)
 
 	case proto.ToolCallUpdated:
 		var p proto.ToolCallUpdatedPayload
@@ -1383,6 +1489,7 @@ func (s *State) Apply(ev proto.Event) {
 				it.Tail = appendTail(it.Tail, p.OutputDelta)
 			}
 		})
+		s.toolTouched(p.ToolCallID, ev.Timestamp)
 
 	case proto.JobStarted, proto.JobUpdated:
 		s.applyJob(ev, false)
@@ -1538,6 +1645,9 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.PermissionRequested:
 		var p proto.PermissionRequestedPayload
 		decode(ev.Payload, &p)
+		if s.itemIndex == nil {
+			s.reindex()
+		}
 		s.Pending = append(s.Pending, PendingPermission{
 			RequestID:  p.RequestID,
 			TurnID:     p.TurnID,
@@ -1546,13 +1656,11 @@ func (s *State) Apply(ev proto.Event) {
 			Title:      p.Title,
 			Input:      p.RawInput,
 			Options:    p.Options,
+			JobID:      s.askingJob(p.ToolCallID),
 		})
 		// The chip goes on the call the request names. With no such call
 		// here, a standalone item holds the record where the request was
 		// raised. Mirrored in web/src/apply.ts.
-		if s.itemIndex == nil {
-			s.reindex()
-		}
 		if i, ok := s.itemIndex[p.ToolCallID]; ok && p.ToolCallID != "" && s.Items[i].Kind == ItemTool {
 			s.Items[i].Approval = ApprovalPending
 		} else {
@@ -2159,11 +2267,11 @@ func copyItem(it Item) Item {
 }
 
 // cloneRest deep-copies everything but Items and Jobs, which Clone copies
-// whole and WireCopy windows.
+// whole and WireCopyWindow windows.
 func (s *State) cloneRest() *State {
 	out := *s
 	out.itemIndex = nil
-	out.jobIndex = nil
+	out.jobIndex, out.jobByCall, out.liveJobs, out.failedJobs, out.failedAt = nil, nil, nil, nil, nil
 	out.Items = nil
 	out.Jobs = nil
 

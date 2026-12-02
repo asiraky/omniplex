@@ -107,7 +107,7 @@ func getJSON(t *testing.T, url string, out any) int {
 }
 
 // What a wire copy trims, the client can fetch: a page with the jobs its
-// items spawned, a parent's children, and every job.
+// items spawned, and a parent's children.
 func TestTrimmedPartsOfAThreadCanBeFetched(t *testing.T) {
 	handler, _, st := testServerWithStore(t)
 	seedTaskThread(t, st)
@@ -143,17 +143,7 @@ func TestTrimmedPartsOfAThreadCanBeFetched(t *testing.T) {
 		t.Fatalf("children of a leaf: status %d, %#v; want an empty list", code, children.Items)
 	}
 
-	var jobs struct {
-		Jobs []projection.Job `json:"jobs"`
-	}
-	if code := getJSON(t, base+"/jobs", &jobs); code != http.StatusOK {
-		t.Fatalf("jobs: status %d", code)
-	}
-	if len(jobs.Jobs) != 1 || jobs.Jobs[0].ID != "j1" {
-		t.Fatalf("jobs = %+v, want j1", jobs.Jobs)
-	}
-
-	for _, path := range []string{"/items?before=0", "/items/task/children", "/jobs"} {
+	for _, path := range []string{"/items?before=0", "/items/task/children", "/work", "/work/history"} {
 		if code := getJSON(t, ts.URL+"/api/threads/ghost"+path, nil); code != http.StatusNotFound {
 			t.Errorf("GET ghost%s returned %d, want 404", path, code)
 		}

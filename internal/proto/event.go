@@ -6,6 +6,8 @@ package proto
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1027,6 +1029,34 @@ type JobPayload struct {
 	// Hidden marks a job the harness says to keep out of the transcript; it
 	// still appears in the jobs surface.
 	Hidden bool `json:"hidden,omitempty"`
+	// ExitCode is a finished shell's or monitor's exit status, when the
+	// harness reports one.
+	ExitCode *int `json:"exitCode,omitempty"`
+}
+
+// summaryExitCode reads the exit status off the end of a harness's one-line
+// summary of a finished command. Claude says it three ways:
+//
+//	Background command "…" completed (exit code 0)
+//	Background command "…" failed with exit code 144
+//	Monitor "…" script failed (exit 144)
+//
+// Anchored at the end, so a quoted command that itself says "exit 1" is not
+// read as the status.
+var summaryExitCode = regexp.MustCompile(`\bexit(?: code)? (-?\d+)\)?\.?\s*$`)
+
+// ExitCodeFromSummary is the exit status a summary ends by stating, or nil.
+// Mirrored in web/src/lib/jobDerive.ts.
+func ExitCodeFromSummary(summary string) *int {
+	m := summaryExitCode.FindStringSubmatch(summary)
+	if m == nil {
+		return nil
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return nil
+	}
+	return &n
 }
 
 type PermissionOption struct {

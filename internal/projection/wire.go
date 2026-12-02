@@ -9,26 +9,15 @@ import (
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
-const (
-	// WireFinishedJobs is how many finished jobs a wire copy keeps beyond the
-	// running ones and those the windowed items spawned.
-	WireFinishedJobs = 30
-	// WireChildTail is how many of a still-running parent's child items a
-	// wire copy keeps. A settled parent's children are left out entirely.
-	WireChildTail = 20
-)
+// WireChildTail is how many of a still-running parent's child items a wire
+// copy keeps. A settled parent's children are left out entirely.
+const WireChildTail = 20
 
-// WireCopy returns a copy of s for a client: Items windowed to maxTop
-// top-level items (see windowStart), child items trimmed (see WireChildTail),
-// Jobs windowed, tool Input capped, and each turn's HarnessRef swapped for
-// Rewindable. Only what is kept is copied. maxTop <= 0 keeps every top-level
-// item; the other trims still apply.
-//
-// The jobs kept are the live ones, the last WireFinishedJobs finished, those
-// a kept item spawned — a spawn card in the transcript finds its job by tool
-// call id — and every ancestor of a kept job, so the roster can nest it.
-func (s *State) WireCopy(maxTop int) *State {
+// wireBase is a wire copy of everything but Jobs: Items windowed to maxTop
+// top-level items, and what is kept for the server alone stripped.
+func (s *State) wireBase(maxTop int) *State {
 	out := s.cloneRest()
+	out.SnapshotVersion = 0
 	// cloneRest copied Turns, so this touches only the copy. A client never
 	// needs the anchor itself, only whether there is one, nor who started a
 	// turn: that only decides the signals, which are the server's.
@@ -36,6 +25,7 @@ func (s *State) WireCopy(maxTop int) *State {
 		out.Turns[i].Rewindable = out.Turns[i].HarnessRef != ""
 		out.Turns[i].HarnessRef = ""
 		out.Turns[i].Origin = ""
+		out.Turns[i].StartSeq = 0
 	}
 	// The signal bookkeeping is the server's; the client reads signals off
 	// the thread list.
@@ -46,24 +36,11 @@ func (s *State) WireCopy(maxTop int) *State {
 	}
 	out.ItemsBefore = start
 	out.Items = s.wireItems(start, len(s.Items))
-
-	keep := s.jobsSpawnedBy(out.Items)
-	finished := WireFinishedJobs
-	for i := len(s.Jobs) - 1; i >= 0; i-- {
-		if !proto.JobDone(s.Jobs[i].Status) {
-			keep[i] = true
-		} else if finished > 0 {
-			keep[i] = true
-			finished--
-		}
-	}
-	out.Jobs = s.keptJobs(keep)
-	out.JobsBefore = len(s.Jobs) - len(out.Jobs)
 	return out
 }
 
 // WirePage returns the page of at most maxTop top-level items ending before
-// index `before`, child-trimmed and Input-capped like WireCopy, the index the
+// index `before`, child-trimmed and Input-capped like WireCopyWindow, the index the
 // page starts at, and the jobs the page's items spawned (with ancestors).
 // maxTop <= 0 pages in everything before `before`.
 func (s *State) WirePage(before, maxTop int) ([]Item, int, []Job) {
@@ -180,6 +157,35 @@ func WireEvent(ev proto.Event) proto.Event {
 	return ev
 }
 
+// WithJobParent returns a job event with the parent the projection derived
+// for its job written in, and any other event unchanged. Claude never names a
+// job's parent: the projection reads it off the spawning call, which sits
+// inside the subagent's Task call, and that inner call is often not in the
+// client's window (see wireItems) for the client to read it there itself.
+// Call it after s has folded ev.
+func (s *State) WithJobParent(ev proto.Event) proto.Event {
+	switch ev.Type {
+	case proto.JobStarted, proto.JobUpdated, proto.JobFinished:
+	default:
+		return ev
+	}
+	var p proto.JobPayload
+	if json.Unmarshal(ev.Payload, &p) != nil || p.ParentJobID != "" {
+		return ev
+	}
+	j := s.job(p.JobID)
+	if j == nil || j.ParentJobID == "" {
+		return ev
+	}
+	p.ParentJobID = j.ParentJobID
+	b, err := json.Marshal(p)
+	if err != nil {
+		return ev
+	}
+	ev.Payload = b
+	return ev
+}
+
 // wireItems copies s.Items[lo:hi] for a client, Input-capped. A child item
 // rides along only while its parent is still running — the call itself, or a
 // job it spawned, since a background agent's call settles as soon as the agent
@@ -274,9 +280,7 @@ func (s *State) jobsSpawnedBy(items []Item) []bool {
 // keptJobs wire-copies the jobs keep marks, adding every ancestor of each so a
 // nested job never arrives without the jobs above it. Order is s.Jobs's.
 func (s *State) keptJobs(keep []bool) []Job {
-	if s.jobIndex == nil {
-		s.reindexJobs()
-	}
+	s.indexJobs()
 	// walked marks a job whose ancestors are all kept already, so each chain
 	// is climbed once and a cycle cannot loop.
 	walked := make([]bool, len(s.Jobs))

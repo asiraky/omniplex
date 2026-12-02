@@ -3,12 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { ThreadMeta } from "~/protocol";
 import {
   childStatus,
-  delegatedWork,
   descendants,
   needsYouUnder,
   rowMarks,
   sidebarThreads,
-  stripLabel,
   threadTree,
 } from "./threadTree";
 
@@ -80,38 +78,27 @@ describe("rowMarks", () => {
     expect([...rowMarks(tree, "p").childActive]).toEqual([]);
   });
 
-  it("marks rows with a descendant that needs the user", () => {
-    expect([...rowMarks(tree, null).childNeedsYou]).toEqual(["p"]);
-  });
-
   it("counts a failed turn only once the thread has stopped, and until its failure is read", () => {
     const failing = { parentId: "p", turnFailed: true, failSeq: 5, lastViewedSeq: 2 };
     const failed = threadTree([t("p"), t("c", failing)]);
-    expect([...rowMarks(failed, null).childNeedsYou]).toEqual(["p"]);
+    expect([...needsYouUnder(failed, "p")].map((x) => x.id)).toEqual(["c"]);
     const retrying = threadTree([t("p"), t("c", { ...failing, attention: "working" })]);
-    expect([...rowMarks(retrying, null).childNeedsYou]).toEqual([]);
+    expect([...needsYouUnder(retrying, "p")]).toEqual([]);
     // The same episode, still failing, after someone has looked.
     const seen = threadTree([t("p"), t("c", { ...failing, lastViewedSeq: 7 })]);
-    expect([...rowMarks(seen, null).childNeedsYou]).toEqual([]);
+    expect([...needsYouUnder(seen, "p")]).toEqual([]);
   });
 
-  it("marks a row whose delegated thread asked for the user, even while it works, until that is read", () => {
+  it("counts a delegated thread that asked for the user, even while it works, until that is read", () => {
     const asking = { parentId: "p", attention: "working" as const, askSeq: 5, lastViewedSeq: 2 };
-    expect([...rowMarks(threadTree([t("p"), t("c", asking)]), null).childNeedsYou]).toEqual(["p"]);
+    expect([...needsYouUnder(threadTree([t("p"), t("c", asking)]), "p")].map((x) => x.id)).toEqual(["c"]);
     const seen = threadTree([t("p"), t("c", { ...asking, lastViewedSeq: 5 })]);
-    expect([...rowMarks(seen, null).childNeedsYou]).toEqual([]);
-  });
-
-  it("marks a row whose delegated thread still works; one waiting on the user is not working", () => {
-    expect([...rowMarks(tree, null).childBusy]).toEqual(["q"]);
-    const both = threadTree([t("p"), t("c", { parentId: "p", attention: "working" }), t("d", { parentId: "p", attention: "needs_answer" })]);
-    expect([...rowMarks(both, null).childBusy]).toEqual(["p"]);
-    expect([...rowMarks(both, null).childNeedsYou]).toEqual(["p"]);
+    expect([...needsYouUnder(seen, "p")]).toEqual([]);
   });
 
   it("does not count a closed thread whose last turn failed", () => {
     const closed = threadTree([t("p"), t("c", { parentId: "p", turnFailed: true, attention: "closed" })]);
-    expect([...rowMarks(closed, null).childNeedsYou]).toEqual([]);
+    expect([...needsYouUnder(closed, "p")]).toEqual([]);
   });
 });
 
@@ -131,34 +118,6 @@ describe("needsYouUnder", () => {
     const tree = threadTree([t("p"), t("c", { parentId: "p", attention: "needs_permission" })]);
     expect(needsYouUnder(tree, "c")).toEqual([]);
     expect(needsYouUnder(tree, null)).toEqual([]);
-  });
-});
-
-describe("delegatedWork", () => {
-  it("counts live descendants and lists the ones that need you, each once", () => {
-    const tree = threadTree([
-      t("p"),
-      t("a", { parentId: "p", attention: "working" }),
-      t("b", { parentId: "a", attention: "background" }),
-      t("c", { parentId: "p", attention: "needs_permission" }),
-      t("d", { parentId: "p" }),
-      t("e", { parentId: "p", attention: "failed" }),
-      t("f", { parentId: "a", attention: "needs_answer" }),
-    ]);
-    const work = delegatedWork(tree, "p");
-    expect(work.live).toBe(2);
-    // Parent before child, as the jobs panel lists them.
-    expect(ids(work.needsYou)).toEqual(["f", "c", "e"]);
-    expect(delegatedWork(tree, null)).toEqual({ live: 0, needsYou: [] });
-  });
-});
-
-describe("stripLabel", () => {
-  it("puts what needs the user first, then jobs, then working threads", () => {
-    expect(stripLabel("2 agents", { live: 1, needsYou: 0 })).toBe("2 agents, 1 thread");
-    expect(stripLabel("", { live: 2, needsYou: 1 })).toBe("1 thread needs you, 2 threads");
-    expect(stripLabel("1 agent", { live: 0, needsYou: 3 })).toBe("3 threads need you, 1 agent");
-    expect(stripLabel("", { live: 0, needsYou: 0 })).toBe("");
   });
 });
 

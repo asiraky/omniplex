@@ -539,6 +539,10 @@ type session struct {
 	// filled; a session runs few enough subagents that it is never worth
 	// pruning, and the same goes for the other per-thread and per-turn maps.
 	children map[string]*child
+	// commands are the command executions started and not yet completed,
+	// by item id; one that outlives its turn is a shell job. See
+	// commands.go.
+	commands map[string]*runningCommand
 	// pending holds what a thread not yet known to be a child did before the
 	// spawn item naming it completed: codex can start, and even finish, the
 	// child's turn first, and stopping or settling it needs that turn.
@@ -1648,6 +1652,9 @@ func (s *session) handleNotification(method string, params json.RawMessage) {
 			return
 		}
 
+		// What the turn left running carries on in the background.
+		s.backgroundCommands(nil)
+
 		// The ref is the id the completion names, which is the one turn/start
 		// or review/start answered with and the one thread/revert takes. A
 		// review runs under a second id (see runningTurnID) that is not kept.
@@ -1937,6 +1944,12 @@ type codexItem struct {
 	Cwd              string `json:"cwd"`
 	AggregatedOutput string `json:"aggregatedOutput"`
 	ExitCode         *int   `json:"exitCode"`
+	// ProcessID names the unified-exec process behind the command, which
+	// is what can outlive the turn (commands.go).
+	ProcessID      string `json:"processId"`
+	CommandActions []struct {
+		Command string `json:"command"`
+	} `json:"commandActions"`
 
 	// fileChange
 	Changes []codexChange `json:"changes"`
@@ -2156,6 +2169,7 @@ func (s *session) handleItem(method, turn string, owner *child, params json.RawM
 
 	case "commandExecution":
 		if !completed {
+			s.commandStarted(owner, it)
 			s.emit(proto.Emit(proto.ToolCallStarted, proto.ToolCallStartedPayload{
 				TurnID: turn, ToolCallID: it.ID, Kind: proto.KindExecute,
 				Title: toolTitle(it), Status: proto.StatusInProgress,
@@ -2175,6 +2189,9 @@ func (s *session) handleItem(method, turn string, owner *child, params json.RawM
 		s.emit(proto.Emit(proto.ToolCallUpdated, proto.ToolCallUpdatedPayload{
 			ToolCallID: it.ID, Status: status, Content: content, ParentToolCallID: parent,
 		}))
+		if row, ok := s.commandCompleted(it); ok {
+			s.emit(proto.Emit(proto.JobFinished, row))
+		}
 
 	case "fileChange":
 		kind, title, content := fileChangeCall(it.Changes)

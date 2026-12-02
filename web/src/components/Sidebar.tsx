@@ -13,6 +13,7 @@ import {
   SquareTerminalIcon,
 } from "lucide-react";
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -64,9 +65,12 @@ import { useIsDesktop } from "~/useMediaQuery";
 import { useShortcut, useShowShortcuts } from "~/useShortcuts";
 import { Wordmark } from "./Logo";
 import { AgentRow, type AgentAction } from "./sidebar/AgentRow";
+import { ChildRows } from "./sidebar/ChildRows";
 import { ProjectGroup } from "./sidebar/ProjectGroup";
 import { SortableRows, type RowDrag } from "./sidebar/SortableRows";
+import { NO_ROW_WORK, useRowWork } from "./sidebar/rowWork";
 import { ThreadRow } from "./sidebar/ThreadRow";
+import { useStoredKeys, withKey } from "./sidebar/useStoredKeys";
 
 // How long a row takes to fold away once it has left the list. Kept in step
 // with the duration on the row itself.
@@ -333,8 +337,9 @@ function ThreadList({
   // reorders, so the row still leaves from exactly where it stood. It is the
   // same cut the thread shortcuts walk.
   const sections = sidebarSections(rows, projects, projectView, agents);
-  // Which rows hold the open thread, one that needs the user, or one still
-  // working, among the threads they delegated: worked out once here.
+  // Which rows hold the open thread among the threads they delegated, and
+  // what each row's subtree is doing: worked out once here, each row's kept
+  // by identity while it is unchanged, so the memoised rows skip the render.
   const tree = useMemo(() => threadTree(rows), [rows]);
   const marks = useMemo(() => rowMarks(tree, activeId), [tree, activeId]);
   // The thread being read, which has nothing new to announce. Covered, that
@@ -344,6 +349,13 @@ function ThreadList({
   const reading =
     !!activeThread && (!covered || caughtUp(seen, activeThread.id, activeThread.headSeq));
   const readingId = reading ? activeId : null;
+  const work = useRowWork(tree);
+  // Which parents have their children disclosure open, on this device.
+  const [kidsOpen, setKidsOpen] = useStoredKeys("omniplex.sidebarKidsOpen");
+  const toggleKids = useCallback(
+    (id: string) => setKidsOpen((keys) => withKey(keys, id, !keys.has(id))),
+    [setKidsOpen],
+  );
   // The threads with rows of their own: not a delegate under a listed
   // parent, and not an agent's, which is listed through the agent.
   const listed = useMemo(() => sidebarThreads(rows, tree).filter((t) => !t.agentId), [rows, tree]);
@@ -392,32 +404,48 @@ function ThreadList({
     );
   }
 
-  const row = (s: ThreadMeta, showProject: boolean, drag: RowDrag | undefined) => (
-    <ThreadRow
-      key={s.id}
-      s={s}
-      showProject={showProject}
-      active={s.id === activeId}
-      reading={s.id === readingId}
-      childActive={marks.childActive.has(s.id)}
-      childNeedsYou={marks.childNeedsYou.has(s.id)}
-      childBusy={marks.childBusy.has(s.id)}
-      leaving={exiting?.id === s.id}
-      going={deleting?.id === s.id}
-      reordering={reordering}
-      drag={drag}
-      accentOf={accentOf}
-      projectName={projectName}
-      onSelect={onSelect}
-      onSetPinned={onSetPinned}
-      onSetUnread={onSetUnread}
-      onRename={onRename}
-      onCopyLink={onCopyLink}
-      onDelete={ask}
-      onDropFiles={onDropFiles}
-      jumpHint={jumps.get(s.id)}
-    />
-  );
+  // A parent row, and under it its children disclosure while that is open.
+  const row = (s: ThreadMeta, showProject: boolean, drag: RowDrag | undefined) => {
+    const w = work.get(s.id) ?? NO_ROW_WORK;
+    const open = kidsOpen.has(s.id);
+    return (
+      <Fragment key={s.id}>
+        <ThreadRow
+          s={s}
+          showProject={showProject}
+          active={s.id === activeId}
+          reading={s.id === readingId}
+          childActive={marks.childActive.has(s.id)}
+          work={w}
+          kidsOpen={open}
+          onToggleKids={toggleKids}
+          leaving={exiting?.id === s.id}
+          going={deleting?.id === s.id}
+          reordering={reordering}
+          drag={drag}
+          accentOf={accentOf}
+          projectName={projectName}
+          onSelect={onSelect}
+          onSetPinned={onSetPinned}
+          onSetUnread={onSetUnread}
+          onRename={onRename}
+          onCopyLink={onCopyLink}
+          onDelete={ask}
+          onDropFiles={onDropFiles}
+          jumpHint={jumps.get(s.id)}
+        />
+        {/* Put away in reorder mode with the caret, so a row moves as one. */}
+        {open && w.kids.length > 0 && !reordering && exiting?.id !== s.id && (
+          <ChildRows
+            kids={w.kids}
+            done={w.done}
+            activeId={w.kids.some((k) => k.thread.id === activeId) ? activeId : null}
+            onSelect={onSelect}
+          />
+        )}
+      </Fragment>
+    );
+  };
 
   // A drag reorders among the rows it can see, so each run of rows is its own
   // sortable list: Pinned, then the rest whole when flat, or one group's rows
@@ -439,8 +467,7 @@ function ThreadList({
       // Delegated threads have no rows, so the agent's stands for them.
       active={agentActive(a)}
       reading={agentActive(a) && (!covered || reading)}
-      childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
-      childBusy={!!a.threadId && marks.childBusy.has(a.threadId)}
+      work={(a.threadId && work.get(a.threadId)) || NO_ROW_WORK}
       reordering={reordering}
       drag={drag}
       accentOf={accentOf}

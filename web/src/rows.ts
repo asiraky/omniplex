@@ -49,10 +49,13 @@ export type Row =
   // A batch of subagent spawns, pinned where the first one happened. Never
   // folded: the work is still running beside the conversation after the turn
   // that started it is over, so the card has to stay where it can be seen.
-  // `recap` marks the copy a finished turn shows again under its answer: every
-  // spawn from the turn, across all its batches, so the agents it started are
-  // in view without scrolling back up to where they were started.
-  | { kind: "jobs"; id: string; items: Item[]; recap?: true }
+  | { kind: "jobs"; id: string; items: Item[] }
+  // A batch of calls that started work in the background — shells, monitors,
+  // delegated threads — pinned where the first one happened, never folded,
+  // for the same reason as a spawn batch. Each settles to one line when its
+  // work ends, and that line stays: it is where the transcript says how the
+  // work it started went.
+  | { kind: "work"; id: string; work: WorkKind; items: Item[] }
   // Artefacts the agent showed. Never folded: they are what the turn was
   // for. A finished turn shows one per artefact however many times it was
   // shown: pages shown inline sit above its answer, as the visual reply the
@@ -139,7 +142,52 @@ function spawnBatch(items: Item[], i: number): Item[] {
   return items.slice(i, j);
 }
 
-export function buildRows(items: Item[], turns: Turn[], phase: string, artefacts: readonly Artefact[] = []): Row[] {
+/** What a call started in the background, for the card that follows it. */
+export type WorkKind = "shell" | "monitor" | "delegate";
+
+/** The calls the thread's jobs say started a shell or a monitor, by call id:
+    `job.toolCallId`. The link that holds for every harness, Codex's commands
+    that outlive their turn included. */
+export type BackgroundCalls = ReadonlyMap<string, "shell" | "monitor">;
+
+const NO_CALLS: BackgroundCalls = new Map();
+
+// Claude names the tool mcp__omniplex__delegate_task, Codex omniplex/delegate_task.
+const DELEGATE = /(^|__|\/)delegate_task$/;
+
+/**
+ * The background work a tool call started, if it started any: a shell or a
+ * monitor (its job names the call, or the call says so itself before the job
+ * lands), or a delegated thread.
+ */
+export function workKind(item: Item, calls: BackgroundCalls = NO_CALLS): WorkKind | undefined {
+  if (item.kind !== "tool") return undefined;
+  const job = calls.get(item.id);
+  if (job) return job;
+  const title = item.title ?? "";
+  if (DELEGATE.test(title)) return "delegate";
+  // Claude's: what the job is classified by, and what the call asked for.
+  if (title === "Monitor") return "monitor";
+  if (item.toolKind === "execute" && (item.input as { run_in_background?: unknown } | undefined)?.run_in_background === true)
+    return "shell";
+  return undefined;
+}
+
+// Consecutive calls starting `i` that started the same kind of work become
+// one card, anchored to the first.
+function workBatch(items: Item[], i: number, kind: WorkKind, calls: BackgroundCalls): Item[] {
+  let j = i;
+  while (j < items.length && workKind(items[j], calls) === kind) j++;
+  return items.slice(i, j);
+}
+
+export function buildRows(
+  items: Item[],
+  turns: Turn[],
+  phase: string,
+  artefacts: readonly Artefact[] = [],
+  calls: BackgroundCalls = NO_CALLS,
+): Row[] {
   const turnById = new Map(turns.map((t) => [t.id, t]));
   const artefactById = new Map(artefacts.map((a) => [a.id, a]));
   // A turn this projection has never heard of cannot be shown to be over, so
@@ -179,7 +227,6 @@ export function buildRows(items: Item[], turns: Turn[], phase: string, artefacts
       let folds = 0;
       const produced: Item[] = [];
       const decidedAfter: Item[] = [];
-      const spawns = segment.filter(isSpawn);
       const flush = () => {
         if (hidden.length > 0)
           rows.push({
@@ -231,6 +278,15 @@ export function buildRows(items: Item[], turns: Turn[], phase: string, artefacts
           k += batch.length - 1;
           continue;
         }
+        // So does a batch of background work.
+        const work = workKind(it, calls);
+        if (work) {
+          flush();
+          const batch = workBatch(segment, k, work, calls);
+          rows.push({ kind: "work", id: `work:${batch[0].id}`, work, items: batch });
+          k += batch.length - 1;
+          continue;
+        }
         hidden.push(it);
       }
       flush();
@@ -240,8 +296,6 @@ export function buildRows(items: Item[], turns: Turn[], phase: string, artefacts
       for (const it of shown) (drawsInline(it, artefactById.get(it.artefactId ?? "")) ? inline : cards).push(it);
       if (inline.length > 0) rows.push({ kind: "artefacts", id: `artefacts:${inline[0].id}`, items: inline });
       if (answer) rows.push({ kind: "item", item: answer });
-      if (answer && spawns.length > 0)
-        rows.push({ kind: "jobs", id: `jobs-recap:${spawns[0].id}`, items: spawns, recap: true });
       for (const it of decidedAfter) rows.push({ kind: "item", item: it });
       if (cards.length > 0) rows.push({ kind: "artefacts", id: `artefacts:${cards[0].id}`, items: cards });
       i = j;
@@ -253,6 +307,13 @@ export function buildRows(items: Item[], turns: Turn[], phase: string, artefacts
     if (isSpawn(item)) {
       const batch = spawnBatch(visible, i);
       rows.push({ kind: "jobs", id: `jobs:${batch[0].id}`, items: batch });
+      i += batch.length;
+      continue;
+    }
+    const work = workKind(item, calls);
+    if (work) {
+      const batch = workBatch(visible, i, work, calls);
+      rows.push({ kind: "work", id: `work:${batch[0].id}`, work, items: batch });
       i += batch.length;
       continue;
     }
@@ -269,6 +330,7 @@ export function buildRows(items: Item[], turns: Turn[], phase: string, artefacts
         j < visible.length &&
         visible[j].kind === "tool" &&
         !isSpawn(visible[j]) &&
+        !workKind(visible[j], calls) &&
         !doneTurn(visible[j].turnId)
       )
         j++;
@@ -308,7 +370,9 @@ function sameRow(a: Row, b: Row): boolean {
         sameItems(a.items, b.items)
       );
     case "jobs":
-      return b.kind === "jobs" && a.recap === b.recap && sameItems(a.items, b.items);
+      return b.kind === "jobs" && sameItems(a.items, b.items);
+    case "work":
+      return b.kind === "work" && a.work === b.work && sameItems(a.items, b.items);
     case "artefacts":
       return b.kind === a.kind && sameItems(a.items, b.items);
     case "send":

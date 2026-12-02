@@ -87,6 +87,21 @@ describe("liveActivity", () => {
     expect(a?.foldedCall).toBeUndefined();
   });
 
+  it("names a running call that a background shell was started after", () => {
+    const build = tool("in_progress");
+    const bg: Item = { ...tool("completed"), id: "bg" };
+    expect(liveActivity([prompt(), build, bg], turns, "turn", false)).toMatchObject({ foldedCall: undefined });
+    expect(liveActivity([prompt(), build, bg], turns, "turn", false, new Map([["bg", "shell"]]))).toMatchObject({
+      state: "working",
+      foldedCall: build,
+    });
+  });
+
+  it("leaves a running delegate_task call to its own card", () => {
+    const d: Item = { ...tool("in_progress"), toolKind: "other", title: "mcp__omniplex__delegate_task" };
+    expect(liveActivity([prompt(), d, said("Delegated")], turns, "turn", false)?.foldedCall).toBeUndefined();
+  });
+
   it("is thinking once the newest call has finished", () => {
     expect(liveActivity([prompt(), tool("completed")], turns, "turn", false)?.state).toBe("thinking");
   });

@@ -35,6 +35,16 @@ type conn struct {
 
 	wmu sync.Mutex
 
+	// listMu serialises reading the thread list and sending it, so a row
+	// read before another can never be sent after it. welcomed is set once
+	// the welcome has carried the whole list: changes before then are in it,
+	// and a delta sent ahead of it would land on the list of the previous
+	// connection. listSub is this connection's subscription to the list's
+	// changes. Guarded by listMu.
+	listMu   sync.Mutex
+	welcomed bool
+	listSub  string
+
 	amu      sync.Mutex
 	attached map[string]context.CancelFunc
 
@@ -63,16 +73,19 @@ func (s *Server) handleWS(ws *websocket.Conn, ctx context.Context, deviceID stri
 	defer c.detachAll()
 	defer c.cancelFlows()
 
+	// Thread-list changes push the rows that changed. Subscribed before the
+	// hello can arrive, and before the socket is registered, so nothing
+	// changes unheard between the welcome's read and the first delta.
+	listID, listCh := s.mgr.SubscribeListChanges()
+	defer s.mgr.UnsubscribeList(listID)
+	c.listSub = listID
+
 	// Authorisation is checked once, at upgrade. A socket therefore outlives
 	// the credential that opened it unless something closes it, which is what
 	// this registration is for: revoking a stolen device has to cut the
 	// connection it already holds, not merely refuse the next one.
 	s.register(c)
 	defer s.unregister(c)
-
-	// Thread-list changes push a fresh welcome-shaped frame.
-	listID, listCh := s.mgr.SubscribeList()
-	defer s.mgr.UnsubscribeList(listID)
 
 	// Harness changes push the harness list on its own. A model catalogue is
 	// read from the harness in the background, so it can land seconds after
@@ -105,7 +118,7 @@ func (s *Server) handleWS(ws *websocket.Conn, ctx context.Context, deviceID stri
 			case <-ctx.Done():
 				return
 			case <-listCh:
-				c.sendThreads()
+				c.sendListChanges()
 			case <-harnessCh:
 				c.send(serverFrame{Type: "harnesses", Harnesses: s.mgr.Harnesses(ctx)})
 			case <-projectsCh:
@@ -138,9 +151,15 @@ func (s *Server) handleWS(ws *websocket.Conn, ctx context.Context, deviceID stri
 func (c *conn) dispatch(f clientFrame) {
 	switch f.Type {
 	case "hello":
+		c.listMu.Lock()
+		defer c.listMu.Unlock()
+		// Whatever changed before this read is in it; whatever changes after
+		// is marked again and goes out as a delta behind the welcome.
+		c.srv.mgr.TakeListChanges(c.listSub)
 		threads, _ := c.srv.mgr.List(c.ctx)
 		projects, _ := c.srv.mgr.Projects(c.ctx)
 		agents, _ := c.srv.mgr.Agents(c.ctx)
+		c.welcomed = true
 		c.send(serverFrame{
 			Type:      "welcome",
 			ServerID:  c.srv.id,
@@ -174,12 +193,39 @@ func (c *conn) dispatch(f clientFrame) {
 	}
 }
 
-func (c *conn) sendThreads() {
-	threads, err := c.srv.mgr.List(c.ctx)
-	if err != nil {
+// sendListChanges sends the rows that changed since the last list frame, in
+// one "threads_delta" frame: an upsert for a row that is there, a remove for
+// one that is gone. When the manager could not keep the ids it sends the
+// whole list instead, as a "threads" frame. Only this connection's list
+// goroutine calls it, so its frames go out in the order they were read.
+func (c *conn) sendListChanges() {
+	c.listMu.Lock()
+	defer c.listMu.Unlock()
+	if !c.welcomed {
+		return // the welcome reads them all
+	}
+	ids, all := c.srv.mgr.TakeListChanges(c.listSub)
+	if all {
+		threads, err := c.srv.mgr.List(c.ctx)
+		if err != nil {
+			return
+		}
+		c.send(serverFrame{Type: "threads", Threads: threads})
 		return
 	}
-	c.send(serverFrame{Type: "threads", Threads: threads})
+	ops := make([]listOp, 0, len(ids))
+	for _, id := range ids {
+		row, err := c.srv.mgr.Row(c.ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			ops = append(ops, listOp{Op: "remove", ID: id})
+		case err == nil:
+			ops = append(ops, listOp{Op: "upsert", Thread: &row})
+		}
+	}
+	if len(ops) > 0 {
+		c.send(serverFrame{Type: "threads_delta", Ops: ops})
+	}
 }
 
 func (c *conn) sendProjects() {
@@ -371,6 +417,27 @@ const rewindCommandTimeout = 5 * time.Minute
 // a new one; a slow harness start alone can take a minute or more.
 const restartCommandTimeout = 5 * time.Minute
 
+// closeChildTimeout bounds a close_child teardown, which runs on after the
+// command is acked: waiting on a worktree being made, then on each cleanup.
+const closeChildTimeout = 10 * time.Minute
+
+// delegated is the delegated thread a command's args name: one with a
+// parent, as a parent's view of its work shows it.
+func (s *Server) delegated(ctx context.Context, args json.RawMessage) (store.ThreadMeta, error) {
+	var a threadArgs
+	if err := json.Unmarshal(args, &a); err != nil {
+		return store.ThreadMeta{}, err
+	}
+	meta, err := s.store.Thread(ctx, a.ThreadID)
+	if err != nil {
+		return meta, err
+	}
+	if meta.ParentID == "" {
+		return meta, fmt.Errorf("thread %s was not delegated by another thread", a.ThreadID)
+	}
+	return meta, nil
+}
+
 func timeoutFor(command string) time.Duration {
 	switch command {
 	case "stage_skills", "stage_update":
@@ -561,7 +628,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		if _, err := actor.PromptWith(ctx, a.Text, nil, proto.DeliveryDefault, proto.OriginHuman, f.CommandID); err != nil {
 			return map[string]any{"threadId": actor.ID, "promptError": err.Error()}, nil
 		}
-		c.srv.mgr.NotifyList()
+		c.srv.mgr.NotifyThread(actor.ID)
 		return map[string]any{"threadId": actor.ID}, nil
 
 	case "prompt", "schedule_prompt":
@@ -600,14 +667,14 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			c.srv.mgr.NotifyList()
+			c.srv.mgr.NotifyThread(a.ThreadID)
 			return map[string]any{"scheduleId": a.ID}, nil
 		}
 		res, err := actor.PromptWith(ctx, a.Text, images, a.Delivery, proto.OriginHuman, f.CommandID)
 		if err != nil {
 			return nil, err
 		}
-		c.srv.mgr.NotifyList()
+		c.srv.mgr.NotifyThread(a.ThreadID)
 		return promptResult(res), nil
 
 	case "cancel_schedule", "send_schedule":
@@ -626,7 +693,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		if err := actor.ScheduleAction(ctx, f.Command, a.ID, a.Revision); err != nil {
 			return nil, err
 		}
-		c.srv.mgr.NotifyList()
+		c.srv.mgr.NotifyThread(a.ThreadID)
 		return nil, nil
 	case "dequeue_prompt":
 		var a struct {
@@ -687,7 +754,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.srv.mgr.NotifyList()
+		c.srv.mgr.NotifyThread(a.ThreadID)
 		return promptResult(res), nil
 
 	case "resume_queue":
@@ -717,7 +784,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.srv.mgr.NotifyList()
+		c.srv.mgr.NotifyThread(a.ThreadID)
 		return map[string]any{"turnId": turnID}, nil
 
 	case "cancel":
@@ -738,6 +805,51 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"status": "cancelling"}, nil
+
+	case "interrupt_child":
+		// What the parent's own thread_interrupt does: the child and all it
+		// delegated stop, and none of it is news, so the parent is not woken
+		// with a stopped result and stops waiting on it. Unlike "cancel", a
+		// child's own stop button, which leaves it owed.
+		meta, err := c.srv.delegated(ctx, f.Args)
+		if err != nil {
+			return nil, err
+		}
+		n, err := c.srv.stopTree(ctx, meta.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "stopped", "descendants": n}, nil
+
+	case "close_child":
+		// What the parent's own thread_close does. A teardown can wait
+		// minutes on a worktree being made, so it is accepted once the tree
+		// is stopped and runs on; the list shows it cleaning, then closed.
+		meta, err := c.srv.delegated(ctx, f.Args)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := c.srv.stopTree(ctx, meta.ID); err != nil {
+			return nil, err
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), closeChildTimeout)
+			defer cancel()
+			if _, err := c.srv.closeTree(ctx, meta); err != nil {
+				c.srv.logf("close delegated thread %s: %v", meta.ID, err)
+			}
+		}()
+		return map[string]any{"status": "closing"}, nil
+
+	case "ack_work":
+		var a markViewedArgs
+		if err := json.Unmarshal(f.Args, &a); err != nil {
+			return nil, err
+		}
+		if err := c.srv.mgr.AckWork(ctx, a.ThreadID, a.Seq); err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "acked"}, nil
 
 	case "stop_job":
 		var a jobArgs
@@ -762,11 +874,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		text, next, done, err := actor.JobOutput(ctx, a.JobID, a.Offset)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"text": text, "offset": next, "done": done}, nil
+		return actor.JobOutput(ctx, a.JobID, a.Offset)
 
 	case "set_mode":
 		var a setModeArgs

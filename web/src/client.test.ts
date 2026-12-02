@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { emptyState } from "./apply";
-import { Client, CommandTimeout, type ClientEvents, type ConnectionStatus } from "./client";
+import { Client, CommandTimeout, fetchWork, fetchWorkHistory, type ClientEvents, type ConnectionStatus } from "./client";
 import type { Event, Job, ThreadState, TurnStatus } from "./protocol";
 
 // A socket the test opens and closes by hand, recording what the client sends.
@@ -550,19 +550,21 @@ describe("loading older items", () => {
     const { client, published } = attached({
       itemsBefore: 5,
       jobs: [job("j2", { status: "running", activity: "live" })],
-      jobsBefore: 3,
+      historyCount: 3,
     });
     serve({
       items: [{ id: "c1", kind: "tool" }],
       itemsBefore: 0,
-      jobs: [job("j1"), job("j2", { activity: "stale" })],
+      jobs: [job("j1"), job("j0", { status: "running" }), job("j2", { activity: "stale" })],
     });
     const next = await client.loadOlder();
     expect(next?.jobs.map((j) => [j.id, j.activity])).toEqual([
       ["j1", undefined],
+      ["j0", undefined],
       ["j2", "live"],
     ]);
-    expect(next?.jobsBefore).toBe(2);
+    // Only a finished job came out of the history.
+    expect(next?.historyCount).toBe(2);
     expect(published).toHaveLength(1);
   });
 });
@@ -666,27 +668,26 @@ describe("search", () => {
   });
 });
 
-describe("loading all jobs", () => {
+describe("refreshing the live jobs", () => {
   it("takes the server's list, prefers the client's copies, keeps jobs it did not list", async () => {
     const { client, published } = attached({
       jobs: [job("j2", { status: "running", activity: "live" }), job("j9", { status: "running" })],
-      jobsBefore: 2,
+      historyCount: 2,
     });
     const fetch = serve({ jobs: [job("j1"), job("j2", { activity: "stale" }), job("j3")] });
-    const next = await client.loadAllJobs();
-    expect(String(fetch.mock.calls[0][0])).toBe("/api/threads/a/jobs");
+    const next = await client.refreshJobs();
+    expect(String(fetch.mock.calls[0][0])).toBe("/api/threads/a/work");
     expect(next?.jobs.map((j) => [j.id, j.activity])).toEqual([
       ["j1", undefined],
       ["j2", "live"],
       ["j3", undefined],
       ["j9", undefined],
     ]);
-    expect(next?.jobsBefore).toBe(0);
     expect(published).toEqual([next]);
   });
 
   it("fetches the list when a job it does not hold comes back to life", async () => {
-    const { frame, published } = attached({ jobs: [job("j9", { status: "running" })], jobsBefore: 2 });
+    const { frame, published } = attached({ jobs: [job("j9", { status: "running" })], historyCount: 2 });
     const fetch = serve({ jobs: [job("old", { status: "running", name: "reopened" }), job("j9", { status: "running" })] });
     const row = (seq: number, payload: Record<string, unknown>) => ({ threadId: "a", seq, timestamp: 0, type: "job.updated", payload });
     // Activity alone, or a finish, is history the list can wait for.
@@ -700,7 +701,7 @@ describe("loading all jobs", () => {
   });
 
   it("keeps a row for an unheld job that lands while the list is on its way", async () => {
-    const { frame, published } = attached({ jobs: [], jobsBefore: 2 });
+    const { frame, published } = attached({ jobs: [], historyCount: 2 });
     let answer!: (r: Response) => void;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
     const row = (seq: number, payload: Record<string, unknown>) => ({ threadId: "a", seq, timestamp: 0, type: "job.updated", payload });
@@ -709,21 +710,20 @@ describe("loading all jobs", () => {
     frame({ type: "event", threadId: "a", event: row(2, { jobId: "old", status: "completed" }) });
 
     answer(new Response(JSON.stringify({ jobs: [job("old", { status: "running", name: "reopened" })] })));
-    await vi.waitFor(() => expect(published.at(-1)?.jobsBefore).toBe(0));
-    expect(published.at(-1)?.jobs.map((j) => [j.name, j.status])).toEqual([["reopened", "completed"]]);
+    await vi.waitFor(() => expect(published.at(-1)?.jobs.map((j) => [j.name, j.status])).toEqual([["reopened", "completed"]]));
   });
 
   it("drops the fetch and its held rows when the thread is left", async () => {
-    const { client, frame, published } = attached({ jobs: [], jobsBefore: 2 });
+    const { client, frame, published } = attached({ jobs: [], historyCount: 2 });
     let answer!: (r: Response) => void;
     const jobsList = new Promise<Response>((resolve) => (answer = resolve));
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
-        String(input).endsWith("/jobs") ? jobsList : new Response(JSON.stringify({ ...emptyState("b"), jobsBefore: 2 })),
+        String(input).endsWith("/work") ? jobsList : new Response(JSON.stringify({ ...emptyState("b"), historyCount: 2 })),
       ),
     );
-    const request = client.loadAllJobs();
+    const request = client.refreshJobs();
 
     // Over to b, where a row for a job b does not hold lands, and straight
     // back to a from the cache, before a's list arrives.
@@ -739,10 +739,10 @@ describe("loading all jobs", () => {
   });
 
   it("resolves null and publishes nothing when the fetch fails", async () => {
-    const { client, published } = attached({ jobsBefore: 2 });
+    const { client, published } = attached({ historyCount: 2 });
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 500 })));
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await client.loadAllJobs()).toBeNull();
+    expect(await client.refreshJobs()).toBeNull();
     expect(published).toHaveLength(0);
   });
 });
@@ -1060,5 +1060,55 @@ describe("live events", () => {
     latest().reply({ type: "synchronized", threadId: "b", seq: 9 });
     event(4);
     expect(onLiveEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("thread list deltas", () => {
+  it("hands a delta's ops on, and skips an empty one", () => {
+    const seen: unknown[] = [];
+    const { s } = live({ onThreadsDelta: (ops) => seen.push(ops) });
+    const ops = [{ op: "remove", id: "a" }];
+    s.reply({ type: "threads_delta", ops });
+    s.reply({ type: "threads_delta", ops: [] });
+    expect(seen).toEqual([ops]);
+  });
+});
+
+describe("work commands", () => {
+  it("sends each as a command and resolves with its ack", async () => {
+    const { c, s } = live();
+    const sent = [c.ackWork("t1", 42), c.interruptChild("t2"), c.closeChild("t3")];
+    const frames = commandFrames(s);
+    expect(frames.map((f) => [f.command, f.args])).toEqual([
+      ["ack_work", { threadId: "t1", seq: 42 }],
+      ["interrupt_child", { threadId: "t2" }],
+      ["close_child", { threadId: "t3" }],
+    ]);
+    frames.forEach((f, i) => s.reply({ type: "ack", commandId: f.commandId, result: { n: i } }));
+    expect(await Promise.all(sent)).toEqual([{ n: 0 }, { n: 1 }, { n: 2 }]);
+  });
+});
+
+describe("work fetchers", () => {
+  it("fills a sparse work payload with its empty defaults", async () => {
+    const fetch = serve({ jobs: [job("j1")] });
+    expect(await fetchWork("a/b")).toEqual({ jobs: [job("j1")], pending: [], historyCount: 0, lastViewedSeq: 0, workAckSeq: 0 });
+    expect(String(fetch.mock.calls[0][0])).toBe("/api/threads/a%2Fb/work");
+  });
+
+  it("asks for the newest page without a cursor, and an older one with it", async () => {
+    const fetch = serve({ turns: [{ turnId: "t1", jobs: [] }], nextBefore: 7 });
+    expect(await fetchWorkHistory("a")).toEqual({ turns: [{ turnId: "t1", jobs: [] }], nextBefore: 7 });
+    await fetchWorkHistory("a", 7);
+    expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual([
+      "/api/threads/a/work/history?limit=50",
+      "/api/threads/a/work/history?limit=50&before=7",
+    ]);
+  });
+
+  it("throws on a failed answer", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
+    await expect(fetchWork("a")).rejects.toThrow("404");
+    await expect(fetchWorkHistory("a")).rejects.toThrow("404");
   });
 });

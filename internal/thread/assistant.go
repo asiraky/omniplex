@@ -84,7 +84,7 @@ func (m *Manager) CreateAssistant(ctx context.Context, o AssistantOptions) (*Act
 	}
 	a := StartPending(m.store, reg.ad, meta, env, m.logf)
 	m.adopt(a)
-	m.notifyList()
+	m.notifyThread(meta.ID)
 	go m.startAssistant(meta, a)
 	return a, nil
 }
@@ -109,5 +109,5 @@ func (m *Manager) startAssistant(meta store.ThreadMeta, a *Actor) {
 		m.provisionFailed(meta.ID, a, fmt.Errorf("start harness: %w", err))
 		return
 	}
-	m.notifyList()
+	m.notifyThread(meta.ID)
 }

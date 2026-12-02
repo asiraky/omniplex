@@ -2152,36 +2152,136 @@ func TestJobOutputReadsInChunks(t *testing.T) {
 	actor, fa, _ := newTestActor(t)
 	ctx := context.Background()
 
-	out := filepath.Join(t.TempDir(), "job.out")
-	if err := os.WriteFile(out, []byte("hello world"), 0o644); err != nil {
+	path := filepath.Join(t.TempDir(), "job.out")
+	if err := os.WriteFile(path, []byte("hello world"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fa.thread().emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "sh", Kind: proto.JobShell, OutputFile: out}))
+	fa.thread().emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "sh", Kind: proto.JobShell, OutputFile: path}))
 	fa.thread().emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "nofile", Kind: proto.JobShell}))
 	waitFor(t, func() bool {
 		state, err := actor.State(ctx)
 		return err == nil && len(state.Jobs) == 2
 	})
 
-	text, next, done, err := actor.JobOutput(ctx, "sh", 0)
-	if err != nil || text != "hello world" || next != 11 || done {
-		t.Fatalf("running read = %q %d %v %v", text, next, done, err)
+	out, err := actor.JobOutput(ctx, "sh", 0)
+	if err != nil || out.Text != "hello world" || out.Offset != 11 || out.Done || out.Status != proto.JobRunning {
+		t.Fatalf("running read = %+v %v", out, err)
 	}
-	if _, _, _, err := actor.JobOutput(ctx, "nofile", 0); err == nil {
+	// A shell says nothing in the log while it writes; its file growing is
+	// the sign of life.
+	wrote := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, wrote, wrote); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := actor.JobOutput(ctx, "sh", 0); err != nil || out.LastActivityAt != wrote.UnixMilli() {
+		t.Fatalf("last activity = %d, want the output's last write %d", out.LastActivityAt, wrote.UnixMilli())
+	}
+	// A negative offset reads the file's tail, and the offset it hands back
+	// is the end, to poll on from. A tail longer than the file is the file.
+	if out, err := actor.JobOutput(ctx, "sh", -5); err != nil || out.Text != "world" || out.Offset != 11 {
+		t.Fatalf("tail read = %+v %v, want world to 11", out, err)
+	}
+	if out, err := actor.JobOutput(ctx, "sh", -100); err != nil || out.Text != "hello world" || out.Offset != 11 {
+		t.Fatalf("long tail read = %+v %v, want the whole file", out, err)
+	}
+	if _, err := actor.JobOutput(ctx, "nofile", 0); err == nil {
 		t.Fatal("a job with no output file was readable")
 	}
-	if _, _, _, err := actor.JobOutput(ctx, "missing", 0); err == nil {
+	if _, err := actor.JobOutput(ctx, "missing", 0); err == nil {
 		t.Fatal("an unknown job was readable")
 	}
 
-	fa.thread().emit(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "sh", Status: proto.JobCompleted}))
+	fa.thread().emit(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "sh", Status: proto.JobFailed}))
 	waitFor(t, func() bool {
 		state, err := actor.State(ctx)
 		return err == nil && proto.JobDone(state.Jobs[0].Status)
 	})
-	text, next, done, err = actor.JobOutput(ctx, "sh", next)
-	if err != nil || text != "" || next != 11 || !done {
-		t.Fatalf("finished read = %q %d %v %v", text, next, done, err)
+	out, err = actor.JobOutput(ctx, "sh", out.Offset)
+	if err != nil || out.Text != "" || out.Offset != 11 || !out.Done || out.Status != proto.JobFailed || out.FinishedAt == 0 {
+		t.Fatalf("finished read = %+v %v", out, err)
+	}
+}
+
+// A shell that only writes its file is busy, not quiet: the snapshot and
+// the work payload both read its activity off the file's last write, while
+// it runs. A finished job keeps the time it ended on.
+func TestWireStateReadsShellActivityOffItsFile(t *testing.T) {
+	actor, fa, _ := newTestActor(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	live, done := filepath.Join(dir, "live.out"), filepath.Join(dir, "done.out")
+	wrote := time.Now().Add(time.Hour)
+	for _, p := range []string{live, done} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, wrote, wrote); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fa.thread().emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "live", Kind: proto.JobShell, OutputFile: live}))
+	fa.thread().emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "done", Kind: proto.JobShell, OutputFile: done}))
+	fa.thread().emit(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "done", Status: proto.JobCompleted}))
+	waitFor(t, func() bool {
+		state, err := actor.State(ctx)
+		return err == nil && len(state.Jobs) == 2 && proto.JobDone(state.Jobs[1].Status)
+	})
+
+	activity := func(jobs []projection.Job) map[string]int64 {
+		out := map[string]int64{}
+		for _, j := range jobs {
+			out[j.ID] = j.LastActivityAt
+		}
+		return out
+	}
+	state, err := actor.WireState(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := actor.WorkNow(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]map[string]int64{"snapshot": activity(state.Jobs), "work": activity(work.Jobs)} {
+		if got["live"] != wrote.UnixMilli() {
+			t.Fatalf("%s: live activity = %d, want the file's last write %d", name, got["live"], wrote.UnixMilli())
+		}
+		if got["done"] >= wrote.UnixMilli() {
+			t.Fatalf("%s: finished activity = %d, want its own, before the file's write", name, got["done"])
+		}
+	}
+}
+
+// A shell with no output file (a Codex background terminal, a long Pi
+// shell) reads as its call's text, whole each time: the live tail while it
+// runs, the output once it is done.
+func TestJobOutputWithoutAFileIsItsCallsText(t *testing.T) {
+	actor, fa, _ := newTestActor(t)
+	ctx := context.Background()
+
+	fa.thread().emit(proto.Emit(proto.ToolCallStarted, proto.ToolCallStartedPayload{ToolCallID: "cmd", Title: "npm run dev", Status: "running"}))
+	fa.thread().emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "term", ToolCallID: "cmd", Kind: proto.JobShell, Status: proto.JobRunning}))
+	fa.thread().emit(proto.Emit(proto.ToolCallUpdated, proto.ToolCallUpdatedPayload{ToolCallID: "cmd", OutputDelta: "listening on 3000\n"}))
+	waitFor(t, func() bool {
+		s, err := actor.State(ctx)
+		return err == nil && len(s.Jobs) == 1 && len(s.Items) > 0 && s.Items[len(s.Items)-1].Tail != ""
+	})
+	out, err := actor.JobOutput(ctx, "term", 99)
+	if err != nil || !out.Replace || out.Text != "listening on 3000\n" || out.Offset != 0 || out.Done {
+		t.Fatalf("running read = %+v %v; want the tail, whole", out, err)
+	}
+
+	fa.thread().emit(proto.Emit(proto.ToolCallUpdated, proto.ToolCallUpdatedPayload{ToolCallID: "cmd", Status: "completed",
+		Content: []proto.ToolContent{{Type: "text", Text: "listening on 3000\nbye\n"}}}))
+	fa.thread().emit(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "term", Status: proto.JobCompleted}))
+	waitFor(t, func() bool {
+		s, err := actor.State(ctx)
+		return err == nil && proto.JobDone(s.Jobs[0].Status)
+	})
+	out, err = actor.JobOutput(ctx, "term", 0)
+	if err != nil || !out.Replace || out.Text != "listening on 3000\nbye\n" || !out.Done || out.Status != proto.JobCompleted {
+		t.Fatalf("finished read = %+v %v; want the call's output", out, err)
 	}
 }
 

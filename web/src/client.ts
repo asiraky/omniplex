@@ -4,6 +4,7 @@
 
 import { applyEvent, applyJobRow, dropsJobRow, emptyState, prependItems, revivesUnheldJob } from "./apply";
 import { checkBuild } from "./boot";
+import { jobDone } from "./lib/jobs";
 import type { ThreadSearchResult } from "./lib/threadFind";
 import type {
   Access,
@@ -16,9 +17,12 @@ import type {
   Project,
   QuotaStatus,
   ServerFrame,
+  ThreadDeltaOp,
   ThreadMeta,
   ThreadState,
   TurnStatus,
+  WorkHistoryPage,
+  WorkPayload,
 } from "./protocol";
 import { ThreadCache } from "./threadCache";
 
@@ -50,7 +54,10 @@ export class CommandTimeout extends Error {
 
 export interface ClientEvents {
   onStatus(status: ConnectionStatus): void;
+  /** The whole thread list: on welcome, and on the rare full resync. */
   onThreads(threads: ThreadMeta[]): void;
+  /** Rows of the list that changed since the last list frame, in order. */
+  onThreadsDelta?(ops: ThreadDeltaOp[]): void;
   onHarnesses(harnesses: HarnessMeta[]): void;
   onComposerItemsChanged(threadId: string): void;
   onProjects(projects: Project[]): void;
@@ -487,13 +494,14 @@ export class Client {
       // snapshot, so it can be fresher than the page's copy.
       const haveJobs = new Set(cur.jobs.map((j) => j.id));
       const added = (page.jobs ?? []).filter((j) => !haveJobs.has(j.id));
+      const finished = added.filter((j) => jobDone(j.status)).length;
       const next: ThreadState = {
         ...cur,
         items: prependItems(cur.items, page.items ?? []),
         itemsBefore: page.itemsBefore,
         // Older work, so it goes above what the snapshot carried.
         jobs: added.length ? [...added, ...cur.jobs] : cur.jobs,
-        jobsBefore: cur.jobsBefore ? Math.max(0, cur.jobsBefore - added.length) : cur.jobsBefore,
+        historyCount: cur.historyCount ? Math.max(0, cur.historyCount - finished) : cur.historyCount,
       };
       this.state = next;
       this.events.onState(next.threadId, next);
@@ -523,11 +531,13 @@ export class Client {
   }
 
   /**
-   * Fetch every job the snapshot left out (`jobsBefore`) and merge them in,
-   * publishing the merged state. Resolves null on failure or when the thread
-   * changed underneath; concurrent asks share one request.
+   * Fetch the attached thread's live work (GET /work) and merge its jobs in,
+   * publishing the merged state: for a job the snapshot left in the history
+   * that a row brought back to life (revivesUnheldJob). Resolves null on
+   * failure or when the thread changed underneath; concurrent asks share one
+   * request.
    */
-  loadAllJobs(): Promise<ThreadState | null> {
+  refreshJobs(): Promise<ThreadState | null> {
     if (this.jobsInFlight) return this.jobsInFlight.request;
     this.droppedJobRows = [];
     const controller = new AbortController();
@@ -542,9 +552,7 @@ export class Client {
     const s = this.state;
     if (!s) return null;
     try {
-      const response = await fetch(`/api/threads/${encodeURIComponent(s.threadId)}/jobs`, { signal });
-      if (!response.ok) throw new Error(`jobs failed (${response.status})`);
-      const body = (await response.json()) as { jobs?: Job[] };
+      const body = await fetchWork(s.threadId, signal);
       const cur = this.state;
       // Unlike an items page there is no position to get wrong: the merge is a
       // union by id, so a snapshot landing meanwhile is harmless. Only another
@@ -562,13 +570,13 @@ export class Client {
       for (const j of cur.jobs) if (!listed.has(j.id)) jobs.push(j);
       // Rows for jobs the client did not hold were dropped, and those that
       // landed after the server read are in neither copy: fold them in now.
-      const next = this.droppedJobRows.reduce(applyJobRow, { ...cur, jobs, jobsBefore: 0 });
+      const next = this.droppedJobRows.reduce(applyJobRow, { ...cur, jobs });
       this.droppedJobRows = [];
       this.state = next;
       this.events.onState(next.threadId, next);
       return next;
     } catch (error) {
-      if (!signal.aborted) console.warn("loading all jobs failed", error);
+      if (!signal.aborted) console.warn("loading the thread's live work failed", error);
       return null;
     }
   }
@@ -662,6 +670,29 @@ export class Client {
   }
 
   /**
+   * Dismiss a thread's failed jobs up to `seq`: failures that finished at or
+   * before it stop counting, on every device. One watermark per thread, kept
+   * at its maximum by the server, so acking a later failure dismisses every
+   * earlier one with it.
+   */
+  ackWork(threadId: string, seq: number): Promise<unknown> {
+    return this.command("ack_work", { threadId, seq });
+  }
+
+  /** Stop a delegated thread and everything under it, as the parent's
+      interrupt tool does: its parent is not woken with the stopped result. */
+  interruptChild(threadId: string): Promise<unknown> {
+    return this.command("interrupt_child", { threadId });
+  }
+
+  /** Close a delegated thread and everything under it, as the parent's close
+      tool does. Resolves once the server has taken it on; the teardown runs
+      on, and the thread list says when it is done. */
+  closeChild(threadId: string): Promise<unknown> {
+    return this.command("close_child", { threadId });
+  }
+
+  /**
    * Subscribe to a sign-in flow's events. Frames that arrived before the
    * subscriber (the auth_begin ack races the first events) are replayed on
    * subscribe. Returns the unsubscribe.
@@ -727,6 +758,12 @@ export class Client {
 
       case "threads":
         this.events.onThreads(f.threads ?? []);
+        break;
+
+      // What changed in the list since the last list frame. The server sends
+      // none before the welcome, whose whole list they apply on top of.
+      case "threads_delta":
+        if (f.ops?.length) this.events.onThreadsDelta?.(f.ops);
         break;
 
       // Harnesses can change after the welcome frame: a model list is read
@@ -796,7 +833,7 @@ export class Client {
         }
         this.state = next;
         this.cursor = next.seq;
-        if (revived) void this.loadAllJobs();
+        if (revived) void this.refreshJobs();
         break;
       }
 
@@ -818,7 +855,7 @@ export class Client {
         this.state = next;
         this.cursor = next.seq;
         this.events.onState(f.threadId, next);
-        if (revivesUnheldJob(base, f.event)) void this.loadAllJobs();
+        if (revivesUnheldJob(base, f.event)) void this.refreshJobs();
         // Catch-up comes in "replay" frames, so this one is news, unless it
         // straggled in from an earlier attachment while a later one is still
         // being answered.
@@ -877,6 +914,46 @@ export class Client {
         break;
     }
   }
+}
+
+/**
+ * A thread's work as its Work view shows it: live jobs, failures not yet
+ * dismissed, what finished since lastViewedSeq, and its pending permissions.
+ * For any thread, attached or not; it does not start a stopped one.
+ */
+export async function fetchWork(threadId: string, signal?: AbortSignal): Promise<WorkPayload> {
+  const response = await fetch(`/api/threads/${encodeURIComponent(threadId)}/work`, { signal });
+  if (!response.ok) throw new Error(`work failed (${response.status})`);
+  const body = (await response.json()) as Partial<WorkPayload>;
+  return {
+    jobs: body.jobs ?? [],
+    pending: body.pending ?? [],
+    historyCount: body.historyCount ?? 0,
+    lastViewedSeq: body.lastViewedSeq ?? 0,
+    workAckSeq: body.workAckSeq ?? 0,
+  };
+}
+
+/** How many finished jobs a history page asks for. */
+export const HISTORY_PAGE = 50;
+
+/**
+ * One page of a thread's finished jobs, newest first, grouped by turn:
+ * those that finished before `before` (a finishedSeq), or the newest when
+ * absent. A turn can straddle two pages (mergeHistory joins it).
+ */
+export async function fetchWorkHistory(
+  threadId: string,
+  before?: number,
+  signal?: AbortSignal,
+  limit = HISTORY_PAGE,
+): Promise<WorkHistoryPage> {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (before !== undefined) q.set("before", String(before));
+  const response = await fetch(`/api/threads/${encodeURIComponent(threadId)}/work/history?${q}`, { signal });
+  if (!response.ok) throw new Error(`work history failed (${response.status})`);
+  const body = (await response.json()) as Partial<WorkHistoryPage>;
+  return { turns: body.turns ?? [], ...(body.nextBefore ? { nextBefore: body.nextBefore } : {}) };
 }
 
 export function uuid(): string {

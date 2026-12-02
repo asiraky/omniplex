@@ -59,6 +59,50 @@ type wsClient struct {
 	n    int
 	// other holds frames read while waiting for an ack.
 	other []serverFrame
+	// in carries what the socket reads, from one goroutine for the
+	// client's life. A read with a deadline cannot be had any other way:
+	// the websocket library closes the connection when a Read's context
+	// ends, so waiting out a quiet spell on the socket itself kills it.
+	in chan wsRead
+}
+
+type wsRead struct {
+	b   []byte
+	err error
+}
+
+// next is the socket's next message, or nil when none came within d (d <= 0
+// waits as long as the client lives).
+func (c *wsClient) next(d time.Duration) []byte {
+	c.t.Helper()
+	if c.in == nil {
+		c.in = make(chan wsRead, 64)
+		go func() {
+			for {
+				_, b, err := c.conn.Read(c.ctx)
+				c.in <- wsRead{b, err}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	var timeout <-chan time.Time
+	if d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	select {
+	case r := <-c.in:
+		if r.err != nil {
+			c.in <- r // every later read fails the same way
+			c.t.Fatal(r.err)
+		}
+		return r.b
+	case <-timeout:
+		return nil
+	}
 }
 
 func dialWS(t *testing.T, h http.Handler) *wsClient {
@@ -89,10 +133,7 @@ func (c *wsClient) write(f clientFrame) {
 
 func (c *wsClient) read() serverFrame {
 	c.t.Helper()
-	_, b, err := c.conn.Read(c.ctx)
-	if err != nil {
-		c.t.Fatal(err)
-	}
+	b := c.next(0)
 	var f serverFrame
 	if err := json.Unmarshal(b, &f); err != nil {
 		c.t.Fatal(err)

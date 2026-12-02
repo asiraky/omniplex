@@ -21,7 +21,7 @@ func TestWindowKeepsShortTimelinesWhole(t *testing.T) {
 	s := New("s")
 	s.Items = []Item{item("a", "t1", ""), item("b", "t1", "")}
 	s.reindex()
-	w := s.WireCopy(10)
+	w := s.WireCopyWindow(10, WireWindow{})
 	if w.ItemsBefore != 0 || len(w.Items) != 2 {
 		t.Fatalf("short timeline was trimmed: before=%d len=%d", w.ItemsBefore, len(w.Items))
 	}
@@ -37,7 +37,7 @@ func TestWindowTrimsToTailAtTurnBoundary(t *testing.T) {
 	s.reindex()
 	// Two top-level items reach back into t2; the boundary walk then pulls in
 	// all of t2 rather than splitting it.
-	w := s.WireCopy(2)
+	w := s.WireCopyWindow(2, WireWindow{})
 	if w.ItemsBefore != 2 {
 		t.Fatalf("ItemsBefore = %d, want 2", w.ItemsBefore)
 	}
@@ -58,7 +58,7 @@ func TestWindowDoesNotCountChildren(t *testing.T) {
 		item("c", "t2", ""),
 	}
 	s.reindex()
-	w := s.WireCopy(2)
+	w := s.WireCopyWindow(2, WireWindow{})
 	// b and c are the two top-level items; b is running, so its children
 	// ride along.
 	if w.ItemsBefore != 1 || w.Items[0].ID != "b" || len(w.Items) != 4 {
@@ -72,7 +72,7 @@ func TestWindowOffKeepsEveryTopLevelItem(t *testing.T) {
 	s.Items = []Item{item("a", "t1", ""), item("b", "t2", ""), item("c", "t3", "")}
 	s.reindex()
 	for _, n := range []int{0, -1} {
-		if w := s.WireCopy(n); w.ItemsBefore != 0 || len(w.Items) != 3 {
+		if w := s.WireCopyWindow(n, WireWindow{}); w.ItemsBefore != 0 || len(w.Items) != 3 {
 			t.Fatalf("WireCopy(%d): before=%d window=%v", n, w.ItemsBefore, ids(w.Items))
 		}
 	}
@@ -88,7 +88,7 @@ func TestWindowHopsMidTurnNotices(t *testing.T) {
 		item("d", "t2", ""),
 	}
 	s.reindex()
-	w := s.WireCopy(2)
+	w := s.WireCopyWindow(2, WireWindow{})
 	// c and d are the two top-level items; the boundary walk hops the notice
 	// and pulls the whole of t2 in rather than splitting it there.
 	if w.ItemsBefore != 1 || w.Items[0].ID != "b" {
@@ -105,7 +105,7 @@ func TestWindowLeavesBetweenTurnNoticesOut(t *testing.T) {
 		item("c", "t2", ""),
 	}
 	s.reindex()
-	w := s.WireCopy(2)
+	w := s.WireCopyWindow(2, WireWindow{})
 	if w.ItemsBefore != 2 || w.Items[0].ID != "b" {
 		t.Fatalf("before=%d window=%v", w.ItemsBefore, ids(w.Items))
 	}

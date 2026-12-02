@@ -47,3 +47,23 @@ func TestSuggested(t *testing.T) {
 		})
 	}
 }
+
+func TestExitCodeFromSummary(t *testing.T) {
+	code := func(n int) *int { return &n }
+	for _, tc := range []struct {
+		in   string
+		want *int
+	}{
+		{`Background command "npm test" completed (exit code 0)`, code(0)},
+		{`Background command "make" failed with exit code 144`, code(144)},
+		{`Monitor "watch ci" script failed (exit 143)`, code(143)},
+		{`Background command "sh -c 'exit 3'" was stopped`, nil},
+		{`Agent finished`, nil},
+		{"", nil},
+	} {
+		got := ExitCodeFromSummary(tc.in)
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Errorf("ExitCodeFromSummary(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}

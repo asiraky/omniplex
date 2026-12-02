@@ -15,6 +15,6 @@ func (m *Manager) SetThreadPinned(ctx context.Context, threadID string, pinned b
 	if err := m.store.SetThreadPinned(ctx, threadID, pinned); err != nil {
 		return err
 	}
-	m.notifyList()
+	m.notifyThread(threadID)
 	return nil
 }
