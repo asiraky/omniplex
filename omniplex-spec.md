@@ -212,7 +212,7 @@ Transport-agnostic; JSON over WebSocket to start.
 ← snapshot { sessionId, seq, state }        // when afterSeq absent or gap too large
 ← event    { sessionId, seq, event }        // live and replayed, same shape
 ← synchronized { sessionId, seq }           // caught up marker
-← resync   { sessionId }                    // server dropped your queue; reattach
+← resync   { sessionId }                    // server dropped your queue, or the actor stopped; reattach
 ← turn_status { sessionId, turnStatus? }    // transient; absent turnStatus = cleared
 
 → command  { commandId, sessionId, ... }

@@ -274,6 +274,12 @@ func (c *conn) attach(f clientFrame) {
 				c.send(serverFrame{Type: "turn_status", ThreadID: f.ThreadID, TurnStatus: actor.TurnStatus()})
 			case ev, ok := <-sub.Ch:
 				if !ok {
+					// The actor stopped: its harness died, or its workspace is
+					// being torn down. What happens to the thread next happens
+					// on another actor, which this page has to attach to.
+					if ctx.Err() == nil {
+						c.send(serverFrame{Type: "resync", ThreadID: f.ThreadID})
+					}
 					return
 				}
 				if ev.Seq <= res.Seq {

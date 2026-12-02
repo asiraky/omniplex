@@ -834,7 +834,8 @@ export class Client {
         break;
 
       case "resync":
-        // The server dropped our queue. Reattach from the applied cursor; if
+        // The server dropped our queue, or the actor we were attached to
+        // stopped and the thread carries on on another. Reattach from the applied cursor; if
         // we have fallen far enough behind it answers with a snapshot.
         // A clear made while our queue was dropped never reached us; the
         // attach drops the status too, and the server re-sends a live one.
