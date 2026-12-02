@@ -296,6 +296,12 @@ func TestAWakeForADeletedChildIsNotSent(t *testing.T) {
 	r.down()
 	wakeWindow = 100 * time.Millisecond
 	r.up(t)
+	// The row goes whether the wake is dropped or sent; a sent one reaches
+	// the harness well within the sleep after.
+	eventually(t, "the wake is settled", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && len(ws) == 0
+	})
 	time.Sleep(3 * wakeWindow)
 	if w := r.wakes(parent); len(w) != 0 {
 		t.Fatalf("parent woken with %q for a deleted child, want nothing", w)
@@ -303,10 +309,6 @@ func TestAWakeForADeletedChildIsNotSent(t *testing.T) {
 	if r.srv.orch.busy(parent) {
 		t.Fatal("parent still collecting news of a deleted child")
 	}
-	eventually(t, "the wake is dropped", func() bool {
-		ws, err := r.st.PendingWakes(ctx)
-		return err == nil && len(ws) == 0
-	})
 }
 
 // A wake left with nothing to say once a deleted child's news is dropped
@@ -349,6 +351,39 @@ func TestAWakeDroppedForADeletedChildLetsItsParentsResultThrough(t *testing.T) {
 	if got := r.wakes(mid); len(got) != 0 {
 		t.Fatalf("mid woken with %q for a deleted child, want nothing", got)
 	}
+}
+
+// A wake forgotten because its parent was closed inside the window was all
+// that kept that parent busy: the parent's own result then goes to the
+// thread that delegated it.
+func TestAWakeForgottenForAClosedParentLetsItsResultThrough(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	top, _ := r.parent()
+	ctx := context.Background()
+	mid := r.delegate(top, "HOLD mid")
+	r.running("HOLD mid")
+	r.delegate(mid, "HOLD child")
+	r.running("HOLD child")
+	r.h.release(t, "HOLD mid")
+	r.h.release(t, "HOLD child")
+	eventually(t, "the child's news waits for mid's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool { return w.Parent == mid })
+	})
+	if err := r.mgr.Close(ctx, mid, "closed"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The close's own list change rescans as it lands; one after the flush
+	// would hide a flush that leaves mid's result unseen.
+	time.Sleep(300 * time.Millisecond)
+	r.srv.orch.flush(mid) // its window, cut short
+	eventually(t, "mid's result goes into top's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool {
+			return w.Parent == top && slices.ContainsFunc(w.Entries, func(e store.WakeEntry) bool { return e.ID == mid })
+		})
+	})
 }
 
 // A wake queued on a parent mid-turn when the server went down is held with

@@ -2132,16 +2132,12 @@ func (o *orchestrator) flush(parent string) {
 			o.mu.Lock()
 			more := len(b.entries) > len(entries)
 			if !more && o.batches[parent] == b {
-				delete(o.batches, parent)
-				o.persistWake(parent)
+				o.dropBatch(parent)
 			}
 			o.mu.Unlock()
 			if more {
 				continue
 			}
-			// The parent may have been busy only for this batch: its own
-			// result is in now, and no list change will say so.
-			o.poke()
 			return
 		}
 
@@ -2247,9 +2243,17 @@ func (o *orchestrator) forget(parent string, b *wakeBatch) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.batches[parent] == b {
-		delete(o.batches, parent)
-		o.persistWake(parent)
+		o.dropBatch(parent)
 	}
+}
+
+// dropBatch deletes parent's batch, under o.mu. It may have been all that
+// kept the parent busy, and no list change will say its own result is in
+// now: rescan.
+func (o *orchestrator) dropBatch(parent string) {
+	delete(o.batches, parent)
+	o.persistWake(parent)
+	o.poke()
 }
 
 // settle finds out what became of a wake the last process queued, and
@@ -2283,9 +2287,8 @@ func (o *orchestrator) settle(ctx context.Context, parent string, b *wakeBatch) 
 	}
 	b.restored, b.queueID, b.sent = false, "", 0
 	if len(b.entries) == 0 {
-		delete(o.batches, parent)
-		// It may have been all that kept the parent busy (flush).
-		o.poke()
+		o.dropBatch(parent)
+		return true
 	}
 	o.persistWake(parent)
 	return true
