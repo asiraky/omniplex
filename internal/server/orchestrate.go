@@ -1592,9 +1592,10 @@ type orchestrator struct {
 	kick   chan struct{} // a scan without a list change
 	stop   chan struct{} // closed by close
 	// ctx is cancelled by close: a flush waiting on a parent's harness to
-	// start gives up rather than hold the shutdown. Commands to the parent
-	// itself run on an uncancelled context, as one given up on can still
-	// have been carried out.
+	// start stops waiting, so close is not held by a harness that will not
+	// answer. The start itself runs on in the parent's actor, for the
+	// manager's shutdown. Commands to the parent run on an uncancelled
+	// context, as one given up on can still have been carried out.
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the scan loop has ended

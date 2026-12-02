@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -27,8 +28,8 @@ type restartRig struct {
 	// holdContinuations makes the continuation of a cut turn a HOLD turn on
 	// the next boot's harness, so a test can look at a thread before it ends.
 	holdContinuations bool
-	// stalled, when set, makes the next boot's harness starts hang until
-	// their context ends, and is signalled as one begins.
+	// stalled, when set, makes the next boot's harness starts hang until the
+	// test is over, and is signalled as one begins.
 	stalled chan struct{}
 	logf    func(string, ...any)
 }
@@ -72,11 +73,17 @@ func (r *restartRig) up(t *testing.T) {
 	if r.holdContinuations {
 		ad = holdingAdapter{h}
 	}
+	var release chan struct{}
 	if r.stalled != nil {
-		ad = stallingAdapter{h, r.stalled}
+		release = make(chan struct{})
+		ad = stallingAdapter{h, r.stalled, release}
 	}
 	mgr := newManager(st, r.logf, ad)
 	t.Cleanup(mgr.Shutdown)
+	if release != nil {
+		// Before the shutdown, which waits for the start to end.
+		t.Cleanup(func() { close(release) })
+	}
 	mgr.ResumeInterrupted()
 	signer := artefact.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), ArtefactSigner: signer, Logf: r.logf})
@@ -150,26 +157,28 @@ func (a holdingAdapter) CreateSession(ctx context.Context, hs adapter.HostServic
 
 type holdingSession struct{ *orchSession }
 
-// stallingAdapter is a harness whose starts hang until given up on.
-type stallingAdapter struct {
-	*orchAdapter
-	started chan<- struct{}
-}
-
-func (a stallingAdapter) CreateSession(ctx context.Context, _ adapter.HostServices, _ adapter.CreateOptions) (adapter.Session, error) {
-	select {
-	case a.started <- struct{}{}:
-	default:
-	}
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
 func (s holdingSession) Prompt(ctx context.Context, p adapter.PromptInput) error {
 	if strings.HasPrefix(p.Text, "[omniplex]") {
 		p.Text = "HOLD " + p.Text
 	}
 	return s.orchSession.Prompt(ctx, p)
+}
+
+// stallingAdapter is a harness whose starts hang until released: one that
+// will not answer.
+type stallingAdapter struct {
+	*orchAdapter
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (a stallingAdapter) CreateSession(context.Context, adapter.HostServices, adapter.CreateOptions) (adapter.Session, error) {
+	select {
+	case a.started <- struct{}{}:
+	default:
+	}
+	<-a.release
+	return nil, errors.New("released")
 }
 
 // A parent owed a child that a restart caught mid-turn is still owed it:
@@ -207,8 +216,9 @@ func TestARestartKeepsAChildsResultOwed(t *testing.T) {
 // wakes the parent once after it comes back.
 func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
 	r := newRestartRig(t)
+	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
+	r.restart()
 	parent, _ := r.parent()
-	wakeWindow = time.Hour // set before this boot's server reads it
 	r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
 		ws, err := r.st.PendingWakes(context.Background())
@@ -227,8 +237,9 @@ func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
 // finish stops anyway, and keeps the wake for the next start.
 func TestAStopDuringAStalledWakeKeepsIt(t *testing.T) {
 	r := newRestartRig(t)
+	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
+	r.restart()
 	parent, _ := r.parent()
-	wakeWindow = time.Hour // set before this boot's server reads it
 	r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
 		ws, err := r.st.PendingWakes(context.Background())
@@ -336,8 +347,9 @@ func TestARestartDuringAWaitStillDeliversTheResult(t *testing.T) {
 // told, wakes the parent once on the next start.
 func TestARestartWakesForAResultThatLandedAsItWentDown(t *testing.T) {
 	r := newRestartRig(t)
+	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
+	r.restart()
 	parent, _ := r.parent()
-	wakeWindow = time.Hour // set before this boot's server reads it
 	child := r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
 		ws, err := r.st.PendingWakes(context.Background())
