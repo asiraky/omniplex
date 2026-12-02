@@ -726,7 +726,13 @@ type delegateRepo struct {
 
 func newDelegateRepo(t *testing.T) delegateRepo {
 	t.Helper()
-	r := newOrchRig(t)
+	return newDelegateRepoOn(t, newOrchRig(t))
+}
+
+// newDelegateRepoOn is a delegateRepo on the server r runs, which a
+// restartRig's restarts carry on to the next.
+func newDelegateRepoOn(t *testing.T, r *orchRig) delegateRepo {
+	t.Helper()
 	root := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()

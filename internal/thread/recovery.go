@@ -397,7 +397,7 @@ func (m *Manager) recoverActor(a *Actor) {
 }
 
 // recoverAll resumes every thread that was mid-turn, or waiting on background
-// work, when the server stopped.
+// work, when the server stopped, and finishes every delete it caught midway.
 //
 // Resume is otherwise lazy — idle threads come back when a command needs the
 // harness, while read-only presenter attachment restores only their projection.
@@ -411,6 +411,13 @@ func (m *Manager) recoverAll(ctx context.Context) {
 		return
 	}
 	for _, meta := range metas {
+		if meta.Phase == "cleaning" && meta.Deleting {
+			// Restoring it carries on the delete.
+			if _, err := m.View(m.recoverCtx, meta.ID); err != nil {
+				m.logf("resume deleting %s: %v", meta.ID, err)
+			}
+			continue
+		}
 		if !interruptedPhase(meta.Phase) {
 			continue
 		}
