@@ -83,7 +83,12 @@ export function usePanel(threadStore: ThreadStore) {
   const workFocusTaken = useCallback((nonce: number) => {
     setWorkFocus((f) => (f?.nonce === nonce ? null : f));
   }, []);
-  const closeWorkSheet = useCallback(() => setWorkSheet(false), []);
+  // A focus the sheet never showed (closed before the Work view loaded) goes
+  // with it, so opening the Work tab later shows the list, not that job.
+  const closeWorkSheet = useCallback(() => {
+    setWorkSheet(false);
+    setWorkFocus(null);
+  }, []);
   // Where the panel's Work tab puts its content: the thread view renders the
   // Work view there, beside the prompts and actions it already holds.
   const [workSlot, setWorkSlot] = useState<HTMLElement | null>(null);

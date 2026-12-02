@@ -16,6 +16,7 @@ import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
 
 import type { WorkActions } from "./actions";
+import { SheetHead } from "./SheetHead";
 import { WorkNewsSource } from "./workNews";
 
 // The Work view stays out of the first load: it shows only in the panel's Work
@@ -125,7 +126,12 @@ export function ThreadWork({
         onFullScreen={phone ? onFullScreen : undefined}
       />
     ) : (
-      <ChunkFallback failed={surfaceFailed} className="flex-1 text-sm" />
+      // The sheet's own X belongs to the Work view, so its head stands in
+      // while that loads: a dropped fetch on 4G must still leave a way out.
+      <>
+        {onClose && <SheetHead onClose={onClose} />}
+        <ChunkFallback failed={surfaceFailed} className="flex-1 text-sm" />
+      </>
     );
 
   return (
