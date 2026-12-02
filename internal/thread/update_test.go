@@ -364,6 +364,7 @@ func TestUpdaterSkipsWhenDisabled(t *testing.T) {
 // updater waits for the start to finish and then runs, rather than giving up
 // until the next hour.
 func TestUpdaterDefersWhileASessionIsStarting(t *testing.T) {
+	failIfHung(t, 30*time.Second)
 	mgr, ua := updTestManager(t)
 	gate := make(chan struct{})
 	started := make(chan struct{}, 1)

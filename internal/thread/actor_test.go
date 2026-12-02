@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -187,6 +188,7 @@ func TestCancelProcesslessInterruptedTurn(t *testing.T) {
 }
 
 func TestHarnessActivationDoesNotBlockUnrelatedView(t *testing.T) {
+	failIfHung(t, 30*time.Second)
 	st, err := store.Open(filepath.Join(t.TempDir(), "activation-lock.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -659,6 +661,53 @@ func waitWithin(t *testing.T, within time.Duration, cond func() bool) {
 	t.Fatalf("condition not met within %s", within)
 }
 
+// failIfHung ends the run with every goroutine's stack if t has not finished
+// within d, rather than leaving it to the -timeout, which by default waits
+// ten minutes. A test that can deadlock blocks on calls with no deadline of
+// their own, so only a panic stops it, and the stacks show what it waits on.
+func failIfHung(t *testing.T, d time.Duration) {
+	t.Helper()
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	name := t.Name()
+	go func() {
+		select {
+		case <-done:
+		case <-time.After(d):
+			buf := make([]byte, 1<<20)
+			for {
+				n := runtime.Stack(buf, true)
+				if n < len(buf) {
+					buf = buf[:n]
+					break
+				}
+				buf = make([]byte, 2*len(buf))
+			}
+			panic(fmt.Sprintf("%s still running after %s; every goroutine:\n\n%s", name, d, buf))
+		}
+	}()
+}
+
+// heldProvision writes a provision hook to root/provision that hands back
+// root as the workspace once release is called, and not before: a thread
+// stays provisioning for exactly as long as a test needs it to.
+func heldProvision(t *testing.T, root string) (release func()) {
+	t.Helper()
+	releaseFile := filepath.Join(t.TempDir(), "release")
+	script := fmt.Sprintf("#!/bin/sh\nwhile [ ! -e '%s' ]; do sleep 0.01; done\nprintf '{\"cwd\":\"%%s\"}' \"$OMNIPLEX_PROJECT_ROOT\" > \"$OMNIPLEX_RESULT_FILE\"\n", releaseFile)
+	if err := os.WriteFile(filepath.Join(root, "provision"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if err := os.WriteFile(releaseFile, nil, 0o644); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 func TestProjectProvisionBlocksHarnessAndStreamsOutput(t *testing.T) {
 	// Copies are git's, so only a git folder provisions one.
 	root, _, _ := gitRepo(t)
@@ -742,11 +791,9 @@ func TestProjectProvisionBlocksHarnessAndStreamsOutput(t *testing.T) {
 // running, in the projection and in the stored phase the thread list shows.
 // The end of provisioning must not land on top of it.
 func TestFirstTurnRunsInAProvisionedWorkspace(t *testing.T) {
+	failIfHung(t, 30*time.Second)
 	root, _, _ := gitRepo(t)
-	script := "#!/bin/sh\nsleep 0.2\nprintf '{\"cwd\":\"%s\"}' \"$OMNIPLEX_PROJECT_ROOT\" > \"$OMNIPLEX_RESULT_FILE\"\n"
-	if err := os.WriteFile(filepath.Join(root, "provision"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	release := heldProvision(t, root)
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -764,6 +811,7 @@ func TestFirstTurnRunsInAProvisionedWorkspace(t *testing.T) {
 	fa := &fakeAdapter{}
 	mgr := newManager(st, func(string, ...any) {}, fa)
 	defer mgr.Shutdown()
+	defer release()
 	a, err := mgr.CreateProject(ctx, CreateProjectOptions{ProjectID: p.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -771,6 +819,7 @@ func TestFirstTurnRunsInAProvisionedWorkspace(t *testing.T) {
 	if res, err := a.Prompt(ctx, "first message", nil, proto.OriginHuman); err != nil || !res.Queued() {
 		t.Fatalf("prompt while provisioning = %+v, %v", res, err)
 	}
+	release()
 	waitFor(t, func() bool { return fa.thread() != nil })
 	if in := nextInput(t, fa.thread()); in.Text != "first message" {
 		t.Fatalf("prompt after provisioning = %q, want the first message", in.Text)
@@ -863,11 +912,9 @@ func TestClientPromptCarriesItsCommandID(t *testing.T) {
 // prompt.queued names the command that sent it, and so does the turn it
 // starts once the harness is up.
 func TestFirstPromptWhilePreparingCarriesItsCommandID(t *testing.T) {
+	failIfHung(t, 30*time.Second)
 	root, _, _ := gitRepo(t)
-	script := "#!/bin/sh\nsleep 0.2\nprintf '{\"cwd\":\"%s\"}' \"$OMNIPLEX_PROJECT_ROOT\" > \"$OMNIPLEX_RESULT_FILE\"\n"
-	if err := os.WriteFile(filepath.Join(root, "provision"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	release := heldProvision(t, root)
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -885,6 +932,7 @@ func TestFirstPromptWhilePreparingCarriesItsCommandID(t *testing.T) {
 	fa := &fakeAdapter{}
 	mgr := newManager(st, func(string, ...any) {}, fa)
 	defer mgr.Shutdown()
+	defer release()
 	a, err := mgr.CreateProject(ctx, CreateProjectOptions{ProjectID: p.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -897,6 +945,7 @@ func TestFirstPromptWhilePreparingCarriesItsCommandID(t *testing.T) {
 	if len(queued) != 1 || queued[0].QueueID != res.QueueID || queued[0].CommandID != "c1" {
 		t.Fatalf("prompt.queued = %+v, want commandId c1", queued)
 	}
+	release()
 	waitFor(t, func() bool { return fa.thread() != nil })
 	nextInput(t, fa.thread())
 	started := payloadsOf[proto.TurnStartedPayload](t, st, a.ID, proto.TurnStarted)

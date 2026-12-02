@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -303,35 +304,55 @@ func TestAttachingToACheckoutBeingCleanedUpIsRefused(t *testing.T) {
 	}
 }
 
-// The first message can go with the request that creates the thread. It
-// waits while the workspace is prepared and reaches the agent once it starts.
-func TestAMessageSentWhileTheWorkspaceIsPreparedRunsWhenTheAgentStarts(t *testing.T) {
+// A message sent while the agent is starting waits for it, then runs. The
+// start holds the thread's actor, so the prompt cannot be answered until the
+// agent is up; it must not be lost or left behind once it is. The message
+// sent before the start begins is queued instead and runs once the agent is
+// up: TestFirstMessageRunsWhenProvisioningFinishes and
+// TestFirstTurnRunsInAProvisionedWorkspace.
+func TestAMessageSentWhileTheAgentStartsRunsOnceItHas(t *testing.T) {
+	failIfHung(t, 30*time.Second)
 	root, _, _ := gitRepo(t)
 	st, p := testProject(t, root)
-	gate := make(chan struct{})
-	fa := &fakeAdapter{createGate: gate}
+	gate, started := make(chan struct{}), make(chan struct{}, 1)
+	var gateOnce sync.Once
+	release := func() { gateOnce.Do(func() { close(gate) }) }
+	fa := &fakeAdapter{createGate: gate, createStarted: started}
 	mgr := newManager(st, func(string, ...any) {}, fa)
 	defer mgr.Shutdown()
+	defer release()
 
 	a, err := mgr.CreateProject(context.Background(), CreateProjectOptions{ProjectID: p.ID, Workspace: "local"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Prompt(context.Background(), "fix the login page", nil, proto.OriginHuman)
-	if err != nil {
-		t.Fatalf("a message to a thread being prepared was refused: %v", err)
-	}
-	if !res.Queued() {
-		t.Fatalf("the message started a turn with no agent to run it: %+v", res)
-	}
-	close(gate)
-	waitFor(t, func() bool { return fa.thread() != nil })
 	select {
-	case in := <-fa.thread().prompts:
-		if in.Text != "fix the login page" {
-			t.Fatalf("the agent got %q", in.Text)
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent never started")
+	}
+	type reply struct {
+		res PromptResult
+		err error
+	}
+	replied := make(chan reply, 1)
+	go func() {
+		res, err := a.Prompt(context.Background(), "fix the login page", nil, proto.OriginHuman)
+		replied <- reply{res, err}
+	}()
+	// The prompt is waiting behind the start, not sent after it.
+	waitFor(t, func() bool { return len(a.inbox) >= 1 })
+	release()
+
+	select {
+	case r := <-replied:
+		if r.err != nil || r.res.TurnID == "" {
+			t.Fatalf("the message sent while the agent started = %+v, %v; want a turn", r.res, r.err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the queued message never reached the agent")
+		t.Fatal("the message sent while the agent started was never answered")
+	}
+	if in := nextInput(t, fa.thread()); in.Text != "fix the login page" {
+		t.Fatalf("the agent got %q", in.Text)
 	}
 }
