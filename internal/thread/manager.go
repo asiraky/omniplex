@@ -154,6 +154,10 @@ type Manager struct {
 	rollMu    sync.Mutex
 	rollLast  map[string]time.Time
 	rollTimer map[string]*time.Timer
+	// awaiting counts, by parent id, the delegated threads that still owe a
+	// result (SetAwaiting). Nil until the orchestrator installs it.
+	awaitMu  sync.RWMutex
+	awaiting func() map[string]int
 	// Broadcast of harness changes — a model list that arrived after the
 	// welcome frame — so a picker opened later shows the live catalogue
 	// without the user reconnecting.

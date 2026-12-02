@@ -131,6 +131,11 @@ func TestAChangeSendsOnlyThatRow(t *testing.T) {
 
 func TestADeletedThreadIsRemoved(t *testing.T) {
 	r := newListRig(t, "a", "b")
+	// Force delete is for a thread whose teardown failed, and needs no
+	// harness to run.
+	if err := r.st.SetPhase(context.Background(), "a", "cleanup_failed"); err != nil {
+		t.Fatal(err)
+	}
 	c := dialWS(t, r.srv.Handler())
 	welcomeOf(t, c)
 

@@ -230,16 +230,40 @@ func (m *Manager) List(ctx context.Context) ([]store.ThreadMeta, error) {
 // client reads it only to classify a working → idle edge it saw live, so a
 // thread with no actor reports it only when its harness just exited on the
 // failure: that edge reaches the list after the actor has gone.
+//
+// Work is stored, but a live actor's is newer than its row by up to one
+// write, so a live actor answers. Awaiting is the orchestrator's (see
+// SetAwaiting), asked for outside m.mu.
 func (m *Manager) decorate(metas []store.ThreadMeta) {
 	m.mu.Lock()
 	for i := range metas {
 		if a, ok := m.actors[metas[i].ID]; ok {
 			metas[i].Attention = a.Attention()
 			metas[i].TurnFailed = a.TurnFailed()
+			metas[i].Work = a.Work().Ptr()
 		} else {
 			metas[i].Attention = projection.AttentionForPhase(metas[i].Phase)
 			metas[i].TurnFailed = m.exitedFailed[metas[i].ID]
 		}
 	}
 	m.mu.Unlock()
+	m.awaitMu.RLock()
+	awaiting := m.awaiting
+	m.awaitMu.RUnlock()
+	if awaiting != nil {
+		owed := awaiting()
+		for i := range metas {
+			metas[i].Awaiting = owed[metas[i].ID]
+		}
+	}
+}
+
+// SetAwaiting installs what says how many delegated threads still owe each
+// thread a result, by parent id. It is called on every List and Row, never
+// under the manager's lock, so it may take its own; whoever changes those
+// counts tells the list with NotifyThread(parent).
+func (m *Manager) SetAwaiting(fn func() map[string]int) {
+	m.awaitMu.Lock()
+	m.awaiting = fn
+	m.awaitMu.Unlock()
 }

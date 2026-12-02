@@ -157,6 +157,8 @@ type Actor struct {
 	// waits is how many requests the thread holds for a human, so the list
 	// is told when one is asked or answered even when attention stays put.
 	waits int
+	// work caches the thread's own work rollup (see ownWork) for the list.
+	work store.Work
 	// turnStatus is the running turn's transient status (see TurnStatus).
 	// Written only by the actor goroutine, under mu; nil means none.
 	turnStatus *proto.TurnStatusPayload
@@ -179,6 +181,12 @@ type Actor struct {
 	// the middle of, or background work the agent was waiting on. Recover
 	// consumes it; see recovery.go.
 	recovery *recoveryPlan
+	// workAck is the thread's WorkAckSeq: failed jobs that finished at or
+	// before it are dismissed. storedWork is the rollup last written to the
+	// thread's row, so a write happens only when it changes. Actor-loop only;
+	// both are seeded from the row the actor starts from (seedWork).
+	workAck    int64
+	storedWork store.Work
 	// heldNote is dead work the agent is owed news of that did not warrant a
 	// turn of its own: shells a restart killed on an idle thread. The next
 	// prompt a human sends carries it. Actor-loop only.
@@ -282,6 +290,8 @@ type command struct {
 	process uint64
 	// onReply is what a harness reply does once it is back on the loop.
 	onReply func()
+	// ackSeq is ack_work's cursor.
+	ackSeq  int64
 	stop    *stopRequest
 	account *accountSwitch
 	show    *Show
@@ -359,6 +369,7 @@ const (
 	cmdCancelRestart  = "cancel_restart"
 	cmdAgentSettings  = "agent_settings"
 	cmdSettle         = "settle_request"
+	cmdAckWork        = "ack_work"
 )
 
 // ErrBusy is returned when a composer action arrives while a turn is already
@@ -426,6 +437,7 @@ func Start(ctx context.Context, st *store.Store, ad adapter.Adapter, meta store.
 
 	a.startCheckpoints()
 
+	a.seedWork(meta)
 	a.wg.Add(1)
 	go a.run()
 	a.pump(sess)
@@ -444,6 +456,7 @@ func StartPending(st *store.Store, ad adapter.Adapter, meta store.ThreadMeta, en
 		inbox: make(chan command, 64), quit: make(chan struct{}), state: projection.New(meta.ID),
 		pendingPerm: map[string]chan adapter.PermissionOutcome{}, pendingElicit: map[string]chan adapter.ElicitationResult{},
 		subs: map[string]*Subscriber{}, logf: logf, preparing: true}
+	a.seedWork(meta)
 	a.wg.Add(1)
 	go a.run()
 	a.enqueueEmission(proto.Emit(proto.ThreadCreated, proto.ThreadCreatedPayload{Cwd: meta.Cwd, Harness: meta.Harness, Model: meta.Model, Mode: meta.Mode, Effort: meta.Effort, ServiceTier: meta.ServiceTier, Title: meta.Title}))
@@ -506,6 +519,7 @@ func Resume(ctx context.Context, st *store.Store, ad adapter.Adapter, meta store
 
 	a.startCheckpoints()
 
+	a.seedWork(meta)
 	a.wg.Add(1)
 	go a.run()
 	// Queued ahead of the pump: the fresh process's extensions set their
@@ -566,6 +580,7 @@ func RestoreIdle(ctx context.Context, st *store.Store, ad adapter.Adapter, meta 
 			a.turnActive = turn.ID
 		}
 	}
+	a.seedWork(meta)
 	a.wg.Add(1)
 	go a.run()
 	return a, nil
@@ -594,6 +609,7 @@ func RestoreClosed(ctx context.Context, st *store.Store, meta store.ThreadMeta, 
 		subs:          map[string]*Subscriber{}, logf: logf,
 		lastSnapAt: snapAt, evictable: true, lastUsed: time.Now(),
 	}
+	a.seedWork(meta)
 	a.wg.Add(1)
 	go a.run()
 	return a, nil
@@ -614,6 +630,7 @@ func restorePending(ctx context.Context, st *store.Store, ad adapter.Adapter, me
 		return nil, err
 	}
 	a := &Actor{ID: meta.ID, Harness: meta.Harness, Cwd: meta.Cwd, store: st, adapter: ad, env: env, inbox: make(chan command, 64), quit: make(chan struct{}), state: state, head: state.Seq, pendingPerm: map[string]chan adapter.PermissionOutcome{}, pendingElicit: map[string]chan adapter.ElicitationResult{}, subs: map[string]*Subscriber{}, logf: logf, restored: true, teardown: teardown}
+	a.seedWork(meta)
 	a.wg.Add(1)
 	go a.run()
 	return a, nil
@@ -666,6 +683,33 @@ func (a *Actor) Attention() string {
 	return a.attention
 }
 
+// Work is the thread's own work rollup as of its last event. Safe from any
+// goroutine.
+func (a *Actor) Work() store.Work {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.work
+}
+
+// AckWork moves the actor's failure cursor up to seq, the thread's stored
+// WorkAckSeq, so the rollup stops counting the failures it dismisses. Never
+// moves it back.
+func (a *Actor) AckWork(ctx context.Context, seq int64) error {
+	_, err := a.call(ctx, command{kind: cmdAckWork, ackSeq: seq})
+	return err
+}
+
+// seedWork starts the actor's rollup from the thread's row: its failure
+// cursor, and the rollup it holds, so the first one computed is written only
+// if it differs. Called before the loop starts.
+func (a *Actor) seedWork(meta store.ThreadMeta) {
+	a.workAck = meta.WorkAckSeq
+	if meta.Work != nil {
+		a.storedWork = *meta.Work
+	}
+	a.work = a.storedWork
+}
+
 // TurnFailed reports whether the thread's latest turn ended in an error — see
 // projection.State.LastTurnFailed. Safe from any goroutine.
 func (a *Actor) TurnFailed() bool {
@@ -692,14 +736,115 @@ func (a *Actor) read(ctx context.Context, fn func(*projection.State) any) (any, 
 }
 
 // WireState is the projection as a client should get it: windowed to maxTop
-// top-level items, with tool input capped (see projection.State.WireCopy).
-// Made from the live state, so only what is kept is ever copied.
+// top-level items, with tool input capped, and only the jobs the thread's
+// work window holds — measured against the row's read and ack cursors — and
+// those the kept items spawned (see projection.State.WireCopyWindow). Made
+// from the live state, so only what is kept is ever copied.
 func (a *Actor) WireState(ctx context.Context, maxTop int) (*projection.State, error) {
-	v, err := a.read(ctx, func(s *projection.State) any { return s.WireCopy(maxTop) })
+	w, err := a.workCursors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := a.read(ctx, func(s *projection.State) any { return s.WireCopyWindow(maxTop, w) })
 	if err != nil {
 		return nil, err
 	}
 	return v.(*projection.State), nil
+}
+
+// workCursors reads the thread's read and ack cursors off its row.
+func (a *Actor) workCursors(ctx context.Context) (projection.WireWindow, error) {
+	if a.store == nil {
+		return projection.WireWindow{}, nil
+	}
+	meta, err := a.store.Thread(ctx, a.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		// Gone from the list but still attached: nothing was read or
+		// dismissed that the row could say.
+		return projection.WireWindow{}, nil
+	}
+	if err != nil {
+		return projection.WireWindow{}, err
+	}
+	return projection.WireWindow{LastViewedSeq: meta.LastViewedSeq, WorkAckSeq: meta.WorkAckSeq}, nil
+}
+
+// callText is what a tool call has printed: its live tail while it runs,
+// else the text of its content, which the projection holds as a preview.
+func callText(it projection.Item) string {
+	if it.Tail != "" {
+		return it.Tail
+	}
+	var b strings.Builder
+	for _, c := range it.Content {
+		if c.Type == "text" {
+			b.WriteString(c.Text)
+		}
+	}
+	return b.String()
+}
+
+// WorkPayload is a thread's work as GET …/work serves it: the jobs its work
+// window holds (projection.State.WorkJobs), the permissions it waits on, how
+// many finished jobs are history, and the cursors the window was measured
+// against.
+type WorkPayload struct {
+	Jobs          []projection.Job               `json:"jobs"`
+	Pending       []projection.PendingPermission `json:"pending"`
+	HistoryCount  int                            `json:"historyCount"`
+	LastViewedSeq int64                          `json:"lastViewedSeq"`
+	WorkAckSeq    int64                          `json:"workAckSeq"`
+}
+
+// WorkNow is the thread's work window as of now. Every slice is non-nil.
+func (a *Actor) WorkNow(ctx context.Context) (WorkPayload, error) {
+	w, err := a.workCursors(ctx)
+	if err != nil {
+		return WorkPayload{}, err
+	}
+	v, err := a.read(ctx, func(s *projection.State) any {
+		out := WorkPayload{LastViewedSeq: w.LastViewedSeq, WorkAckSeq: w.WorkAckSeq, Pending: []projection.PendingPermission{}}
+		out.Jobs, out.HistoryCount = s.WorkJobs(w.LastViewedSeq, w.WorkAckSeq)
+		for _, p := range s.Pending {
+			p.Input = slices.Clone(p.Input)
+			p.Options = slices.Clone(p.Options)
+			out.Pending = append(out.Pending, p)
+		}
+		return out
+	})
+	if err != nil {
+		return WorkPayload{}, err
+	}
+	out := v.(WorkPayload)
+	if out.Jobs == nil {
+		out.Jobs = []projection.Job{}
+	}
+	// A shell's output reaches only its file, so its activity is the
+	// file's; stat it here, off the loop.
+	for i, j := range out.Jobs {
+		if !proto.JobDone(j.Status) {
+			out.Jobs[i].LastActivityAt = projection.OutputActivity(j)
+		}
+	}
+	return out, nil
+}
+
+// WorkHistory pages back through the thread's finished jobs: see
+// projection.State.WorkHistory.
+func (a *Actor) WorkHistory(ctx context.Context, before int64, limit int) ([]projection.WorkTurn, int64, error) {
+	type page struct {
+		turns []projection.WorkTurn
+		next  int64
+	}
+	v, err := a.read(ctx, func(s *projection.State) any {
+		turns, next := s.WorkHistory(before, limit)
+		return page{turns, next}
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	p := v.(page)
+	return p.turns, p.next, nil
 }
 
 // ItemsPage is the page of at most maxTop top-level items ending before index
@@ -769,15 +914,6 @@ func (a *Actor) Children(ctx context.Context, parentID string) ([]projection.Ite
 		return nil, err
 	}
 	return v.([]projection.Item), nil
-}
-
-// Jobs is every job, which a wire copy windows.
-func (a *Actor) Jobs(ctx context.Context) ([]projection.Job, error) {
-	v, err := a.read(ctx, func(s *projection.State) any { return s.WireJobs() })
-	if err != nil {
-		return nil, err
-	}
-	return v.([]projection.Job), nil
 }
 
 // Subscribe registers a live listener. Callers must Unsubscribe.
@@ -1010,25 +1146,68 @@ func (a *Actor) StopJob(ctx context.Context, jobID string) error {
 // slow link never waits on a multi-megabyte shell log.
 const jobOutputChunk = 64 * 1024
 
-// JobOutput reads the job's output file from offset. next is where the next
-// read starts; done is true once the job has finished and the read reached
-// the end of the file. A job with no output file is refused.
-func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (text string, next int64, done bool, err error) {
-	state, err := a.State(ctx)
-	if err != nil {
-		return "", 0, false, err
+// JobOutput is one read of a job's output and where the job stands.
+type JobOutput struct {
+	Text string `json:"text"`
+	// Offset is where the next read starts.
+	Offset int64 `json:"offset"`
+	// Done: the job has finished and the read reached the end of the file.
+	Done       bool   `json:"done"`
+	Status     string `json:"status"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+	// LastActivityAt is when the job last showed life, its output growing
+	// included: the later of the projection's and the file's modification
+	// time, which is all a shell writing to a file says about itself.
+	LastActivityAt int64 `json:"lastActivityAt,omitempty"`
+	// Replace: the job has no output file (a Codex background terminal, a
+	// long Pi shell), so Text is the whole of what its tool call shows — the
+	// live tail while it runs, the output preview once it is done — and
+	// replaces what the reader has rather than extending it. Offset is 0.
+	Replace bool `json:"replace,omitempty"`
+}
+
+// JobOutput reads the job's output file from offset. A job with no output
+// file answers with its tool call's text in one piece (see Replace); one
+// with neither is refused.
+func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobOutput, error) {
+	// Only the job, and the text of its call when it has no file, are
+	// copied out: a poll must not clone a thread of thousands of jobs.
+	type found struct {
+		job      projection.Job
+		text     string
+		haveText bool
 	}
-	var job *projection.Job
-	for i := range state.Jobs {
-		if state.Jobs[i].ID == jobID {
-			job = &state.Jobs[i]
+	v, err := a.read(ctx, func(s *projection.State) any {
+		for i := len(s.Jobs) - 1; i >= 0; i-- {
+			if s.Jobs[i].ID != jobID {
+				continue
+			}
+			f := &found{job: s.Jobs[i]}
+			if f.job.OutputFile == "" && f.job.ToolCallID != "" {
+				if it, ok := s.ItemByID(f.job.ToolCallID); ok {
+					f.text, f.haveText = callText(it), true
+				}
+			}
+			return f
 		}
+		return (*found)(nil)
+	})
+	if err != nil {
+		return JobOutput{}, err
 	}
-	if job == nil {
-		return "", 0, false, fmt.Errorf("no job %q in this thread", jobID)
+	hit := v.(*found)
+	if hit == nil {
+		return JobOutput{}, fmt.Errorf("no job %q in this thread", jobID)
 	}
+	job := &hit.job
+	out := JobOutput{Status: job.Status, ExitCode: job.ExitCode, FinishedAt: job.FinishedAt, LastActivityAt: job.LastActivityAt}
 	if job.OutputFile == "" {
-		return "", 0, false, fmt.Errorf("job %q has no output file", jobID)
+		if !hit.haveText {
+			return JobOutput{}, fmt.Errorf("job %q has no output file", jobID)
+		}
+		out.Text, out.Replace, out.Done = hit.text, true, proto.JobDone(job.Status)
+		return out, nil
 	}
 	if offset < 0 {
 		offset = 0
@@ -1038,29 +1217,31 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (text
 		if os.IsNotExist(err) {
 			// The harness names the file before it writes it; an absent file
 			// is an empty one, not an error.
-			return "", offset, proto.JobDone(job.Status), nil
+			out.Offset, out.Done = offset, proto.JobDone(job.Status)
+			return out, nil
 		}
-		return "", 0, false, err
+		return JobOutput{}, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", 0, false, err
+		return JobOutput{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", 0, false, fmt.Errorf("job %q output is not a regular file", jobID)
+		return JobOutput{}, fmt.Errorf("job %q output is not a regular file", jobID)
 	}
+	out.LastActivityAt = max(out.LastActivityAt, info.ModTime().UnixMilli())
 	if offset > info.Size() {
 		offset = info.Size()
 	}
 	buf := make([]byte, jobOutputChunk)
 	n, err := f.ReadAt(buf, offset)
 	if err != nil && err != io.EOF {
-		return "", 0, false, err
+		return JobOutput{}, err
 	}
-	next = offset + int64(n)
-	done = proto.JobDone(job.Status) && next >= info.Size()
-	return string(buf[:n]), next, done, nil
+	out.Text, out.Offset = string(buf[:n]), offset+int64(n)
+	out.Done = proto.JobDone(job.Status) && out.Offset >= info.Size()
+	return out, nil
 }
 
 // interruptedJobs finishes every job still live in a state whose process is
@@ -1170,6 +1351,11 @@ func (a *Actor) run() {
 	}
 	a.turnFailed = a.state.LastTurnFailed()
 	a.mu.Unlock()
+	// The row may hold a rollup the log has moved past: a restart zeroed
+	// what was running, a failure was acked while no actor held the thread.
+	if a.noteWork() {
+		a.notifyRollup()
+	}
 	for {
 		var flush <-chan time.Time
 		if a.deltaFlush != nil {
@@ -1247,6 +1433,12 @@ func (a *Actor) handle(c command) (stop bool) {
 		c.reply <- cmdResult{err: a.handleSchedule(c)}
 	case "state":
 		c.reply <- cmdResult{value: a.state.Clone()}
+	case cmdAckWork:
+		// The caller re-sends the row once this returns, so the rollup is
+		// current by then and needs no notice of its own.
+		a.workAck = max(a.workAck, c.ackSeq)
+		a.noteWork()
+		c.reply <- cmdResult{}
 	case cmdRead:
 		c.reply <- cmdResult{value: c.read(a.state)}
 	case cmdSettle:
@@ -2062,7 +2254,7 @@ func (a *Actor) shutdown(hard bool) {
 		// would erase the only cheap evidence that work was in flight. A kill
 		// -9 leaves the same value behind, so both deaths look alike.
 		phase = "turn"
-	case a.state.LiveJobs().Working():
+	case a.state.LiveJobs().HoldsBackground():
 		// Idle, but a subagent or a monitor the agent is waiting on dies
 		// with this process. The next start has to tell the agent, or it
 		// waits for a result that never comes.
@@ -2076,6 +2268,9 @@ func (a *Actor) shutdown(hard bool) {
 	if phase == "closed" || !a.teardown && !tearingDown(a.state.Phase) {
 		_ = a.store.SetPhase(ctx, a.ID, phase)
 	}
+	// Nothing runs once the process is gone and nothing waits once its
+	// requests are cancelled; the failures stay until someone dismisses them.
+	a.storeWork(store.Work{F: a.ownWork().F})
 	a.stop(phase == "closed")
 }
 
@@ -2304,14 +2499,64 @@ func (a *Actor) noteAttention() {
 	if att == projection.AttentionNeedsPrompt && (a.startsNext() || a.owedPhase() != "") {
 		att = projection.AttentionWorking
 	}
+	workChanged := a.noteWork()
 	a.mu.Lock()
 	changed := att != a.attention || failed != a.turnFailed || waits != a.waits
 	a.attention, a.turnFailed, a.waits = att, failed, waits
-	onPhase := a.onPhase
+	onPhase, onRollup := a.onPhase, a.onRollup
 	a.mu.Unlock()
-	if changed && onPhase != nil {
+	switch {
+	case changed && onPhase != nil:
+		// The row is read when it is sent, so the rollup rides along.
 		onPhase()
+	case workChanged && onRollup != nil:
+		onRollup()
 	}
+}
+
+// ownWork is the thread's own work rollup: its running jobs by kind and its
+// failures past the ack cursor from the projection, and the requests it
+// holds for a human. Cards are left out, as /pending leaves them out: a card
+// is a proposal, not something the harness is blocked on. Cheap enough for
+// every event: the projection keeps the live jobs and failures indexed.
+func (a *Actor) ownWork() store.Work {
+	var w store.Work
+	w.A, w.S, w.M, w.F = a.state.OwnWork(a.workAck)
+	w.W = len(a.state.Pending)
+	for _, e := range a.state.Elicitations {
+		if !e.IsCard() {
+			w.W++
+		}
+	}
+	return w
+}
+
+// noteWork recomputes the rollup, writes it to the thread's row when it
+// differs from what the row holds — so it survives eviction and a restart —
+// and caches it for the list. It reports whether the cached value moved;
+// telling the list is the caller's.
+func (a *Actor) noteWork() bool {
+	w := a.ownWork()
+	a.storeWork(w)
+	a.mu.Lock()
+	changed := w != a.work
+	a.work = w
+	a.mu.Unlock()
+	return changed
+}
+
+// storeWork writes w to the thread's row unless it holds it already.
+func (a *Actor) storeWork(w store.Work) {
+	if w == a.storedWork || a.store == nil {
+		return
+	}
+	if err := a.store.SetThreadWork(context.Background(), a.ID, w); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			a.logf("set work on %s: %v", a.ID, err)
+		}
+		return
+	}
+	a.storedWork = w
 }
 
 // notifyRow tells the thread list this thread's row changed.
@@ -2968,7 +3213,7 @@ func storedPhase(s *projection.State) string {
 		return "closed"
 	case s.Phase == "turn":
 		return "turn"
-	case s.Phase == "idle" && s.LiveJobs().Working():
+	case s.Phase == "idle" && s.LiveJobs().HoldsBackground():
 		return "background"
 	case s.Phase == "idle":
 		return "idle"

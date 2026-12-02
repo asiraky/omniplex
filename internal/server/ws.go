@@ -397,6 +397,27 @@ const rewindCommandTimeout = 5 * time.Minute
 // a new one; a slow harness start alone can take a minute or more.
 const restartCommandTimeout = 5 * time.Minute
 
+// closeChildTimeout bounds a close_child teardown, which runs on after the
+// command is acked: waiting on a worktree being made, then on each cleanup.
+const closeChildTimeout = 10 * time.Minute
+
+// delegated is the delegated thread a command's args name: one with a
+// parent, as a parent's view of its work shows it.
+func (s *Server) delegated(ctx context.Context, args json.RawMessage) (store.ThreadMeta, error) {
+	var a threadArgs
+	if err := json.Unmarshal(args, &a); err != nil {
+		return store.ThreadMeta{}, err
+	}
+	meta, err := s.store.Thread(ctx, a.ThreadID)
+	if err != nil {
+		return meta, err
+	}
+	if meta.ParentID == "" {
+		return meta, fmt.Errorf("thread %s was not delegated by another thread", a.ThreadID)
+	}
+	return meta, nil
+}
+
 func timeoutFor(command string) time.Duration {
 	switch command {
 	case "stage_skills", "stage_update":
@@ -765,6 +786,51 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		}
 		return map[string]any{"status": "cancelling"}, nil
 
+	case "interrupt_child":
+		// What the parent's own thread_interrupt does: the child and all it
+		// delegated stop, and none of it is news, so the parent is not woken
+		// with a stopped result and stops waiting on it. Unlike "cancel", a
+		// child's own stop button, which leaves it owed.
+		meta, err := c.srv.delegated(ctx, f.Args)
+		if err != nil {
+			return nil, err
+		}
+		n, err := c.srv.stopTree(ctx, meta.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "stopped", "descendants": n}, nil
+
+	case "close_child":
+		// What the parent's own thread_close does. A teardown can wait
+		// minutes on a worktree being made, so it is accepted once the tree
+		// is stopped and runs on; the list shows it cleaning, then closed.
+		meta, err := c.srv.delegated(ctx, f.Args)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := c.srv.stopTree(ctx, meta.ID); err != nil {
+			return nil, err
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), closeChildTimeout)
+			defer cancel()
+			if _, err := c.srv.closeTree(ctx, meta); err != nil {
+				c.srv.logf("close delegated thread %s: %v", meta.ID, err)
+			}
+		}()
+		return map[string]any{"status": "closing"}, nil
+
+	case "ack_work":
+		var a markViewedArgs
+		if err := json.Unmarshal(f.Args, &a); err != nil {
+			return nil, err
+		}
+		if err := c.srv.mgr.AckWork(ctx, a.ThreadID, a.Seq); err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "acked"}, nil
+
 	case "stop_job":
 		var a jobArgs
 		if err := json.Unmarshal(f.Args, &a); err != nil {
@@ -788,11 +854,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		text, next, done, err := actor.JobOutput(ctx, a.JobID, a.Offset)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"text": text, "offset": next, "done": done}, nil
+		return actor.JobOutput(ctx, a.JobID, a.Offset)
 
 	case "set_mode":
 		var a setModeArgs

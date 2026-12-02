@@ -70,7 +70,7 @@ var (
 	welcomeBudget  = sizes{decoded: 84_500, wire: 12_700}  // 73.5 KB, 11.0 KB
 	snapshotBudget = sizes{decoded: 211_000, wire: 52_000} // 183.6 KB, 45.2 KB
 	pageBudget     = sizes{decoded: 189_000, wire: 49_000} // 164.0 KB, 42.6 KB
-	changeBudget   = sizes{decoded: 29_500, wire: 330}     // 25.6 KB, 281 B: the whole list per change
+	changeBudget   = sizes{decoded: 660, wire: 80}         // 569 B, 67 B: one threads_delta row (was the whole list, 25.6 KB)
 )
 
 type payload struct {

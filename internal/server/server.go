@@ -316,16 +316,17 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		// The tail is what a presenter needs on screen; the rest arrives via
-		// /items as the reader scrolls up, and /children and /jobs fill in
-		// what the copy trimmed.
+		// /items as the reader scrolls up, /children fills in what the copy
+		// trimmed, and /work/history holds the finished jobs behind the
+		// work window.
 		state, err := actor.WireState(r.Context(), SnapshotItems)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		n := writeSized(w, state)
-		s.logf("thread_snapshot thread=%s duration_ms=%d payload_bytes=%d turns=%d items=%d items_before=%d jobs=%d jobs_before=%d",
-			r.PathValue("id"), time.Since(started).Milliseconds(), n, len(state.Turns), len(state.Items), state.ItemsBefore, len(state.Jobs), state.JobsBefore)
+		s.logf("thread_snapshot thread=%s duration_ms=%d payload_bytes=%d turns=%d items=%d items_before=%d jobs=%d history_count=%d",
+			r.PathValue("id"), time.Since(started).Milliseconds(), n, len(state.Turns), len(state.Items), state.ItemsBefore, len(state.Jobs), state.HistoryCount)
 	})
 
 	// The page of timeline items older than the client's window. `before` is
@@ -419,23 +420,68 @@ func (s *Server) Handler() http.Handler {
 			r.PathValue("id"), r.PathValue("itemId"), time.Since(started).Milliseconds(), len(items), n)
 	})
 
-	// Every job, for the reader who opens the full list: a wire copy keeps
-	// the running ones and the latest finished.
-	mux.HandleFunc("GET /api/threads/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+	// The thread's work window: what runs, what finished since the reader
+	// last looked or dismissed it, the permissions it waits on, and how many
+	// finished jobs lie behind the window as history. View, not Peek, so an
+	// unloaded thread answers too: its window is what its log left running.
+	mux.HandleFunc("GET /api/threads/{id}/work", func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		actor, err := s.mgr.View(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		jobs, err := actor.Jobs(r.Context())
+		work, err := actor.WorkNow(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		n := writeSized(w, map[string]any{"jobs": orEmpty(jobs)})
-		s.logf("thread_jobs thread=%s duration_ms=%d jobs=%d payload_bytes=%d",
-			r.PathValue("id"), time.Since(started).Milliseconds(), len(jobs), n)
+		n := writeSized(w, work)
+		s.logf("thread_work thread=%s duration_ms=%d jobs=%d history=%d payload_bytes=%d",
+			r.PathValue("id"), time.Since(started).Milliseconds(), len(work.Jobs), work.HistoryCount, n)
+	})
+
+	// Finished jobs older than the work window, newest turn first. `before`
+	// is the cursor the last page handed back as nextBefore (absent for the
+	// first page); a reply without nextBefore is the last page.
+	mux.HandleFunc("GET /api/threads/{id}/work/history", func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		q := r.URL.Query()
+		var before int64
+		if v := q.Get("before"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				writeError(w, http.StatusBadRequest, "before must be a non-negative integer")
+				return
+			}
+			before = n
+		}
+		limit := 0
+		if v := q.Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+				return
+			}
+			limit = n
+		}
+		actor, err := s.mgr.View(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		turns, next, err := actor.WorkHistory(r.Context(), before, limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		page := struct {
+			Turns      []projection.WorkTurn `json:"turns"`
+			NextBefore int64                 `json:"nextBefore,omitempty"`
+		}{orEmpty(turns), next}
+		n := writeSized(w, page)
+		s.logf("thread_work_history thread=%s duration_ms=%d turns=%d payload_bytes=%d",
+			r.PathValue("id"), time.Since(started).Milliseconds(), len(turns), n)
 	})
 
 	// What a thread waits on a human for, so a parent's view can answer its
