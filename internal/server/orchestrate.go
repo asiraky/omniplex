@@ -1572,6 +1572,10 @@ type orchestrator struct {
 	pushed map[string]string
 	primed bool
 
+	// window is wakeWindow as it was at boot. Wake timers outlive the
+	// requests that start them, so they never read the package variable.
+	window time.Duration
+
 	sendMu sync.Mutex    // one wake delivery at a time
 	kick   chan struct{} // a scan without a list change
 	stop   chan struct{}
@@ -1579,7 +1583,7 @@ type orchestrator struct {
 }
 
 func newOrchestrator(s *Server) *orchestrator {
-	o := &orchestrator{s: s, watched: s.watched, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}}
+	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}}
 	if s.push != nil {
 		o.send = func(ctx context.Context, m push.Message) {
 			if _, err := s.push.Send(ctx, m); err != nil {
@@ -1996,7 +2000,7 @@ func (o *orchestrator) sendAfter(parent string, fresh, queued bool) {
 
 // later flushes the parent's batch once its window has passed.
 func (o *orchestrator) later(parent string) {
-	time.AfterFunc(wakeWindow, func() { o.flush(parent) })
+	time.AfterFunc(o.window, func() { o.flush(parent) })
 }
 
 func (o *orchestrator) stopped() bool {

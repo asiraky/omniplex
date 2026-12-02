@@ -13,7 +13,7 @@
  */
 
 import { splitPinned } from "~/pinned";
-import { groupThreads, visibleByProject } from "~/projectGroups";
+import { canFilterProjects, groupThreads, visibleByProject } from "~/projectGroups";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
 import { mergeByPosition, type Orderable } from "~/threadOrder";
 import { sidebarThreads } from "~/threadTree";
@@ -165,8 +165,8 @@ export function sidebarSections(
 const placeOf = ({ id, position, createdAt }: Orderable): Orderable => ({ id, position, createdAt });
 
 /** The agents the project filter leaves showing. */
-export function visibleAgents(agents: Agent[], projects: Project[], hidden: Set<string>): Agent[] {
-  if (hidden.size === 0) return agents;
+function visibleAgents(agents: Agent[], projects: Project[], hidden: Set<string>): Agent[] {
+  if (hidden.size === 0 || !canFilterProjects(projects)) return agents;
   const live = new Set(projects.map((p) => p.id));
   return agents.filter((a) => !(hidden.has(a.projectId) && live.has(a.projectId)));
 }

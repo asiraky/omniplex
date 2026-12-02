@@ -270,8 +270,11 @@ describe("Sidebar", () => {
     });
 
     it("stays on screen when the filter hides every thread", () => {
-      const projects = [{ id: "p1", name: "repo", folders: [] }] as unknown as Project[];
-      localStorage.setItem("omniplex.projectFilter", JSON.stringify(["p1"]));
+      const projects = [
+        { id: "p1", name: "repo", folders: [] },
+        { id: "p2", name: "other", folders: [] },
+      ] as unknown as Project[];
+      localStorage.setItem("omniplex.projectFilter", JSON.stringify(["p1", "p2"]));
       try {
         const props = renderSidebar({ projects });
         expect(screen.getByText(/hidden by the filter/)).toBeTruthy();
@@ -994,7 +997,6 @@ describe("Sidebar", () => {
 
       expect(rowOrder()).toEqual(["Thread b"]);
       expect(header("omniplex", 1)).toBeNull();
-      expect(screen.getByText("1 of 3 threads")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Filter threads, 1 hidden" })).toBeTruthy();
     });
 
@@ -1172,11 +1174,10 @@ describe("Sidebar: agents", () => {
     thread("t-live", { title: "backlog thread", agentId: "backlog" }),
   ];
 
-  it("lists an agent's thread under the agent, never as a row, and counts them apart", () => {
+  it("lists an agent's thread under the agent, never as a row", () => {
     renderSidebar({ threads, projects, agents: [live, idle] });
     expect(screen.queryByRole("button", { name: /^backlog thread/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Agent backlog" })).toBeTruthy();
-    expect(screen.getByText("2 threads · 2 agents")).toBeTruthy();
   });
 
   it("opens the agent's own thread or, with none, its page", () => {

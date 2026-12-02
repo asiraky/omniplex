@@ -264,9 +264,11 @@ func TestTermOutputWhileDetachedIsReplayedOnReattach(t *testing.T) {
 	if err := first.next(ctx); err != nil || len(first.syncs) != 1 || first.syncs[0] != 0 {
 		t.Fatalf("a fresh terminal should open with sync 0, got %v (%v)", first.syncs, err)
 	}
-	// Quoted so the echo of the typed line cannot be what matches.
-	first.input(t, ctx, "sleep 1; echo do\"\"ne\n")
-	first.until(t, ctx, "sleep 1")
+	// Quoted so the echo of the typed line cannot be what matches. The echo
+	// itself is no signal: typed before sh prints its prompt, it can come
+	// back with the prompt in the middle of it.
+	first.input(t, ctx, "echo st\"\"arted; sleep 1; echo do\"\"ne\n")
+	first.until(t, ctx, "started")
 	received := first.offset
 	first.conn.Close(websocket.StatusNormalClosure, "")
 
@@ -284,7 +286,7 @@ func TestTermOutputWhileDetachedIsReplayedOnReattach(t *testing.T) {
 		t.Fatalf("reattach should resume at %d, got syncs %v (%v)", received, second.syncs, err)
 	}
 	second.until(t, ctx, "done")
-	if strings.Contains(second.out.String(), "sleep 1") {
+	if strings.Contains(second.out.String(), "started") {
 		t.Fatalf("reattach resent output the client already had: %q", second.out.String())
 	}
 }
@@ -588,8 +590,8 @@ func TestTermReattachBehindTheRingResumesFromItsStart(t *testing.T) {
 
 	first := &termReader{conn: rig.dial(t, ctx, rig.client, "id=flood")}
 	_ = first.next(ctx)
-	first.input(t, ctx, "sleep 1; head -c 400000 /dev/zero | tr '\\0' x; echo; echo fl\"\"ooded\n")
-	first.until(t, ctx, "sleep 1")
+	first.input(t, ctx, "echo st\"\"arted; sleep 1; head -c 400000 /dev/zero | tr '\\0' x; echo; echo fl\"\"ooded\n")
+	first.until(t, ctx, "started")
 	first.conn.Close(websocket.StatusNormalClosure, "")
 
 	sess := rig.session("flood")
@@ -678,8 +680,8 @@ func TestTermExitWhileDetachedIsReplayedThenForgotten(t *testing.T) {
 
 	first := &termReader{conn: rig.dial(t, ctx, rig.client, "id=late")}
 	_ = first.next(ctx)
-	first.input(t, ctx, "sleep 0.3; echo do\"\"ne; exit\n")
-	first.until(t, ctx, "sleep 0.3")
+	first.input(t, ctx, "echo st\"\"arted; sleep 0.3; echo do\"\"ne; exit\n")
+	first.until(t, ctx, "started")
 	received := first.offset
 	first.conn.Close(websocket.StatusNormalClosure, "")
 
@@ -710,8 +712,8 @@ func TestTermExitedTerminalNobodyReadsIsForgottenAfterTheTTL(t *testing.T) {
 
 	tr := &termReader{conn: rig.dial(t, ctx, rig.client, "id=orphan")}
 	_ = tr.next(ctx)
-	tr.input(t, ctx, "sleep 0.2; exit\n")
-	tr.until(t, ctx, "sleep 0.2")
+	tr.input(t, ctx, "echo st\"\"arted; sleep 0.2; exit\n")
+	tr.until(t, ctx, "started")
 	tr.conn.Close(websocket.StatusNormalClosure, "")
 
 	sess := rig.session("orphan")

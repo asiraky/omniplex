@@ -12,6 +12,7 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import { canFilterProjects } from "~/projectGroups";
 import type { Project } from "~/protocol";
 
 /**
@@ -55,7 +56,7 @@ export function ThreadFilter({
   // Only what is both hidden and still real counts: an id left behind by a
   // deleted project hides nothing, so it must not light the trigger. With one
   // project there is nothing to choose between.
-  const choosing = projects.length > 1;
+  const choosing = canFilterProjects(projects);
   const off = choosing ? projects.filter((p) => hiddenProjects.has(p.id)).length : 0;
   const name = off > 0 ? `Filter threads, ${off} hidden` : "Filter threads";
   // Radix closes the menu on select by default, which would make narrowing

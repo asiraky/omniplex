@@ -49,14 +49,12 @@ import type { AgentTab } from "~/lib/agentNav";
 import { jumpCommand, type CommandId } from "~/lib/keybindings";
 import { isTitleEditor } from "~/lib/threadTitle";
 import { cn } from "~/lib/utils";
-import { visibleByProject } from "~/projectGroups";
 import { newCount } from "~/threadStatus";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
 import {
   AGENTS_KEY,
   sectionRows,
   sidebarSections,
-  visibleAgents,
   type PinnedRow,
   type SidebarSection,
 } from "~/sidebarOrder";
@@ -77,6 +75,15 @@ const WIDTH_KEY = "omniplex.sidebarWidth";
 const MIN_WIDTH = 208;
 const MAX_WIDTH = 480;
 const DEFAULT_WIDTH = 288;
+
+// The footer's touch target: 44px tall on a coarse pointer, and never wider
+// than the box (0px means the box's own width), so neighbours that touch at
+// the sidebar's narrowest still never share a thumb.
+const FOOTER_HIT = "hit-44 relative [--hit-w:0px]";
+// Muted ink for every footer control but the dot, which has its own colour,
+// and an open terminal, which is lit.
+const FOOTER_INK = "text-muted-foreground hover:text-foreground";
+const FOOTER_CONTROL = `${FOOTER_HIT} ${FOOTER_INK}`;
 
 interface SidebarProps {
   threads: ThreadMeta[];
@@ -561,12 +568,6 @@ function SidebarPanel({
   // Reorder mode is this panel's alone: closing the sheet ends it, so the
   // next time the list opens its rows are for opening threads again.
   const [reordering, setReordering] = useState(false);
-  // The footer's job is to admit that threads are missing. An agent's
-  // threads are the agent's, counted with it rather than as threads.
-  const listed = props.threads.filter((t) => !t.agentId);
-  const shownCount = visibleByProject(listed, props.projects, projectView.hidden).length;
-  const shownAgents = visibleAgents(props.agents, props.projects, projectView.hidden).length;
-  const agentCount = props.agents.length;
   return (
     <div className="bg-sidebar text-sidebar-foreground flex h-full min-h-0 flex-col">
       {/* Two rows. The top is the wordmark and the way to put it away,
@@ -718,23 +719,11 @@ function SidebarPanel({
 
       <Separator />
 
-      {/* The gaps are tight so the count keeps a line to itself. On a phone
-          the 44px targets abut: their padding is the spacing. From md up the
-          icons hug their 24px glyphs, 4px apart; a touch screen that wide (an
-          iPad) gets 44px tall targets back as hit area, no wider than the
-          pitch so neighbours' targets do not overlap. */}
-      <div className="flex items-center px-3 md:gap-1 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
-        {/* Filtered, the count says so: with grouping gone there is nothing
-            else on screen to admit that threads are missing. */}
-        <span className="text-muted-foreground flex-1 text-[11px]">
-          {shownCount < listed.length
-            ? `${shownCount} of ${listed.length} threads`
-            : `${listed.length} thread${listed.length === 1 ? "" : "s"}`}
-          {agentCount > 0 &&
-            (shownAgents < agentCount
-              ? ` · ${shownAgents} of ${agentCount} agents`
-              : ` · ${agentCount} agent${agentCount === 1 ? "" : "s"}`)}
-        </span>
+      {/* Every control is IconButton's box, 44px for a thumb and 32px for a
+          pointer, spread edge to edge so the gaps between them are equal. The
+          docked sidebar's narrowest is 207px inside its border; md:px-1.5
+          leaves 195px of it for the 192px six boxes need. */}
+      <div className="flex items-center justify-between px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:px-1.5">
         {/* The shell on the box: always on screen, whatever the filter
             hides. */}
         <IconButton
@@ -743,10 +732,10 @@ function SidebarPanel({
           onClick={openTerminal}
           aria-current={props.terminalOpen ? "page" : undefined}
           className={cn(
-            "hit-44 relative [--hit-w:28px] md:size-6",
+            FOOTER_HIT,
             props.terminalOpen
               ? "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent dark:hover:bg-sidebar-accent"
-              : "text-muted-foreground hover:text-foreground",
+              : FOOTER_INK,
           )}
         >
           <SquareTerminalIcon />
@@ -758,7 +747,7 @@ function SidebarPanel({
             <IconButton
               label="Usage and limits"
               onClick={props.onShowUsage}
-              className="text-muted-foreground hover:text-foreground hit-44 relative [--hit-w:28px] md:size-6"
+              className={FOOTER_CONTROL}
             >
               <ActivityIcon />
             </IconButton>
@@ -771,30 +760,18 @@ function SidebarPanel({
         <IconButton
           label="Skills, MCP and sign-ins"
           onClick={props.onShowSkills}
-          className="text-muted-foreground hover:text-foreground hit-44 relative [--hit-w:28px] md:size-6"
+          className={FOOTER_CONTROL}
         >
           <BlocksIcon />
         </IconButton>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={props.onShowAccess}
-              aria-label="How to reach this server"
-              // The dot stays a dot; the target around it is thumb-sized on a
-              // phone and shrinks to the dot again from md up, where touch
-              // keeps a thumb's target as hit area.
-              className="focus-visible:ring-ring hit-44 relative flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full [--hit-w:28px] outline-none focus-visible:ring-2 md:size-6"
-            >
-              <StatusDot status={props.status} />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>How to reach this server</TooltipContent>
-        </Tooltip>
-        <IconButton label="Settings" shortcut="settings" onClick={props.onShowSettings} className="hit-44 relative [--hit-w:32px]">
+        {/* The dot stays a dot, in the same box as the icons beside it. */}
+        <IconButton label="How to reach this server" onClick={props.onShowAccess} className={FOOTER_HIT}>
+          <StatusDot status={props.status} />
+        </IconButton>
+        <IconButton label="Settings" shortcut="settings" onClick={props.onShowSettings} className={FOOTER_CONTROL}>
           <SettingsIcon />
         </IconButton>
-        <ThemeToggle />
+        <ThemeToggle className={FOOTER_CONTROL} />
       </div>
     </div>
   );
