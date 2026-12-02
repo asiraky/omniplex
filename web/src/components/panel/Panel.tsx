@@ -85,8 +85,6 @@ export interface PanelProps {
   threadId: string;
   /** A ws command, for stopping a job and tailing a shell's output. */
   command: (command: string, args: unknown) => Promise<any>;
-  /** The jobs the snapshot left out, for the jobs surface. */
-  loadAllJobs?: () => Promise<ThreadState | null>;
   open: boolean;
   onClose: () => void;
   /** One click to the full content width, one click back. No in-between. */
@@ -238,7 +236,6 @@ function SurfaceIcon({ s, className }: { s: Surface; className?: string }) {
 function PanelBody({
   threadId,
   command,
-  loadAllJobs,
   open,
   onClose,
   expanded: panelExpanded,
@@ -611,7 +608,6 @@ function PanelBody({
           <JobsSurface
             threadId={threadId}
             command={command}
-            loadAllJobs={loadAllJobs}
             focus={jobFocus}
             threads={threads}
             onOpenThread={onOpenThread}

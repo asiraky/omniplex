@@ -94,25 +94,6 @@ describe("an agent's drill-down", () => {
   });
 });
 
-describe("the roster with jobs left out", () => {
-  it("loads them on request, and offers a retry when that fails", async () => {
-    const loadAllJobs = vi.fn<() => Promise<ThreadState | null>>().mockResolvedValueOnce(null).mockResolvedValueOnce(thread());
-    mount(thread({ historyCount: 7 }), <JobsSurface threadId="s1" command={vi.fn()} loadAllJobs={loadAllJobs} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Show earlier jobs" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    expect(loadAllJobs).toHaveBeenCalledTimes(2);
-  });
-
-  it("offers them even when nothing loaded is visible", () => {
-    mount(
-      thread({ jobs: [], historyCount: 3 }),
-      <JobsSurface threadId="s1" command={vi.fn()} loadAllJobs={vi.fn()} />,
-    );
-    expect(screen.getByRole("button", { name: "Show earlier jobs" })).toBeTruthy();
-  });
-});
-
 describe("a job asked for from outside", () => {
   const planner: Job = { ...agent, id: "j2", toolCallId: "task2", name: "Plan" };
   const said2 = (id: string, text: string): Item => ({ ...said(id, text), parentId: "task2" });

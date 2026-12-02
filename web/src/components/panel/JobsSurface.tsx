@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
 import { Markdown } from "~/components/Markdown";
-import { RetryRow, textButton } from "~/components/RetryRow";
+import { RetryRow } from "~/components/RetryRow";
 import { Elapsed } from "~/components/Elapsed";
 import { Spinner } from "~/components/ui/spinner";
 import { fmtTokens } from "~/lib/format";
@@ -19,8 +19,6 @@ export interface JobsSurfaceProps {
   threadId: string;
   /** A ws command: `stop_job` and `thread_job_output`. */
   command: (command: string, args: unknown) => Promise<any>;
-  /** Fetch the jobs the snapshot left out (`state.jobsBefore`); null on failure. */
-  loadAllJobs?: () => Promise<ThreadState | null>;
   /**
    * What to show, asked for from outside: a job (a row of the transcript's
    * agents card) or the roster (the jobs strip). Each new nonce applies it
@@ -354,25 +352,6 @@ function AgentPane({
   );
 }
 
-/** The way to the jobs a snapshot left out, and back after 4G drops the fetch. */
-function EarlierJobs({ load }: { load: () => Promise<ThreadState | null> }) {
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const run = () => {
-    setStatus("loading");
-    // Success needs no state of its own: the merged list arrives through
-    // onState with jobsBefore cleared, and this row goes with it.
-    void load().then((next) => setStatus(next ? "idle" : "error"));
-  };
-  if (status === "error") return <RetryRow className="px-1" message="Could not load the earlier jobs." onRetry={run} />;
-  const loading = status === "loading";
-  return (
-    <button type="button" onClick={run} disabled={loading} className={textButton}>
-      {loading && <Spinner className="text-primary size-3" />}
-      {loading ? "Loading earlier jobs…" : "Show earlier jobs"}
-    </button>
-  );
-}
-
 /** One job opened from the roster: its header, and its shell or narration. */
 function OpenJob({
   threadId,
@@ -456,9 +435,9 @@ function RosterTotals({ jobs, partial }: { jobs: Job[]; partial: boolean }) {
 }
 
 /** The jobs roster: agents, shells and monitors running beside the conversation. */
-export function JobsSurface({ threadId, command, loadAllJobs, focus, threads, onOpenThread }: JobsSurfaceProps) {
+export function JobsSurface({ threadId, command, focus, threads, onOpenThread }: JobsSurfaceProps) {
   // `jobs` is the roster, `items` feeds an agent's transcript pane, and
-  // `jobsBefore` says the snapshot left some out.
+  // `historyCount` says the snapshot left some out.
   const state = useThread(useThreadStore(), surfaceFields, shallow);
   const tree = useMemo(() => jobTree(state.jobs), [state.jobs]);
   // The threads this one delegated, all the way down, from the list the app
@@ -500,7 +479,7 @@ export function JobsSurface({ threadId, command, loadAllJobs, focus, threads, on
   // most of it can be shells the roster would not show anyway.
   const missing = (state.historyCount ?? 0) > 0;
 
-  if (tree.length === 0 && delegated.length === 0 && !(missing && loadAllJobs)) {
+  if (tree.length === 0 && delegated.length === 0) {
     return (
       <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
         <BotIcon className="size-5 opacity-60" />
@@ -533,7 +512,6 @@ export function JobsSurface({ threadId, command, loadAllJobs, focus, threads, on
             </section>
           );
         })}
-        {missing && loadAllJobs && <EarlierJobs load={loadAllJobs} />}
       </div>
       <RosterTotals jobs={state.jobs} partial={missing} />
     </div>

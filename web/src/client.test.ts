@@ -1074,6 +1074,21 @@ describe("thread list deltas", () => {
   });
 });
 
+describe("work commands", () => {
+  it("sends each as a command and resolves with its ack", async () => {
+    const { c, s } = live();
+    const sent = [c.ackWork("t1", 42), c.interruptChild("t2"), c.closeChild("t3")];
+    const frames = commandFrames(s);
+    expect(frames.map((f) => [f.command, f.args])).toEqual([
+      ["ack_work", { threadId: "t1", seq: 42 }],
+      ["interrupt_child", { threadId: "t2" }],
+      ["close_child", { threadId: "t3" }],
+    ]);
+    frames.forEach((f, i) => s.reply({ type: "ack", commandId: f.commandId, result: { n: i } }));
+    expect(await Promise.all(sent)).toEqual([{ n: 0 }, { n: 1 }, { n: 2 }]);
+  });
+});
+
 describe("work fetchers", () => {
   it("fills a sparse work payload with its empty defaults", async () => {
     const fetch = serve({ jobs: [job("j1")] });

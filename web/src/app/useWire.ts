@@ -22,6 +22,7 @@ import { loadResume } from "~/resume";
 import { applyThreadsDelta, reuseThreads } from "./reuseThreads";
 import { LAST_THREAD } from "./threadKeys";
 import { createThreadStore, useThread } from "./threadStore";
+import { addAck, holdAcks, type WorkAck, type WorkAcks } from "./workAcks";
 
 export type Wire = ReturnType<typeof useWire>;
 
@@ -113,6 +114,9 @@ export function useWire() {
   // thread's status on the next one, even before the client's clear lands.
   const [heldStatus, setHeldStatus] = useState<{ threadId: string; status: TurnStatus } | null>(null);
   const clientRef = useRef<Client | null>(null);
+  // Failure dismissals sent but not yet on the server's rows: held over
+  // every list frame until one shows them (see holdAcks).
+  const workAcks = useRef<WorkAcks>(new Map());
 
   useEffect(() => {
     const client = new Client(wsURL(), {
@@ -120,11 +124,11 @@ export function useWire() {
       onThreads: (list) => {
         // The whole list as fresh JSON; the threads that did not change keep
         // their objects, so their memoised rows skip it.
-        setThreads((prev) => reuseThreads(prev, list));
+        setThreads((prev) => holdAcks(reuseThreads(prev, list), workAcks.current));
         setThreadsLoaded(true);
       },
       // Only the rows that changed, applied over the list the welcome sent.
-      onThreadsDelta: (ops) => setThreads((prev) => applyThreadsDelta(prev, ops)),
+      onThreadsDelta: (ops) => setThreads((prev) => holdAcks(applyThreadsDelta(prev, ops), workAcks.current)),
       onHarnesses: setHarnesses,
       onComposerItemsChanged: (id) => {
         if (id === activeRef.current) setComposerRevision((revision) => revision + 1);
@@ -204,6 +208,21 @@ export function useWire() {
     }),
   );
 
+  // Dismiss a thread's failed work up to `ack.seq` (lib/work.ts dismissal):
+  // on its row at once, then on the server, which every device's row
+  // follows. A refused ack is let go and the next frame for the row puts
+  // the failures back.
+  const ackWork = useCallback((threadId: string, ack: WorkAck) => {
+    addAck(workAcks.current, threadId, ack);
+    setThreads((prev) => holdAcks(prev, workAcks.current));
+    const client = clientRef.current;
+    const sent = client ? client.ackWork(threadId, ack.seq) : Promise.reject(new Error("Not connected."));
+    return sent.catch((e: Error) => {
+      if (workAcks.current.get(threadId) === ack) workAcks.current.delete(threadId);
+      toast.error("Could not dismiss that", { description: e.message });
+    });
+  }, []);
+
   const attachedId = useThread(threadStore, threadIdOf);
   const turnStatus = heldStatus && heldStatus.threadId === attachedId ? heldStatus.status : null;
 
@@ -219,6 +238,7 @@ export function useWire() {
     status,
     threads,
     threadsLoaded,
+    ackWork,
     harnesses,
     setHarnesses,
     projects,
