@@ -1854,7 +1854,7 @@ func (o *orchestrator) owedAt(child string) int64 {
 }
 
 // delivered drops what child owed: its result reached the parent another
-// way, or the parent stopped it. News of it still waiting for a wake's
+// way, the parent stopped it, or it was deleted. News of it still waiting for a wake's
 // window goes too; a wake already in the parent's queue keeps it.
 func (o *orchestrator) delivered(child string) {
 	o.mu.Lock()
@@ -2137,6 +2137,9 @@ func (o *orchestrator) flush(parent string) {
 			if more {
 				continue
 			}
+			// The parent may have been busy only for this batch: its own
+			// result is in now, and no list change will say so.
+			o.poke()
 			return
 		}
 
