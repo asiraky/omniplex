@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1146,5 +1147,32 @@ func TestHarnessDeathBeforePromptAckExplainsTurn(t *testing.T) {
 	final := got[len(got)-1].Payload.(proto.TurnFinishedPayload)
 	if final.TurnID != "t1" || final.StopReason != proto.StopError || final.Error != heapDeath {
 		t.Fatalf("turn after pi died: %+v\nwant error:\n%s", final, heapDeath)
+	}
+}
+
+// A login complaint pi made earlier is why it died only if it died of it, not
+// if something killed it from outside.
+func TestExitReasonBlamesTheLoginOnlyWhenPiExited(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script string
+		want   string
+	}{
+		"exited": {`echo "401 unauthorized: not logged in" >&2; exit 1`, proto.FailureAuth},
+		"killed": {`echo "401 unauthorized: not logged in" >&2; kill -9 $$`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", tc.script)
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			s := &session{proc: adapter.WatchProcess(cmd, stderr, func(string, ...any) {}, "pi")}
+			if _, got := s.exitReason(); got != tc.want {
+				t.Fatalf("failure = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

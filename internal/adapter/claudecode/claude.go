@@ -20,7 +20,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -495,7 +494,6 @@ type launch struct {
 // process says once it has been replaced is ignored.
 type bridge struct {
 	gen   uint64
-	cmd   *exec.Cmd
 	proc  *adapter.Process
 	tree  procgroup.Group
 	conn  *jsonrpc.Conn
@@ -539,7 +537,7 @@ func (s *session) startBridge(cfg sidecarConfig, name string, gen uint64, adopt 
 		tree.Kill()
 		return nil, fmt.Errorf("start claude bridge: %w", err)
 	}
-	b := &bridge{gen: gen, cmd: cmd, tree: tree, stdin: stdin}
+	b := &bridge{gen: gen, tree: tree, stdin: stdin}
 	b.proc = adapter.WatchProcess(cmd, stderr, s.host.Logf, "claude bridge")
 	// The read loop starts inside NewConn, and its handlers ask whether this
 	// is the session's bridge; holding procMu until it is makes them wait.
@@ -581,7 +579,7 @@ func (s *session) startBridge(cfg sidecarConfig, name string, gen uint64, adopt 
 
 // install makes b the session's bridge. procMu must be held.
 func (s *session) install(b *bridge) {
-	s.cmd, s.proc, s.tree, s.conn, s.stdin, s.gen = b.cmd, b.proc, b.tree, b.conn, b.stdin, b.gen
+	s.proc, s.tree, s.conn, s.stdin, s.gen = b.proc, b.tree, b.conn, b.stdin, b.gen
 }
 
 func (s *session) isCurrent(gen uint64) bool {
@@ -603,13 +601,8 @@ func (b *bridge) stop() {
 	if b.stdin != nil {
 		_ = b.stdin.Close()
 	}
-	if b.cmd != nil && b.cmd.Process != nil {
-		_ = b.cmd.Process.Kill()
-	}
-	if b.tree != nil {
-		b.tree.Kill()
-	}
 	if b.proc != nil {
+		b.proc.Kill(b.tree)
 		_ = b.proc.Wait()
 	}
 }
@@ -641,7 +634,6 @@ type session struct {
 	// its generation; lastGen the newest handed out, so a bridge that never
 	// made it in cannot be mistaken for the one that did.
 	procMu  sync.Mutex
-	cmd     *exec.Cmd
 	proc    *adapter.Process
 	tree    procgroup.Group
 	conn    *jsonrpc.Conn
@@ -999,7 +991,7 @@ func (s *session) Close() error {
 
 // current is the running bridge. procMu must be held.
 func (s *session) current() *bridge {
-	return &bridge{gen: s.gen, cmd: s.cmd, proc: s.proc, tree: s.tree, conn: s.conn, stdin: s.stdin}
+	return &bridge{gen: s.gen, proc: s.proc, tree: s.tree, conn: s.conn, stdin: s.stdin}
 }
 
 // watchExit ends the session when its bridge does. A bridge a rewind has
@@ -1049,7 +1041,11 @@ func (s *session) exitReason() (message, failure string) {
 	if msg, ok := loginRequired(fatal); ok {
 		return msg, proto.FailureAuth
 	}
-	if fatal != "" {
+	// Either end can be the one killed, Claude Code or the bridge around it.
+	if strings.Contains(fatal, claudeKilled) && !proc.Killed() {
+		return adapter.KilledOutsideReason("Claude Code"), ""
+	}
+	if fatal != "" && !proc.KilledOutside() {
 		msg := "claude exited: " + briefly(fatal)
 		if tail := proc.Tail(); tail != "" {
 			msg += "\n" + tail
@@ -1058,6 +1054,9 @@ func (s *session) exitReason() (message, failure string) {
 	}
 	return proc.ExitReason(conn.Err()), ""
 }
+
+// claudeKilled is how the Agent SDK reports that Claude Code was SIGKILLed.
+const claudeKilled = "Claude Code process terminated by signal SIGKILL"
 
 // authNeedles are what an unauthenticated Claude Code says on its way out. The
 // wording moves between releases, so this matches the several shapes it has

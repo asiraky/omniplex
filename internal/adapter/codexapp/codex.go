@@ -347,7 +347,6 @@ func (a *Adapter) CreateSession(ctx context.Context, host adapter.HostServices, 
 		mcpKeys:     mcpKeys,
 		mcpOurs:     mcpOurs,
 		host:        host,
-		cmd:         cmd,
 		proc:        adapter.WatchProcess(cmd, stderr, host.Logf, "codex"),
 		tree:        tree,
 		cwd:         o.Cwd,
@@ -481,7 +480,6 @@ func (a *Adapter) CreateSession(ctx context.Context, host adapter.HostServices, 
 
 type session struct {
 	host adapter.HostServices
-	cmd  *exec.Cmd
 	proc *adapter.Process
 	tree procgroup.Group
 	conn *jsonrpc.Conn
@@ -1037,10 +1035,7 @@ func (s *session) Close() error {
 		s.wakeQueue = nil
 		s.mu.Unlock()
 		close(s.done)
-		if s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
-		}
-		s.tree.Kill()
+		s.proc.Kill(s.tree)
 		_ = s.proc.Wait()
 	})
 	return nil

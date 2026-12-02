@@ -284,9 +284,13 @@ Keep `Delegate=yes` and `OOMPolicy=continue`. Omniplex caps each thread's
 processes at `-thread-memory` percent of RAM, and all threads together at
 `-threads-memory`, so a runaway type check or test run is killed on its own
 instead of swapping the box into the ground. The server sits outside both caps
-and stays responsive while that happens. Without `Delegate=yes` the caps are
-off or get undone when systemd reloads; without `OOMPolicy=continue` systemd
-answers that one kill by stopping the whole server.
+and stays responsive while that happens. If all threads are stuck waiting for
+memory for about ten seconds, Omniplex kills the largest process itself, if
+there is one big enough to matter. With the all-threads cap on, it also tells
+systemd-oomd to leave the threads and the server alone, because oomd ends a
+whole thread at once. Without `Delegate=yes` the caps are off or get undone when
+systemd reloads; without `OOMPolicy=continue` systemd answers that one kill by
+stopping the whole server.
 
 Do not set `MemoryHigh=` on the unit. It slows every process in the service,
 the server included, and never kills anything: two type checks that together

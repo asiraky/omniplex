@@ -225,7 +225,6 @@ export function ThreadView({
   // kept to the identities it is built from.
   const { threadCommand } = commands;
   const { switchAccount } = harness;
-  const onContinue = useCallback(() => threadCommand("continue_thread"), [threadCommand]);
   const onRetryProvision = useCallback(() => threadCommand("retry_provision"), [threadCommand]);
   const onCleanup = useCallback(() => threadCommand("cleanup_thread"), [threadCommand]);
   const loginId = provider?.canLogin ? provider.id : undefined;
@@ -335,7 +334,7 @@ export function ThreadView({
                     onLoadOlder={commands.loadOlderItems}
                     initialScroll={initialScroll}
                     onScrollChange={scroll.record}
-                    onContinue={onContinue}
+                    onContinue={commands.continueThread}
                     onLogin={onProviderLogin}
                     providerName={provider?.displayName}
                     providerReady={provider?.availability.state === "ready"}

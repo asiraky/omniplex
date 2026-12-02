@@ -39,7 +39,7 @@ it("says to reload, and keeps the thread, when the card cannot be fetched", asyn
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={() => {}}
       />
     </ThreadStoreContext.Provider>,

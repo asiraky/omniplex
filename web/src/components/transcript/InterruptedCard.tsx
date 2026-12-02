@@ -1,15 +1,19 @@
 import { ArrowRightLeftIcon, ClockIcon, LogInIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { uuid } from "~/client";
 import { Button } from "~/components/ui/button";
 import { sameDay, shortTime } from "~/lib/scheduleTime";
+import { errorText } from "~/lib/utils";
 import type { ScheduledPrompt, Turn } from "~/protocol";
 
 type SwitchTarget = { id: string; name: string };
 
 type InterruptedProps = {
   turn: Turn;
-  onContinue: () => void;
+  /** Asks the server to carry on, under this command id; rejects with what
+      went wrong. */
+  onContinue: (commandId: string) => Promise<void>;
   onLogin?: () => void;
   providerName?: string;
   /** Live: true once the instance reports ready again after a sign-in. */
@@ -286,6 +290,21 @@ function ErrorCard({
   setSending,
 }: Sending & Pick<InterruptedProps, "turn" | "onContinue">) {
   const error = turn.error ?? "";
+  // One id for every press: one that timed out may have run, and the server's
+  // ledger then answers the next rather than continuing twice.
+  const [commandId] = useState(uuid);
+  const [continueError, setContinueError] = useState("");
+  async function carryOn() {
+    setSending(true);
+    setContinueError("");
+    try {
+      // Once it goes through the card stays locked: the new turn replaces it.
+      await onContinue(commandId);
+    } catch (e) {
+      setContinueError(errorText(e));
+      setSending(false);
+    }
+  }
   // The server says what kind of failure this was; reading the message for it
   // is how every death — a harness that exited, an account that needs to log
   // in again — came to be told as a story about a restart.
@@ -309,13 +328,15 @@ function ErrorCard({
         size="sm"
         className="mt-2.5"
         disabled={sending}
-        onClick={() => {
-          setSending(true);
-          onContinue();
-        }}
+        onClick={() => void carryOn()}
       >
         {sending ? "Continuing…" : "Continue where it left off"}
       </Button>
+      {continueError && (
+        <p role="alert" className="text-destructive mt-1.5 text-[12px] break-words">
+          {continueError}
+        </p>
+      )}
     </FailureBox>
   );
 }

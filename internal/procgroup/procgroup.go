@@ -60,9 +60,17 @@ type Limits struct {
 // killer, and nothing else: one runaway type check or test run fails on its
 // own instead of dragging the machine into swap. The server itself is outside
 // both caps and keeps a reserve the trees cannot reclaim, so it stays
-// responsive while they are killed. Call it once at startup, after Sweep. It
-// fails, leaving trees uncapped, off Linux and wherever the server shares its
-// cgroup with other processes; under systemd the unit needs Delegate=yes.
-func LimitMemory(perTree, allTrees int) (Limits, error) {
-	return limitMemory(perTree, allTrees)
+// responsive while they are killed.
+//
+// The kernel can take minutes to get there, so from then on LimitMemory also
+// watches for all trees being stalled together against a cap and kills the
+// largest process itself, saying so through logf. With allTrees set,
+// systemd-oomd is told to leave the trees and the server alone: it kills whole
+// trees.
+//
+// Call it once at startup, after Sweep. It fails, leaving trees uncapped, off
+// Linux and wherever the server shares its cgroup with other processes; under
+// systemd the unit needs Delegate=yes.
+func LimitMemory(perTree, allTrees int, logf func(format string, args ...any)) (Limits, error) {
+	return limitMemory(perTree, allTrees, logf)
 }
