@@ -188,7 +188,7 @@ describe("ThreadDraft", () => {
 
     expect(confirm).not.toHaveBeenCalled();
     expect(onCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "bypassPermissions" }), false,
+      expect.objectContaining({ mode: "bypassPermissions" }), false, expect.any(String),
     );
   });
 
@@ -271,7 +271,7 @@ describe("ThreadDraft", () => {
     fireEvent.click(start);
     await waitFor(() => expect(onCreate).toHaveBeenCalled());
     expect(onCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ harness: "codex", mode: "full-access", effort: "xhigh" }), false,
+      expect.objectContaining({ harness: "codex", mode: "full-access", effort: "xhigh" }), false, expect.any(String),
     );
   });
 
@@ -300,7 +300,7 @@ describe("ThreadDraft", () => {
     await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(start);
     await waitFor(() => expect(onCreate).toHaveBeenCalled());
-    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-sonnet-5[1m]" }), false);
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-sonnet-5[1m]" }), false, expect.any(String));
   });
 
   // The flag is the only thing that decides it: an Opus row the harness did
@@ -680,7 +680,7 @@ describe("the command menu before the thread exists", () => {
     }
     fireEvent.keyDown(box(), { key: "Enter" });
     await waitFor(() =>
-      expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ text: "clear out /tmp" }), false),
+      expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ text: "clear out /tmp" }), false, expect.any(String)),
     );
   });
 });
@@ -705,7 +705,7 @@ describe("the remembered project", () => {
     const start = screen.getByRole("button", { name: "Send" });
     await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(start);
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p1" }), false));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p1" }), false, expect.any(String)));
   });
 
   it("falls back to the remembered project when the active project is unavailable", () => {
@@ -935,7 +935,7 @@ describe("remembered thread choices", () => {
           model: "codex-advanced",
           mode: "codex-bypass",
           effort: "high",
-        }), false,
+        }), false, expect.any(String),
       ),
     );
   });
@@ -987,7 +987,7 @@ describe("remembered thread choices", () => {
     fireEvent.click(send);
     await waitFor(() =>
       expect(onCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ model: "codex-basic", effort: "high" }), false,
+        expect.objectContaining({ model: "codex-basic", effort: "high" }), false, expect.any(String),
       ),
     );
   });

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { useDraft, type DraftStore } from "~/app/draftStore";
 import { NEW_THREAD } from "~/app/threadKeys";
 import type { DraftPreset } from "~/app/useThreadSelection";
-import type { ConnectionStatus } from "~/client";
+import { uuid, type ConnectionStatus } from "~/client";
 import type { Attachment } from "~/lib/attachments";
 import { Composer, type ComposerHandle } from "~/components/Composer";
 import { useComposerItems } from "~/components/composer/useComposerItems";
@@ -155,7 +155,8 @@ export function ThreadDraft({
   /** Where the message being typed lives, under the not-yet-a-thread key. */
   drafts: DraftStore;
   /** `schedule` starts the thread empty and opens a schedule for the message. */
-  onStart: (input: NewThreadInput, schedule?: boolean) => Promise<void>;
+  /** `commandId` is the message's id, the one the draft drew it under. */
+  onStart: (input: NewThreadInput, schedule?: boolean, commandId?: string) => Promise<void>;
   /**
    * Starts one thread per model, the draft's own first. Throws only when none
    * started. Absent, there is no comparing.
@@ -309,9 +310,12 @@ export function ThreadDraft({
     setStarting(true);
     setError(null);
     // A schedule does not send it now.
+    // The message's id from here on, so each view that draws it after this
+    // one takes the same bubble over.
+    const commandId = uuid();
     if (!schedule) {
       const going = (attachments ?? []).filter((a) => a.status !== "error");
-      setSent({ commandId: "", text, attachments: going, status: "pending" });
+      setSent({ commandId, text, attachments: going, status: "pending" });
       // Where the thread will show it next, while its harness starts.
       preloadQueuedCard();
     }
@@ -335,7 +339,7 @@ export function ThreadDraft({
         await onCompare(compare.runs(input));
         compare.clear();
       } else {
-        await onStart(input, schedule);
+        await onStart(input, schedule, commandId);
       }
       saveLastProject(project.id);
       remembered.recordStart(project.id, {
@@ -370,8 +374,9 @@ export function ThreadDraft({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {sent ? (
-        // Where the thread's transcript will have it, at the foot of the view.
-        <SentPrompts sends={[sent]} threadId="" className="justify-end pb-6" />
+        // Where the attaching view and then the thread's transcript will have
+        // it: at the top, as the transcript lifts the newest prompt.
+        <SentPrompts sends={[sent]} threadId="" className="pt-6" />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center px-4 pb-6 text-center">
           <DraftHero

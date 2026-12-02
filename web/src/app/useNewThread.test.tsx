@@ -126,24 +126,25 @@ describe("useNewThread", () => {
   const input = { model: "opus", text: "fix the bug", workspace: "managed" } as NewThreadInput;
 
   /** A server that answers create_thread at once with the given reply. */
-  function setupNew(reply: Reply) {
+  function setupNew(reply: Reply, files: { key: string; file: File }[] = []) {
     const outbox = createOutbox();
     const client = { command: vi.fn(async () => reply) };
     const wire = { clientRef: { current: client } } as unknown as Wire;
     // What the outbox held when the thread opened: the view's first frame.
     const select = vi.fn(() => outbox.get());
     const store = {
-      attachments: {},
-      draftFiles: { current: new Map() },
+      attachments: { [NEW_THREAD]: files.map(({ key }) => ({ key, kind: "image", status: "ready" })) },
+      draftFiles: { current: new Map(files.map(({ key, file }) => [key, file])) },
       outbox,
       setDraft: vi.fn(),
       setAttachments: vi.fn(),
-      uploadInto: vi.fn(),
+      uploadInto: vi.fn(async () => {}),
     } as unknown as ComposerDrafts;
+    const sendWhenUploaded = vi.fn();
     const { result } = renderHook(() =>
-      useNewThread({ wire, store, select, openSchedule: vi.fn(), sendWhenUploaded: vi.fn() }),
+      useNewThread({ wire, store, select, openSchedule: vi.fn(), sendWhenUploaded }),
     );
-    return { start: result.current, client, outbox, select, store };
+    return { start: result.current, client, outbox, select, store, sendWhenUploaded };
   }
 
   it("hands the message to the outbox, under the create's id, before the thread opens", async () => {
@@ -155,6 +156,26 @@ describe("useNewThread", () => {
     const shown = [{ commandId, threadId: "t1", text: "fix the bug", attachments: [], status: "acked" }];
     expect(select.mock.results[0].value).toMatchObject(shown);
     expect(outbox.get()).toMatchObject(shown);
+  });
+
+  it("sends the message under the id the draft drew it under", async () => {
+    const { start, client, outbox } = setupNew({ threadId: "t1" });
+    await act(() => start(input, false, "c-draft"));
+
+    expect(client.command).toHaveBeenCalledWith("create_thread", input, "c-draft");
+    expect(outbox.get()).toMatchObject([{ commandId: "c-draft", threadId: "t1" }]);
+  });
+
+  it("starts a thread for a message with files empty, and sends the message after under the draft's id", async () => {
+    const file = new File(["x"], "a.png", { type: "image/png" });
+    const { start, client, sendWhenUploaded } = setupNew({ threadId: "t1" }, [{ key: "k1", file }]);
+    await act(() => start(input, false, "c-draft"));
+
+    const [, , createId] = client.command.mock.calls[0] as unknown as [string, unknown, string];
+    expect(createId).not.toBe("c-draft");
+    expect(sendWhenUploaded).toHaveBeenCalledWith(
+      expect.objectContaining({ commandId: "c-draft", threadId: "t1", text: "fix the bug" }),
+    );
   });
 
   it("hands nothing over when the message did not send, and puts it back in the composer", async () => {

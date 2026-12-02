@@ -33,7 +33,9 @@ export function useNewThread({
   const { clientRef } = wire;
   const { attachments, draftFiles, outbox, setDraft, setAttachments, uploadInto } = store;
   return useCallback(
-    async (input: NewThreadInput, schedule = false) => {
+    // `commandId` is the message's: the draft drew it under that id, and the
+    // thread's views take the same bubble over by it.
+    async (input: NewThreadInput, schedule = false, commandId = uuid()) => {
       const pending = (attachments[NEW_THREAD] ?? []).flatMap((a) => {
         const file = draftFiles.current.get(a.key);
         return file ? [{ a, file }] : [];
@@ -41,11 +43,12 @@ export function useNewThread({
       const later = schedule || pending.length > 0;
       // The server stamps the message's events with the create's id, which is
       // how the thread's transcript knows its copy of the message has landed.
-      const commandId = uuid();
+      // A thread started empty carries no message, and the message goes later
+      // under its own id.
       const res = await clientRef.current!.command(
         "create_thread",
         later ? { ...input, text: "" } : input,
-        commandId,
+        later ? uuid() : commandId,
       );
       const threadId: string = res.threadId;
       setDraft(NEW_THREAD, "");
@@ -84,7 +87,7 @@ export function useNewThread({
       const uploads = pending.map(({ a, file }) => uploadInto(threadId, a.key, file));
       if (!schedule) {
         for (const u of uploads) u.catch(() => {});
-        sendWhenUploaded({ commandId: uuid(), threadId, text: input.text, attachments: going });
+        sendWhenUploaded({ commandId, threadId, text: input.text, attachments: going });
         return;
       }
 

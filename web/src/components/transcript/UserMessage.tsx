@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { parseAttachedFiles, type Artefact } from "~/lib/artefacts";
 import { SPEAK_ROOT_ATTR } from "~/lib/speechAttrs";
@@ -23,6 +23,15 @@ const MAX_COLLAPSED_USER_MESSAGE_LINES = 12;
 // swallowing a whole line of text.
 const COLLAPSED_USER_MESSAGE_FADE = "1.75rem";
 const COLLAPSED_USER_MESSAGE_MASK = `linear-gradient(to bottom, black calc(100% - ${COLLAPSED_USER_MESSAGE_FADE}), transparent)`;
+
+// Sends some view has drawn while only this client had them. A new thread's
+// first message is drawn by the draft, then the attaching view, then the
+// thread's transcript: three trees, so three nodes. Each one after the first
+// takes the bubble over where it already is, so it skips the fade-in that
+// would blink it out and slide it up again. Within one transcript the server's
+// copy takes the send's node over and never mounts, and the entry is dropped
+// once it does.
+const drawnSends = new Set<string>();
 
 // The user's own prompt, which — unlike everything else in the transcript — can
 // be an arbitrarily large paste. Left alone it renders at full height forever
@@ -62,6 +71,13 @@ export function UserMessage({
   // the fade.
   const [expanded, setExpanded] = useRevealOpen((id) => id === item.id);
   const [overflowing, setOverflowing] = useState(false);
+  const key = promptKey(item);
+  // Read once, at mount: whether this bubble was on screen before this node was.
+  const [takenOver] = useState(() => drawnSends.has(key));
+  useEffect(() => {
+    if (sent) drawnSends.add(key);
+    else drawnSends.delete(key);
+  }, [key, sent]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -100,7 +116,12 @@ export function UserMessage({
   };
 
   return (
-    <div ref={wrapRef} data-msg-id={promptKey(item)} data-item-id={item.id} className="group fade-in flex flex-col items-end">
+    <div
+      ref={wrapRef}
+      data-msg-id={key}
+      data-item-id={item.id}
+      className={cn("group flex flex-col items-end", !takenOver && "fade-in")}
+    >
       {item.images && item.images.length > 0 && (
         <PromptImages threadId={threadId} images={item.images} previews={local?.previews} />
       )}
@@ -152,7 +173,7 @@ export function UserMessage({
         </button>
       )}
       {/* Read-aloud reads the bubble; an attachment-only message has none. */}
-      {sent ? <Sending acked={sent.status === "acked"} /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
+      {sent ? <Sending acked={sent.status === "acked"} shown={takenOver} /> : <MessageMeta item={item} speakRef={shown ? bodyRef : undefined} rawMarkdown editable />}
     </div>
   );
 }
@@ -161,10 +182,13 @@ export function UserMessage({
 // real footer in moves nothing. Only shows once a send is slow enough to
 // wonder about: on a quick link the footer is in before it would. Once the
 // server has said it has the send, it is sent, though its copy is not in yet.
-export function Sending({ acked = false }: { acked?: boolean }) {
+// `shown`: another view already drew it, so it is up at once.
+export function Sending({ acked = false, shown = false }: { acked?: boolean; shown?: boolean }) {
   return (
     <div className="text-muted-foreground flex items-center gap-1.5 text-[13px]">
-      <span className="px-1 py-0.5 [animation:fadeIn_0.18s_ease-out_0.8s_both]">{acked ? "Sent" : "Sending…"}</span>
+      <span className={cn("px-1 py-0.5", !shown && "[animation:fadeIn_0.18s_ease-out_0.8s_both]")}>
+        {acked ? "Sent" : "Sending…"}
+      </span>
     </div>
   );
 }
