@@ -1854,8 +1854,9 @@ func (o *orchestrator) owedAt(child string) int64 {
 }
 
 // delivered drops what child owed: its result reached the parent another
-// way, the parent stopped it, or it was deleted. News of it still waiting for a wake's
-// window goes too; a wake already in the parent's queue keeps it.
+// way, the parent stopped it, or it was deleted. News of it still waiting
+// for a wake's window goes too; a wake already in the parent's queue keeps
+// it.
 func (o *orchestrator) delivered(child string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -2125,8 +2126,9 @@ func (o *orchestrator) flush(parent string) {
 		}
 		text, some := wakeText(entries)
 		if !some && qid == "" {
-			// Everything in it was delivered another way: unless more came
-			// meanwhile, there is nothing to wake the parent for.
+			// Everything in it was delivered another way or its thread
+			// deleted: unless more came meanwhile, there is nothing to wake
+			// the parent for.
 			o.mu.Lock()
 			more := len(b.entries) > len(entries)
 			if !more && o.batches[parent] == b {
@@ -2282,6 +2284,8 @@ func (o *orchestrator) settle(ctx context.Context, parent string, b *wakeBatch) 
 	b.restored, b.queueID, b.sent = false, "", 0
 	if len(b.entries) == 0 {
 		delete(o.batches, parent)
+		// It may have been all that kept the parent busy (flush).
+		o.poke()
 	}
 	o.persistWake(parent)
 	return true

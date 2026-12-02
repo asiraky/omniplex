@@ -297,8 +297,11 @@ func TestAWakeForADeletedChildIsNotSent(t *testing.T) {
 	wakeWindow = 100 * time.Millisecond
 	r.up(t)
 	time.Sleep(3 * wakeWindow)
-	if w := r.wakes(parent); len(w) != 0 || r.srv.orch.busy(parent) {
+	if w := r.wakes(parent); len(w) != 0 {
 		t.Fatalf("parent woken with %q for a deleted child, want nothing", w)
+	}
+	if r.srv.orch.busy(parent) {
+		t.Fatal("parent still collecting news of a deleted child")
 	}
 	eventually(t, "the wake is dropped", func() bool {
 		ws, err := r.st.PendingWakes(ctx)
@@ -310,7 +313,7 @@ func TestAWakeForADeletedChildIsNotSent(t *testing.T) {
 // was all that kept its parent busy: the parent's own result then goes to
 // the thread that delegated it.
 func TestAWakeDroppedForADeletedChildLetsItsParentsResultThrough(t *testing.T) {
-	r := newRestartRigWindow(t, time.Second)
+	r := newRestartRigWindow(t, time.Hour)
 	top, _ := r.parent()
 	ctx := context.Background()
 	mid := r.delegate(top, "HOLD mid")
@@ -326,11 +329,23 @@ func TestAWakeDroppedForADeletedChildLetsItsParentsResultThrough(t *testing.T) {
 	if err := r.mgr.Delete(ctx, child, false); err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "the child is deleted", func() bool {
+		_, err := r.st.Thread(ctx, child)
+		return errors.Is(err, store.ErrNotFound)
+	})
 
-	w := r.wokenOnce(top)
-	if !strings.Contains(w, mid) || !strings.Contains(w, "finished HOLD mid") {
-		t.Fatalf("top woken with %q, want mid's result", w)
-	}
+	// The delete's own list changes rescan as they land; one after the
+	// flush would hide a flush that leaves mid's result unseen.
+	time.Sleep(300 * time.Millisecond)
+	r.srv.orch.flush(mid) // its window, cut short
+	eventually(t, "mid's result goes into top's wake", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool {
+			return w.Parent == top && slices.ContainsFunc(w.Entries, func(e store.WakeEntry) bool {
+				return e.ID == mid && strings.Contains(e.Text, "finished HOLD mid")
+			})
+		})
+	})
 	if got := r.wakes(mid); len(got) != 0 {
 		t.Fatalf("mid woken with %q for a deleted child, want nothing", got)
 	}
