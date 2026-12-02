@@ -400,6 +400,32 @@ func (s *Server) Handler() http.Handler {
 			r.PathValue("id"), time.Since(started).Milliseconds(), utf8.RuneCountInString(q), len(matches), total, n)
 	})
 
+	// "Show in chat": the row of the timeline that started ?job= or the
+	// delegated ?thread=, anywhere in it. A position only, like a search
+	// match; 404 when the timeline holds no such row.
+	mux.HandleFunc("GET /api/threads/{id}/work/origin", func(w http.ResponseWriter, r *http.Request) {
+		job, child := r.URL.Query().Get("job"), r.URL.Query().Get("thread")
+		if (job == "") == (child == "") {
+			writeError(w, http.StatusBadRequest, "name one job or one thread")
+			return
+		}
+		actor, err := s.mgr.View(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		match, ok, err := actor.WorkOrigin(r.Context(), job, child)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, "nothing in this thread started it")
+			return
+		}
+		writeSized(w, match)
+	})
+
 	// Every child item of one parent: a wire copy keeps only the tail of a
 	// running parent's children and none of a settled one's, so they are
 	// fetched when the reader opens it.

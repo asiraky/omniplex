@@ -915,6 +915,29 @@ func (a *Actor) Search(ctx context.Context, q string) ([]projection.Match, int, 
 	return r.matches, r.total, nil
 }
 
+// WorkOrigin is the timeline row that started a job, or a delegated thread
+// when jobID is empty; false when the timeline holds none. See
+// projection.State.JobOrigin and ThreadOrigin.
+func (a *Actor) WorkOrigin(ctx context.Context, jobID, childID string) (projection.Match, bool, error) {
+	type result struct {
+		match projection.Match
+		ok    bool
+	}
+	v, err := a.read(ctx, func(s *projection.State) any {
+		if jobID != "" {
+			m, ok := s.JobOrigin(jobID)
+			return result{m, ok}
+		}
+		m, ok := s.ThreadOrigin(childID)
+		return result{m, ok}
+	})
+	if err != nil {
+		return projection.Match{}, false, err
+	}
+	r := v.(result)
+	return r.match, r.ok, nil
+}
+
 // Children is every child item of one parent, which a wire copy leaves out
 // or trims. See projection.State.WireChildren.
 func (a *Actor) Children(ctx context.Context, parentID string) ([]projection.Item, error) {
