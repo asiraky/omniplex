@@ -270,6 +270,41 @@ func TestAStopDuringAStalledWakeKeepsIt(t *testing.T) {
 	}
 }
 
+// A child deleted after its result went into a wake, before the wake was
+// sent, is news of nothing: the parent is not woken for it, after a restart
+// as before one.
+func TestAWakeForADeletedChildIsNotSent(t *testing.T) {
+	r := newRestartRig(t)
+	parent, _ := r.parent()
+	ctx := context.Background()
+	wakeWindow = time.Hour
+	r.restart() // a server reads the window as it boots
+	child := r.delegate(parent, "quick")
+	eventually(t, "the wake is recorded", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && len(ws) == 1
+	})
+	if err := r.mgr.Delete(ctx, child, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child is deleted", func() bool {
+		_, err := r.st.Thread(ctx, child)
+		return errors.Is(err, store.ErrNotFound)
+	})
+
+	r.down()
+	wakeWindow = 100 * time.Millisecond
+	r.up(t)
+	time.Sleep(3 * wakeWindow)
+	if w := r.wakes(parent); len(w) != 0 || r.srv.orch.busy(parent) {
+		t.Fatalf("parent woken with %q for a deleted child, want nothing", w)
+	}
+	eventually(t, "the wake is dropped", func() bool {
+		ws, err := r.st.PendingWakes(ctx)
+		return err == nil && len(ws) == 0
+	})
+}
+
 // A wake queued on a parent mid-turn when the server went down is held with
 // the rest of its queue after the restart. It is taken back and sent again:
 // once, after the parent's own continuation, with nothing left held.

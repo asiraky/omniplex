@@ -2112,12 +2112,15 @@ func (o *orchestrator) flush(parent string) {
 			o.mu.Unlock()
 			return
 		}
-		entries, qid, restored := slices.Clone(b.entries), b.queueID, b.restored
+		entries, qid, restored, sent := slices.Clone(b.entries), b.queueID, b.restored, b.sent
 		o.mu.Unlock()
 		if restored {
 			if !o.settle(ctx, parent, b) {
 				return
 			}
+			continue
+		}
+		if o.dropDeleted(ctx, entries[sent:]) {
 			continue
 		}
 		text, some := wakeText(entries)
@@ -2191,6 +2194,25 @@ func (o *orchestrator) flush(parent string) {
 		}
 		return
 	}
+}
+
+// dropDeleted marks gone the news of threads deleted since it was
+// collected, and reports whether there was any. A thread's news leaves owed
+// for a batch once it finishes, and a delete stops it first: the scan that
+// sees the row gone finds nothing owed to drop, so the batch is checked as
+// it goes out — after a restart too, which reads it back as it was.
+func (o *orchestrator) dropDeleted(ctx context.Context, entries []wakeEntry) bool {
+	dropped := false
+	for _, e := range entries {
+		if e.gone {
+			continue
+		}
+		if _, err := o.s.store.Thread(ctx, e.id); errors.Is(err, store.ErrNotFound) {
+			o.delivered(e.id)
+			dropped = true
+		}
+	}
+	return dropped
 }
 
 // reach is the parent a wake goes to, with its harness up. One closed or
