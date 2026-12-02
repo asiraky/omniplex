@@ -14,9 +14,11 @@ import { useChildPrompts, type ChildPromptControls } from "~/app/useChildPrompts
 import type { ThreadCommands } from "~/app/useThreadCommands";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { DraftPreset } from "~/app/useThreadSelection";
-import type { ConnectionStatus } from "~/client";
+import type { WorkAck } from "~/app/workAcks";
+import type { Client, ConnectionStatus } from "~/client";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
+import { ThreadTreeContext } from "~/components/transcript/workLine";
 import type { CardSignIn } from "~/lib/cards";
 import { elicitationDrafts } from "~/lib/elicitationDraft";
 import { describeSettings, pickerInstances, resolveInstance } from "~/lib/models";
@@ -29,8 +31,10 @@ import type { ThreadFindControls } from "~/lib/threadFind";
 import { mentionCandidates, OpenThreadContext } from "~/lib/threadMentions";
 import { threadTitle } from "~/lib/threadTitle";
 import { toast } from "~/lib/toast";
+import { useLatchedViewedSeq } from "~/lib/useLatchedViewedSeq";
+import { threadRollup, type WorkRollup } from "~/lib/work";
 import { phaseTakesMessages } from "~/threadStatus";
-import { delegatedWork, threadTree } from "~/threadTree";
+import { needsYouUnder, threadTree } from "~/threadTree";
 import { useLatest } from "~/useLatest";
 import type {
   HarnessMeta,
@@ -53,6 +57,7 @@ import { PermissionPrompt } from "./PermissionPrompt";
 import { ScheduledPrompts } from "./ScheduledPrompts";
 import { SuggestionChip } from "./SuggestionChip";
 import { Transcript } from "./Transcript";
+import { ThreadWork } from "./work/ThreadWork";
 
 // Both open on something the user or the agent does mid-thread, never on the
 // first paint, so they load on first use and stay out of the initial bundle.
@@ -104,6 +109,8 @@ export function ThreadView({
   onSendAndNewThread,
   find,
   onOpenThread,
+  clientRef,
+  onAckWork,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -137,6 +144,11 @@ export function ThreadView({
   find: FindBar;
   /** Opens another thread: a delegated one, or one a message names. */
   onOpenThread: (id: string) => void;
+  /** For the Work view's commands: stop a job, read its output, interrupt or
+      close a delegated thread. */
+  clientRef: RefObject<Client | null>;
+  /** Dismisses failures, on the row at once (useWire). */
+  onAckWork: (threadId: string, ack: WorkAck) => void;
 }) {
   const { layoutRef, overlayRef } = useOverlayHeight(activeId);
   const stateTitle = useThread(useThreadStore(), titleOf);
@@ -262,11 +274,16 @@ export function ThreadView({
     (kind: PromptKind) => (kind === "permission" ? permissionRef : questionRef).current?.focus(),
     [],
   );
-  // What this thread delegated, for the jobs strip: how much is working and
-  // which threads wait on the user; and the threads an `@` in its composer
-  // can name.
+  // What this thread's work amounts to, its own and its delegated threads',
+  // for the strip, and which delegated threads wait on the user; and the
+  // threads an `@` in its composer can name.
   const tree = useMemo(() => threadTree(threads), [threads]);
-  const delegated = useMemo(() => delegatedWork(tree, activeId), [tree, activeId]);
+  const rollup = useMemo(() => (activeId ? threadRollup(tree, activeId) : NO_ROLLUP), [tree, activeId]);
+  const waitingUnder = useMemo(() => needsYouUnder(tree, activeId), [tree, activeId]);
+  // "Since you last looked" measures from where the reader was when this
+  // thread opened, not from the read report opening it has just sent.
+  const lastViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq) ?? 0;
+  const focusQuestion = useCallback(() => focusPrompt("question"), [focusPrompt]);
   const mentionable = useMemo(() => mentionCandidates(threads, meta), [threads, meta]);
   // What its direct children wait on the user for, answered from here.
   const childPrompts = useChildPrompts(tree, activeId, commands);
@@ -284,6 +301,7 @@ export function ThreadView({
             <RewindContext.Provider value={writable && rewinds ? openRewind : null}>
               <PromptFocusContext.Provider value={focusPrompt}>
                 <OpenThreadContext.Provider value={onOpenThread}>
+                  <ThreadTreeContext.Provider value={tree}>
                   <Transcript
                     key={activeId}
                     onLoadOlder={commands.loadOlderItems}
@@ -323,6 +341,7 @@ export function ThreadView({
                     find={findControls}
                     outbox={store.outbox}
                   />
+                  </ThreadTreeContext.Provider>
                 </OpenThreadContext.Provider>
               </PromptFocusContext.Provider>
             </RewindContext.Provider>
@@ -391,16 +410,32 @@ export function ThreadView({
           onSendAndNewThread={onSendAndNewThread}
           permissionRef={permissionRef}
           questionRef={questionRef}
-          delegatedLive={delegated.live}
-          delegatedNeedsYou={delegated.needsYou}
+          rollup={rollup}
+          delegatedNeedsYou={waitingUnder}
           mentionable={mentionable}
           childPrompts={childPrompts}
           onOpenThread={onOpenThread}
         />
       </div>
+      {activeId && (
+        <ThreadWork
+          threadId={activeId}
+          tree={tree}
+          lastViewedSeq={lastViewedSeq}
+          panel={panel}
+          clientRef={clientRef}
+          onAckWork={onAckWork}
+          resolvePermissionIn={commands.resolvePermissionIn}
+          focusQuestion={focusQuestion}
+          childPrompts={childPrompts}
+          onOpenThread={onOpenThread}
+        />
+      )}
     </div>
   );
 }
+
+const NO_ROLLUP: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
 
 // Whether the thread's harness can take a message into a running turn, which
 // is what a queued prompt's "Steer now" and the composer's steer both need.
@@ -450,7 +485,7 @@ function ComposerDock({
   onSendAndNewThread,
   permissionRef,
   questionRef,
-  delegatedLive,
+  rollup,
   delegatedNeedsYou,
   mentionable,
   childPrompts,
@@ -470,8 +505,9 @@ function ComposerDock({
   /** The permission and question prompts' focus handles, for the transcript. */
   permissionRef: RefObject<PromptHandle | null>;
   questionRef: RefObject<PromptHandle | null>;
-  /** Threads this one delegated: how many still work, and which wait on the user. */
-  delegatedLive: number;
+  /** This thread's work, its own and its delegated threads'. */
+  rollup: WorkRollup;
+  /** Delegated threads waiting on the user. */
   delegatedNeedsYou: ThreadMeta[];
   /** The threads an `@` in the composer can name. */
   mentionable: ThreadMeta[];
@@ -569,10 +605,10 @@ function ComposerDock({
       )}
 
       <JobsStrip
-        onOpen={() => panel.openJobs()}
-        onOpenWaiting={openWaiting}
-        delegatedLive={delegatedLive}
+        rollup={rollup}
         needsYou={delegatedNeedsYou}
+        onOpen={(section) => panel.openJobs(undefined, section)}
+        onOpenWaiting={openWaiting}
       />
 
       <ScheduledPrompts

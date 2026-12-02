@@ -2,10 +2,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { PanelRequest } from "~/components/panel/Panel";
 import type { DiffTurn } from "~/protocol";
+import { DESKTOP } from "~/useMediaQuery";
 
 import type { ThreadStore } from "./threadStore";
 
 export type PanelControls = ReturnType<typeof usePanel>;
+
+/** A section of the Work view, as the strip's segments name them. */
+export type WorkSection = "needsYou" | "failed" | "running" | "watching";
+
+/** What the Work view was asked to show: a job, or a section of the list.
+    Each new nonce applies it again, whatever is on screen. */
+export interface WorkFocus {
+  jobId?: string;
+  section?: WorkSection;
+  nonce: number;
+}
 
 /**
  * Whether the side panel is showing, how wide, and what it was last asked to
@@ -47,9 +59,34 @@ export function usePanel(threadStore: ThreadStore) {
   // changed; the keybinding and palette name none and leave the comparison be.
   const openDiff = useCallback((path?: string, turn?: DiffTurn) => ask({ kind: "diff", path, turn }), [ask]);
 
-  // Opening the jobs surface from the strip or the transcript's agents card:
-  // on the roster, or on the one job a card's row names.
-  const openJobs = useCallback((jobId?: string) => ask({ kind: "jobs", jobId }), [ask]);
+  // Opening the Work view from the strip or the transcript's work cards: on
+  // the one job a card's row names, or at the section a strip segment does.
+  // A phone gets the Work sheet rather than the panel: the sheet comes up
+  // over the composer, the panel takes the whole screen and its tabs.
+  const [workFocus, setWorkFocus] = useState<WorkFocus | null>(null);
+  const [workSheet, setWorkSheet] = useState(false);
+  const openJobs = useCallback(
+    (jobId?: string, section?: WorkSection) => {
+      const nonce = ++nonces.current;
+      setWorkFocus({ jobId, section, nonce });
+      if (window.matchMedia(DESKTOP).matches) {
+        setOpen(true);
+        setRequest({ kind: "jobs", nonce });
+      } else {
+        setWorkSheet(true);
+      }
+    },
+    [],
+  );
+  // The Work view has shown this focus. Dropped so a remount (leaving the
+  // tab and coming back) shows the list as it was left, not the job again.
+  const workFocusTaken = useCallback((nonce: number) => {
+    setWorkFocus((f) => (f?.nonce === nonce ? null : f));
+  }, []);
+  const closeWorkSheet = useCallback(() => setWorkSheet(false), []);
+  // Where the panel's Work tab puts its content: the thread view renders the
+  // Work view there, beside the prompts and actions it already holds.
+  const [workSlot, setWorkSlot] = useState<HTMLElement | null>(null);
 
   // Opening an artefact from its card in the transcript.
   const openArtefact = useCallback((artefactId: string) => ask({ kind: "artefact", artefactId }), [ask]);
@@ -78,6 +115,8 @@ export function usePanel(threadStore: ThreadStore) {
     setOpen(false);
     setExpanded(false);
     setRequest(null);
+    setWorkFocus(null);
+    setWorkSheet(false);
   }, []);
 
   const close = useCallback(() => {
@@ -101,6 +140,12 @@ export function usePanel(threadStore: ThreadStore) {
     reset,
     openDiff,
     openJobs,
+    workFocus,
+    workFocusTaken,
+    workSheet,
+    closeWorkSheet,
+    workSlot,
+    setWorkSlot,
     openArtefact,
     openPath,
   };

@@ -131,35 +131,6 @@ export function needsYouUnder(tree: ThreadTree, id: string | null): ThreadMeta[]
   return waiting.length ? waiting : NOTHING_WAITS;
 }
 
-/** What a thread's delegated work amounts to, for its jobs strip. */
-export interface DelegatedWork {
-  /** How many descendants are still working, in a turn or on background work. */
-  live: number;
-  /** The descendants waiting on the user: `needsYouUnder`. */
-  needsYou: ThreadMeta[];
-}
-
-export function delegatedWork(tree: ThreadTree, id: string | null): DelegatedWork {
-  if (!id) return { live: 0, needsYou: NOTHING_WAITS };
-  const live = descendants(tree, id).filter(({ thread }) => busy(thread) && !needsYou(thread)).length;
-  return { live, needsYou: needsYouUnder(tree, id) };
-}
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-/**
- * The jobs strip's line: what needs the user first, then the jobs, then the
- * threads still working. "1 thread needs you, 2 agents, 1 thread". Empty when
- * there is nothing to say.
- */
-export function stripLabel(jobsLabel: string, counts: { live: number; needsYou: number }): string {
-  const parts: string[] = [];
-  if (counts.needsYou) parts.push(`${plural(counts.needsYou, "thread", "threads")} need${counts.needsYou === 1 ? "s" : ""} you`);
-  if (jobsLabel) parts.push(jobsLabel);
-  if (counts.live) parts.push(plural(counts.live, "thread", "threads"));
-  return parts.join(", ");
-}
-
 export type ChildStatus = "Working" | "Needs approval" | "Needs answer" | "Failed" | "Done" | "Stopped";
 
 /** A delegated thread's state in a word or two, for the jobs panel. */

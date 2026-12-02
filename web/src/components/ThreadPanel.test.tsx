@@ -38,7 +38,6 @@ async function openFromTerminal(cwd: string) {
         onAddToChat={() => {}}
         onAddComment={() => {}}
         threads={[]}
-        onOpenThread={() => {}}
       />
     </ThreadStoreContext.Provider>,
   );

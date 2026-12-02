@@ -729,6 +729,9 @@ export interface JobOutputResult {
   exitCode?: number;
   finishedAt?: number;
   lastActivityAt?: number;
+  /** The job has no output file: `text` is the whole of what its call shows,
+      in place of what was read before. Offset is 0. */
+  replace?: boolean;
 }
 
 /** GET /api/threads/{id}/work: what a thread's Work view shows without its

@@ -1,0 +1,92 @@
+import { useEffect, useState } from "react";
+
+import type { ChildPromptControls } from "~/app/useChildPrompts";
+import type { WorkAck } from "~/app/workAcks";
+import { jobLabel } from "~/lib/jobs";
+import { failedUnacked, type WorkNode } from "~/lib/work";
+import type { Job } from "~/protocol";
+import { busy } from "~/threadStatus";
+
+/** Everything the Work view does to the world, handed down from the thread
+    view that holds the client, the prompts and the list. */
+export interface WorkActions {
+  /** A ws command: `stop_job`, `thread_job_output`. */
+  command: (name: string, args: unknown) => Promise<any>;
+  /** Dismiss failures up to `ack.seq` (lib/work.ts dismissal), on the row at once. */
+  ackWork: (threadId: string, ack: WorkAck) => void;
+  /** Opens a thread in full, in place of this one. */
+  openThread: (id: string) => void;
+  /** The MCP interrupt cascade on a delegated thread. */
+  interruptChild: (id: string) => void;
+  /** The MCP close cascade on a delegated thread. Asked to confirm first. */
+  closeChild: (id: string) => void;
+  /** Answer an approval in this thread or one under it. */
+  resolvePermission: (threadId: string, requestId: string, outcome: string, optionId: string) => void;
+  /** Takes the reader to this thread's own question above the composer. */
+  answerQuestion: () => void;
+  /** The approvals and questions this thread's direct children wait on. */
+  childPrompts: ChildPromptControls;
+  /** Scrolls the transcript to the call that started a job of this thread. */
+  jumpToCall: (toolCallId: string) => void;
+  /** Copies text, with a toast. */
+  copy: (text: string, what: string) => void;
+}
+
+/** One thing a row's ⋯ offers. */
+export interface NodeAction {
+  key: "open" | "tail" | "stop" | "copy" | "jump" | "dismiss" | "interrupt" | "close";
+  label: string;
+  destructive?: boolean;
+}
+
+/** A job that is still going. */
+export function jobLive(j: Job): boolean {
+  return j.status === "running" || j.status === "paused";
+}
+
+/** What a shell runs, to copy: its command line when it is the job's name. */
+export function jobCommand(j: Job): string {
+  return jobLabel(j);
+}
+
+/** Whether a job shows its output rather than its narration. */
+export function tails(j: Job): boolean {
+  return j.kind === "shell" || (j.kind === "monitor" && !!j.outputFile);
+}
+
+/**
+ * What a row's ⋯ menu offers, in order, for the thread `rootId` the Work view
+ * is for. Jump to call only for that thread's own jobs: another thread's
+ * transcript is not on screen.
+ */
+export function nodeActions(
+  node: WorkNode,
+  ctx: { rootId: string; ownerId: string; workAckSeq: number },
+): NodeAction[] {
+  const out: NodeAction[] = [];
+  if (node.kind === "thread") {
+    const t = node.thread!;
+    out.push({ key: "open", label: "Open thread" });
+    if (busy(t) || (t.work?.a ?? 0) + (t.work?.s ?? 0) + (t.work?.m ?? 0) > 0)
+      out.push({ key: "interrupt", label: "Interrupt" });
+    if (t.attention !== "closed") out.push({ key: "close", label: "Close…", destructive: true });
+    return out;
+  }
+  const j = node.job!;
+  out.push(tails(j) ? { key: "tail", label: "Tail output" } : { key: "open", label: "Open" });
+  if (jobLive(j)) out.push({ key: "stop", label: "Stop", destructive: true });
+  if (j.kind === "shell") out.push({ key: "copy", label: "Copy command" });
+  if (j.toolCallId && ctx.ownerId === ctx.rootId) out.push({ key: "jump", label: "Jump to call" });
+  if (failedUnacked(j, ctx.workAckSeq)) out.push({ key: "dismiss", label: "Dismiss" });
+  return out;
+}
+
+/** The clock the quiet state and "ago" read, ticking every `ms`. */
+export function useNow(ms: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), ms);
+    return () => window.clearInterval(t);
+  }, [ms]);
+  return now;
+}

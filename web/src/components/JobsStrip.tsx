@@ -1,7 +1,6 @@
-import { ChevronUpIcon, ListIcon } from "lucide-react";
-import { useRef } from "react";
+import { ChevronRightIcon, ChevronUpIcon, ListIcon } from "lucide-react";
+import { Fragment, useRef } from "react";
 
-import { shallow, useThread, useThreadStore } from "~/app/threadStore";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,81 +9,136 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
-import type { ThreadMeta, ThreadState } from "~/protocol";
-import { liveJobCounts, liveJobsLabel } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
-import { childStatus, stripLabel } from "~/threadTree";
+import { stripSegments, type StripState, type WorkRollup } from "~/lib/work";
+import type { ThreadMeta } from "~/protocol";
+import { childStatus } from "~/threadTree";
+import { useIsDesktop } from "~/useMediaQuery";
+
+const WORDS: Record<StripState, string> = {
+  needsYou: "needs you",
+  failed: "failed",
+  running: "running",
+  watching: "watching",
+};
+
+const DOT: Record<StripState, string> = {
+  needsYou: "bg-attention",
+  failed: "bg-destructive",
+  running: "bg-primary",
+  watching: "bg-muted-foreground/70",
+};
 
 /**
- * One line above the composer naming what is running beside the conversation:
- * "2 agents, 1 shell", and the threads this one delegated, "1 thread". It is
- * about liveness, not the turn — it stays while a backgrounded agent works on
- * after the turn that started it has ended. Agents and threads pulse; a lone
- * shell or monitor is a steady dot.
+ * One line above the composer of what this thread's work amounts to, its own
+ * and its delegated threads': "1 needs you · 1 failed · 4 running · 2
+ * watching ›", worst first, the same counts as the Work tab's badge (both
+ * read the thread's rollup). Each segment opens the Work view at its section.
  *
- * A delegated thread waiting on the user says so first, in the warning colour,
- * and the strip goes to it rather than to the jobs panel, where it would be
- * one row among however many the thread delegated: with one waiting, straight
- * to it; with several, a list of just those, and the panel last. With none
- * waiting it opens the jobs panel.
- *
- * It selects what it says rather than the jobs, so a job's progress (its
- * activity line, its token count) rerenders it only when the line changes.
+ * Needs you goes to what waits rather than to the list, where it would be
+ * one row among however many the thread delegated: with one delegated thread
+ * waiting, straight to it; with several, a list of just those, and the Work
+ * view last. This thread's own requests are above the composer already, so
+ * with any of those it opens the Work view's Needs you.
  */
 export function JobsStrip({
+  rollup,
+  needsYou,
   onOpen,
   onOpenWaiting,
-  delegatedLive = 0,
-  needsYou,
 }: {
-  /** Opens the jobs panel. */
-  onOpen: () => void;
+  /** The thread's rollup: `threadRollup(tree, id)`. */
+  rollup: WorkRollup;
+  /** Delegated threads waiting on the user: `needsYouUnder`. */
+  needsYou: ThreadMeta[];
+  /** Opens the Work view, at a section. */
+  onOpen: (section?: StripState) => void;
   /** Goes to a delegated thread that is waiting on the user. */
   onOpenWaiting: (id: string) => void;
-  /** Delegated threads still working. */
-  delegatedLive?: number;
-  /** Delegated threads waiting on the user, in the jobs panel's order:
-      `needsYouUnder`. */
-  needsYou: ThreadMeta[];
 }) {
-  const { agents, shells, monitors, label: jobs } = useThread(useThreadStore(), stripFields, shallow);
+  const desktop = useIsDesktop();
   // A pick from the list runs once the menu has gone. Closing hands focus
-  // back to the pill, which would take it straight off a card the pick has
-  // just focused.
+  // back to the segment, which would take it straight off a card the pick
+  // has just focused.
   const picked = useRef<(() => void) | null>(null);
+  // A phone drops "watching" when there is anything else to say: shells
+  // and monitors are never a reason to look.
+  const all = stripSegments(rollup);
+  const segments = desktop || all.length === 1 ? all : all.filter((s) => s.state !== "watching");
+  if (segments.length === 0) return null;
+
   const waiting = needsYou.length;
-  if (agents + shells + monitors + delegatedLive + waiting === 0) return null;
-  const label = stripLabel(jobs, { live: delegatedLive, needsYou: waiting });
-  const warn = waiting > 0;
-  const pulsing = warn || agents > 0 || delegatedLive > 0;
-  const tone = warn ? "bg-attention" : "bg-primary";
-  const menu = waiting > 1;
-  const go = waiting === 1 ? () => onOpenWaiting(needsYou[0].id) : onOpen;
+  const own = rollup.needsYou > waiting;
+  const menu = !own && waiting > 1;
+  const worst = segments[0].state;
+
+  const segment = (state: StripState, count: number) => {
+    const text = (
+      <>
+        <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[state])} />
+        <span className="tabular-nums">
+          {count} {WORDS[state]}
+        </span>
+      </>
+    );
+    const cls = cn(
+      "hit-44 relative flex shrink-0 items-center gap-[5px] rounded-full outline-none focus-visible:ring-ring focus-visible:ring-2 hover:text-foreground",
+      state === "needsYou" && "text-attention-foreground font-semibold",
+      state === "failed" && "text-destructive font-semibold",
+    );
+    if (state === "needsYou" && menu) {
+      return (
+        <DropdownMenuTrigger asChild>
+          <button type="button" className={cls}>
+            {text}
+            <ChevronUpIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
+          </button>
+        </DropdownMenuTrigger>
+      );
+    }
+    const go =
+      state === "needsYou" && !own && waiting === 1 ? () => onOpenWaiting(needsYou[0].id) : () => onOpen(state);
+    return (
+      <button type="button" onClick={go} className={cls}>
+        {text}
+      </button>
+    );
+  };
+
   const pill = (
-    <button
-      type="button"
-      // With a menu, the trigger opens it.
-      onClick={menu ? undefined : go}
+    <div
       className={cn(
-        "bg-card/90 hover:text-foreground focus-visible:ring-ring flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-[12px] shadow-sm backdrop-blur outline-none focus-visible:ring-2",
-        warn ? "border-attention/50 text-attention-foreground" : "text-muted-foreground",
+        "bg-card text-muted-foreground flex max-w-full items-center gap-[7px] overflow-hidden rounded-full border py-1 pr-1.5 pl-2.5 text-[12px] whitespace-nowrap",
+        worst === "needsYou" && "border-attention/60",
+        worst === "failed" && "border-destructive/55",
       )}
     >
-      <span className="relative flex size-2 shrink-0" aria-hidden>
-        {pulsing && (
-          <span className={cn("absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:animate-none", tone)} />
-        )}
-        <span className={cn("relative inline-flex size-2 rounded-full", pulsing ? tone : "bg-primary/60")} />
-      </span>
-      <span className="truncate">{label}</span>
-      {menu && <ChevronUpIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />}
-    </button>
+      {segments.map((s, i) => (
+        <Fragment key={s.state}>
+          {i > 0 && (
+            <span aria-hidden className="opacity-50">
+              ·
+            </span>
+          )}
+          {segment(s.state, s.count)}
+        </Fragment>
+      ))}
+      <button
+        type="button"
+        aria-label="Open work"
+        onClick={() => onOpen()}
+        className="hit-44 hover:text-foreground relative flex shrink-0 items-center rounded-full outline-none"
+      >
+        <ChevronRightIcon className="size-3.5" />
+      </button>
+    </div>
   );
+
   return (
     <div className="flex justify-center px-3 pb-1.5">
       {menu ? (
         <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>{pill}</DropdownMenuTrigger>
+          {pill}
           <DropdownMenuContent
             side="top"
             align="center"
@@ -110,12 +164,12 @@ export function JobsStrip({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => {
-                picked.current = onOpen;
+                picked.current = () => onOpen("needsYou");
               }}
               className="min-h-11 text-[13px]"
             >
               <ListIcon />
-              All jobs
+              All work
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -141,9 +195,4 @@ function WaitingItem({ thread: t, onSelect }: { thread: ThreadMeta; onSelect: ()
       </span>
     </DropdownMenuItem>
   );
-}
-
-function stripFields(state: ThreadState | null) {
-  const jobs = state?.jobs ?? [];
-  return { ...liveJobCounts(jobs), label: liveJobsLabel(jobs) };
 }

@@ -690,6 +690,8 @@ export function App() {
                 onSendAndNewThread={(preset) => startNew({ ...preset, focus: isDesktop })}
                 find={find}
                 onOpenThread={showThread}
+                clientRef={clientRef}
+                onAckWork={wire.ackWork}
               />
             ) : nav.creating?.assistant ? (
               <Suspense fallback={null}>
@@ -848,7 +850,6 @@ export function App() {
                 onAddToChat={addToChat}
                 onAddComment={appendToChat}
                 threads={threads}
-                onOpenThread={showThread}
               />
             </div>
           )}
