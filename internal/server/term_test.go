@@ -313,13 +313,13 @@ func TestTermSyncMarksOutputFromBeforeTheAttachAsHistory(t *testing.T) {
 	// rest of the line, a terminal mode sequence can all follow at any time.
 	// So live is pinned between the totals on either side of the attach
 	// rather than to one of them.
-	written := total()
+	earlier := total()
 	second := &termReader{conn: rig.dial(t, ctx, rig.client, "id=history&attach=1")}
 	if err := second.next(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("a reattach should open with a sync frame: %v", err)
 	}
-	if later := total(); second.live < written || second.live > later {
-		t.Fatalf("a reattach should mark what was written before it as history: live %d, want %d..%d", second.live, written, later)
+	if later := total(); second.live < earlier || second.live > later {
+		t.Fatalf("a reattach should mark what was written before it as history: live %d, want %d..%d", second.live, earlier, later)
 	}
 	second.until(t, ctx, "before")
 	second.input(t, ctx, "echo af\"\"ter\n")
