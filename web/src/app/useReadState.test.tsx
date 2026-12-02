@@ -50,6 +50,10 @@ function setup(onScreen: boolean, initial: ThreadState, command: Command = () =>
   return { hook, threadStore, show, flush, reconnect, setConnected, viewed };
 }
 
+/** A command that times out the first time and is acknowledged after. */
+const failsOnce = () =>
+  vi.fn<Command>().mockRejectedValueOnce(new Error("timed out")).mockResolvedValue(undefined);
+
 /** A command the test settles by hand, in the order it chooses. */
 function deferred() {
   const calls: { resolve: () => void; reject: (e: Error) => void }[] = [];
@@ -116,11 +120,7 @@ describe("useReadState: read on open", () => {
 
 describe("useReadState: a report the connection loses", () => {
   it("sends a failed report again once the socket is back", async () => {
-    const command = vi
-      .fn<Command>()
-      .mockRejectedValueOnce(new Error("timed out"))
-      .mockResolvedValue(undefined);
-    const { flush, reconnect, viewed } = setup(true, state("idle", 7), command);
+    const { flush, reconnect, viewed } = setup(true, state("idle", 7), failsOnce());
     await flush();
     expect(viewed()).toHaveLength(1);
     await reconnect();
@@ -180,12 +180,34 @@ describe("useReadState: a report the connection loses", () => {
     expect(viewed()).toEqual([["mark_thread_viewed", { threadId: "a", seq: 7 }]]);
   });
 
+  it("leaves a thread marked unread alone when the socket comes back", async () => {
+    const { hook, flush, reconnect, viewed } = setup(true, state("idle", 7));
+    await flush();
+    act(() => hook.result.current.setThreadUnread("a", true));
+    await reconnect();
+    expect(viewed()).toHaveLength(1);
+  });
+
+  it("does not retry a failed report once the thread is marked unread", async () => {
+    const { hook, flush, reconnect, viewed } = setup(true, state("idle", 7), failsOnce());
+    await flush();
+    act(() => hook.result.current.setThreadUnread("a", true));
+    await reconnect();
+    expect(viewed()).toHaveLength(1);
+  });
+
+  it("does not retry a report that fails after the thread is marked unread", async () => {
+    const { command, calls } = deferred();
+    const { hook, flush, reconnect, viewed } = setup(true, state("idle", 7), command);
+    await flush();
+    act(() => hook.result.current.setThreadUnread("a", true));
+    await act(async () => calls[0].reject(new Error("timed out")));
+    await reconnect();
+    expect(viewed()).toHaveLength(1);
+  });
+
   it("retries a failed report when the thread comes back on screen, not while it is away", async () => {
-    const command = vi
-      .fn<Command>()
-      .mockRejectedValueOnce(new Error("timed out"))
-      .mockResolvedValue(undefined);
-    const { show, flush, reconnect, viewed } = setup(true, state("idle", 7), command);
+    const { show, flush, reconnect, viewed } = setup(true, state("idle", 7), failsOnce());
     await flush();
     show(false);
     await reconnect();

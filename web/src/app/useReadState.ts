@@ -46,6 +46,8 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
   // failure here means it gave up on one (the socket stayed dead past its
   // deadline) or the server refused it.
   const viewedReported = useRef<Record<string, number>>({});
+  // Threads whose last report failed and has not gone out again.
+  const lost = useRef(new Set<string>());
   const [seen, setSeen] = useState<Seen | null>(null);
   // One chain of read-state commands per thread. The server runs each
   // connection's commands in independent goroutines, so two frames sent
@@ -70,29 +72,36 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
   // It watches every frame, seq included, so it subscribes to the store rather
   // than selecting from it: a selection that changes with every frame would
   // rerender the app for each one, only to run this.
+  const report = useCallback(() => {
+    const state = threadStore.get();
+    if (!state || state.threadId !== activeId) return;
+    if (state.phase === "turn" || state.phase === "provisioning" || state.phase === "cleaning")
+      return;
+    const { threadId, seq } = state;
+    if (seq <= (viewedReported.current[threadId] ?? 0)) return;
+    viewedReported.current[threadId] = seq;
+    lost.current.delete(threadId);
+    setSeen({ threadId, seq });
+    sendReadState(threadId, "mark_thread_viewed", { threadId, seq }).catch(() => {
+      // Nothing to tell the user: the dot clears when the retry lands. Only
+      // this report is forgotten: a later one already covers it, and a mark
+      // unread since has cleared the slot itself.
+      if (viewedReported.current[threadId] !== seq) return;
+      delete viewedReported.current[threadId];
+      lost.current.add(threadId);
+    });
+  }, [activeId, threadStore, sendReadState]);
   useEffect(() => {
     if (!onScreen) return;
-    const report = () => {
-      const state = threadStore.get();
-      if (!state || state.threadId !== activeId) return;
-      if (state.phase === "turn" || state.phase === "provisioning" || state.phase === "cleaning")
-        return;
-      const { threadId, seq } = state;
-      if (seq <= (viewedReported.current[threadId] ?? 0)) return;
-      viewedReported.current[threadId] = seq;
-      setSeen({ threadId, seq });
-      sendReadState(threadId, "mark_thread_viewed", { threadId, seq }).catch(() => {
-        // Nothing to tell the user: the dot clears when the retry lands. Only
-        // this report is forgotten: a later one already covers it, and a mark
-        // unread since has cleared the slot itself.
-        if (viewedReported.current[threadId] === seq) delete viewedReported.current[threadId];
-      });
-    };
     report();
     return threadStore.subscribe(report);
-    // `online` is here for the rerun alone: a report that failed while the
-    // socket was down goes out again as soon as it is back.
-  }, [activeId, onScreen, online, threadStore, sendReadState]);
+  }, [onScreen, threadStore, report]);
+  // The socket coming back resends a lost report, and only that: a thread
+  // marked unread while open has an empty slot too, and a reconnect is not the
+  // user looking at it.
+  useEffect(() => {
+    if (online && onScreen && activeId && lost.current.has(activeId)) report();
+  }, [online, onScreen, activeId, report]);
 
   // The explicit flag back the other way, from the row's context menu.
   // Fire-and-forget like the label mutations: the threads broadcast is the
@@ -106,6 +115,7 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
         // Forget what this page reported, or the effect above would treat the
         // current head as already-sent and never re-mark it read.
         delete viewedReported.current[threadId];
+        lost.current.delete(threadId);
         setSeen((s) => (s?.threadId === threadId ? null : s));
         sendReadState(threadId, "mark_thread_unread", { threadId }).catch((e) => {
           toast.error("Could not mark that thread unread", { description: e.message });
