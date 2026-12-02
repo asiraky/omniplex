@@ -34,6 +34,13 @@ const (
 	// service is over its limit, the kernel takes the trees' memory before
 	// the first serverReserve bytes of the server's.
 	serverReserve = 1 << 30
+	// oomdOmit tells systemd-oomd never to kill the cgroup it is set on. oomd
+	// kills whole cgroups: told of memory pressure, which a full pool causes
+	// by itself, it would end a thread, harness and all, where the kernel ends
+	// one process. oomd honours it when the cgroup and the one it monitors,
+	// user@<uid>.service, have the same owner. It reads it from each leaf, not
+	// from a parent, so every tree needs its own.
+	oomdOmit = "user.oomd_omit"
 )
 
 var (
@@ -47,6 +54,8 @@ var (
 	// treeParent is where Attach makes each tree's cgroup: the pool once
 	// LimitMemory has set it up, the server's starting cgroup until then.
 	treeParent atomic.Pointer[string]
+	// hideTrees makes Attach set oomdOmit on each new tree.
+	hideTrees atomic.Bool
 )
 
 // baseCgroup is the cgroup the server started in. Trees go beneath it, not
@@ -111,6 +120,9 @@ func attachCgroupOwned(cmd *exec.Cmd, owner int, name string) (Group, bool) {
 		_ = os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("0"), 0)
 		_ = os.WriteFile(filepath.Join(dir, "memory.max"), []byte(strconv.FormatInt(limit, 10)), 0)
 	}
+	if hideTrees.Load() {
+		_ = hideFromOomd(dir)
+	}
 	fd, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		_ = os.Remove(dir)
@@ -150,7 +162,11 @@ func killCgroup(dir string) {
 	}()
 }
 
-func limitMemory(perTree, allTrees int) (Limits, error) {
+func hideFromOomd(dir string) error {
+	return syscall.Setxattr(dir, oomdOmit, []byte("1"), 0)
+}
+
+func limitMemory(perTree, allTrees int, logf func(format string, args ...any)) (Limits, error) {
 	var si syscall.Sysinfo_t
 	if err := syscall.Sysinfo(&si); err != nil {
 		return Limits{}, err
@@ -171,8 +187,19 @@ func limitMemory(perTree, allTrees int) (Limits, error) {
 	// Best effort: without the reserve the server is merely unprotected when
 	// the service as a whole runs out, which is how it was before.
 	_ = os.WriteFile(filepath.Join(root, leaf, "memory.min"), []byte(strconv.Itoa(serverReserve)), 0)
+	// Only with the pool capped: uncapped trees can run the machine itself
+	// out, and then oomd is right to step in. And only once the server is
+	// hidden, or oomd, with no tree left to pick, would pick the server.
+	if l.AllTrees > 0 {
+		if err := hideFromOomd(filepath.Join(root, leaf)); err != nil {
+			logf("systemd-oomd may kill whole threads: %v", err)
+		} else {
+			hideTrees.Store(true)
+		}
+	}
 	treeParent.Store(&dir)
 	memoryMax.Store(l.PerTree)
+	go newStallWatch(dir, logf).run()
 	return l, nil
 }
 

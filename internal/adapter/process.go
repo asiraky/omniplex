@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/asiraky/omniplex/internal/jsonrpc"
+	"github.com/asiraky/omniplex/internal/procgroup"
 )
 
 // Process watches a started harness process so that, when it dies, the turn
@@ -27,6 +29,9 @@ type Process struct {
 	mu         sync.Mutex
 	tail       []string
 
+	// killed is set once Omniplex has killed the process itself (Kill).
+	killed atomic.Bool
+
 	waitOnce sync.Once
 	exited   chan struct{}
 	waitErr  error
@@ -39,7 +44,7 @@ const (
 	// pipe can outlive the harness — a child it started may hold it — and
 	// reaping closes it, so this is what gets the dying words read first.
 	stderrGrace = 500 * time.Millisecond
-	// exitGrace is how long ExitReason waits for a process whose stdout has
+	// exitGrace is how long awaitExit waits for a process whose stdout has
 	// closed to actually exit.
 	exitGrace = 2 * time.Second
 	// pipeGrace is how long Explain lets a harness whose stdin broke be seen
@@ -107,17 +112,72 @@ func (p *Process) Wait() error {
 	return p.waitErr
 }
 
+// Kill ends the process and everything in tree, which may be nil. Killing it
+// any other way makes its death look like someone else's doing.
+func (p *Process) Kill(tree procgroup.Group) {
+	select {
+	case <-p.exited:
+		// Already dead, so whatever ended it was not this.
+	default:
+		p.killed.Store(true)
+	}
+	if p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	if tree != nil {
+		tree.Kill()
+	}
+}
+
+// Killed reports whether Omniplex killed the process itself.
+func (p *Process) Killed() bool { return p.killed.Load() }
+
+// KilledOutside reports whether the process was ended by a SIGKILL Omniplex
+// did not send: the kernel's OOM killer, systemd-oomd, or a person.
+func (p *Process) KilledOutside() bool {
+	if p.Killed() || !p.awaitExit() {
+		return false
+	}
+	var exit *exec.ExitError
+	if !errors.As(p.waitErr, &exit) {
+		return false
+	}
+	ws, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
+}
+
+// KilledOutsideReason is the reason to give when name, some process of the
+// thread's, was killed by a SIGKILL Omniplex did not send.
+func KilledOutsideReason(name string) string {
+	return "This thread was killed from outside, probably because memory ran out (" + name + " got SIGKILL)."
+}
+
+// awaitExit gives a process whose stdout has closed a moment to exit, and
+// reports whether it did.
+func (p *Process) awaitExit() bool {
+	go func() { _ = p.Wait() }()
+	select {
+	case <-p.exited:
+		return true
+	case <-time.After(exitGrace):
+		return false
+	}
+}
+
 // ExitReason says why the harness is gone, for a turn that died with it.
 // readErr is whatever broke its stdout, if anything did.
 func (p *Process) ExitReason(readErr error) string {
 	name := p.name
-	go func() { _ = p.Wait() }()
 	var status string
-	select {
-	case <-p.exited:
-		status = exitStatus(name, p.waitErr)
-	case <-time.After(exitGrace):
+	switch {
+	case !p.awaitExit():
 		status = name + " closed its output but is still running"
+	case p.KilledOutside():
+		// A SIGKILL leaves no time for last words, so whatever is in the
+		// stderr tail is older and not the cause.
+		return KilledOutsideReason(name)
+	default:
+		status = exitStatus(name, p.waitErr)
 	}
 	if readErr != nil {
 		status += "; reading its output failed: " + readErr.Error()

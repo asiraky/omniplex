@@ -268,8 +268,8 @@ func (nopWriteCloser) Close() error { return nil }
 
 func TestCloseStopsAllTails(t *testing.T) {
 	s := newTailSession(t)
-	s.cmd, s.tree, s.stdin = &exec.Cmd{}, nopGroup{}, nopWriteCloser{io.Discard}
-	s.proc = adapter.WatchProcess(s.cmd, strings.NewReader(""), t.Logf, "claude")
+	s.tree, s.stdin = nopGroup{}, nopWriteCloser{io.Discard}
+	s.proc = adapter.WatchProcess(&exec.Cmd{}, strings.NewReader(""), t.Logf, "claude")
 	s.handleSDKMessage(frame(t, frameTaskStarted))
 	tl := runningTail(t, s, tailTool)
 	_ = s.Close()
@@ -283,8 +283,8 @@ func TestCloseStopsAllTails(t *testing.T) {
 // up forever.
 func TestCloseIsNotHeldByATailerBehindAFullChannel(t *testing.T) {
 	s := newTailSession(t)
-	s.cmd, s.tree, s.stdin = &exec.Cmd{}, nopGroup{}, nopWriteCloser{io.Discard}
-	s.proc = adapter.WatchProcess(s.cmd, strings.NewReader(""), t.Logf, "claude")
+	s.tree, s.stdin = nopGroup{}, nopWriteCloser{io.Discard}
+	s.proc = adapter.WatchProcess(&exec.Cmd{}, strings.NewReader(""), t.Logf, "claude")
 	path := taskOutput(t, s.taskRoot, tailSession, tailTask)
 	s.handleSDKMessage(frame(t, frameTaskStarted))
 	tl := runningTail(t, s, tailTool)

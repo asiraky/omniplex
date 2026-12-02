@@ -265,7 +265,6 @@ func (a *Adapter) CreateSession(ctx context.Context, host adapter.HostServices, 
 
 	s := &session{
 		host:      host,
-		cmd:       cmd,
 		proc:      adapter.WatchProcess(cmd, stderr, host.Logf, "pi"),
 		tree:      tree,
 		stdin:     stdin,
@@ -328,7 +327,6 @@ type rpcResponse struct {
 
 type session struct {
 	host  adapter.HostServices
-	cmd   *exec.Cmd
 	proc  *adapter.Process
 	tree  procgroup.Group
 	stdin io.WriteCloser
@@ -876,10 +874,7 @@ func (s *session) Close() error {
 	s.closed.Do(func() {
 		s.cancelDialogs()
 		close(s.done)
-		if s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
-		}
-		s.tree.Kill()
+		s.proc.Kill(s.tree)
 		_ = s.proc.Wait()
 	})
 	return nil
@@ -898,15 +893,25 @@ func (s *session) watchExit() {
 	s.turnID = ""
 	s.mu.Unlock()
 	if turn != "" {
+		reason, failure := s.exitReason()
 		s.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{
-			TurnID: turn, StopReason: proto.StopError, Error: s.proc.ExitReason(s.readErr),
-			Failure: failureKind(s.proc.Tail()),
+			TurnID: turn, StopReason: proto.StopError, Error: reason, Failure: failure,
 		}))
 	}
 	s.emitMu.Lock()
 	s.eventsClosed = true
 	close(s.events)
 	s.emitMu.Unlock()
+}
+
+// exitReason says why pi is gone. Old stderr about a login is not why a pi
+// killed from outside died, so it does not make that an auth failure.
+func (s *session) exitReason() (message, failure string) {
+	message = s.proc.ExitReason(s.readErr)
+	if !s.proc.KilledOutside() {
+		failure = failureKind(s.proc.Tail())
+	}
+	return message, failure
 }
 
 func (s *session) emit(e proto.Emission) {

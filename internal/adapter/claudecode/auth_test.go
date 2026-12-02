@@ -278,3 +278,52 @@ func TestFatalBridgeQuotesStderr(t *testing.T) {
 		t.Fatalf("exitReason = %q, %q\nwant %q", msg, kind, want)
 	}
 }
+
+// Either the bridge or the Claude Code inside it can be the process killed from
+// outside, and each must be told as that, over a fatal that came before it and
+// over old stderr. A kill Omniplex sent must not be.
+func TestKilledBridgeSaysSo(t *testing.T) {
+	const childKilled = "Error: Claude Code process terminated by signal SIGKILL. stderr: noise\n    at sdk.mjs:1"
+	for name, tc := range map[string]struct {
+		fatal   string
+		end     func(*exec.Cmd, *adapter.Process)
+		outside string
+	}{
+		"bridge killed":                 {"", killCmd, "claude bridge"},
+		"bridge killed after a fatal":   {"interrupt failed: timeout", killCmd, "claude bridge"},
+		"child killed":                  {childKilled, func(*exec.Cmd, *adapter.Process) {}, "Claude Code"},
+		"child killed as we close":      {childKilled, func(_ *exec.Cmd, p *adapter.Process) { p.Kill(nil) }, ""},
+		"child ended by another signal": {"Error: Claude Code process terminated by signal SIGTERM", func(*exec.Cmd, *adapter.Process) {}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", `echo noise >&2; exec sleep 1`)
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			proc := adapter.WatchProcess(cmd, stderr, func(string, ...any) {}, "claude bridge")
+			s := &session{
+				proc:  proc,
+				conn:  jsonrpc.NewConn(strings.NewReader(""), io.Discard, nil, nil, nil),
+				fatal: tc.fatal,
+			}
+			tc.end(cmd, proc)
+
+			got, kind := s.exitReason()
+			if kind != "" {
+				t.Errorf("failure kind = %q, want none", kind)
+			}
+			if tc.outside != "" && got != adapter.KilledOutsideReason(tc.outside) {
+				t.Errorf("exitReason = %q, want %s killed from outside", got, tc.outside)
+			}
+			if tc.outside == "" && !strings.HasPrefix(got, "claude exited: ") {
+				t.Errorf("exitReason = %q, want the fatal", got)
+			}
+		})
+	}
+}
+
+func killCmd(cmd *exec.Cmd, _ *adapter.Process) { _ = cmd.Process.Kill() }

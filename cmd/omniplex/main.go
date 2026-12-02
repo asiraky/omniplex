@@ -153,7 +153,7 @@ func main() {
 	// before this one starts any of its own.
 	procgroup.Sweep()
 	if *threadMem > 0 || *threadsMem > 0 {
-		if l, err := procgroup.LimitMemory(*threadMem, *threadsMem); err != nil {
+		if l, err := procgroup.LimitMemory(*threadMem, *threadsMem, logf); err != nil {
 			log.Printf("thread memory cap off: %v", err)
 		} else {
 			log.Printf("thread memory cap: %.1f GiB per process tree, %.1f GiB for all of them (0 is no cap)",
