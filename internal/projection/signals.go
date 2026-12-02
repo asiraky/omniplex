@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -12,8 +13,9 @@ import (
 // TurnSignals is what a turn that has just finished raises, in the order to
 // append them. The end of a turn is not news by itself: a failure is, once
 // per episode; a closing question to the person is, once per distinct
-// question; and a final message that says something new is a quiet update.
-// Done is not decided here: it waits for the whole request to settle, which
+// question; and a final message from a turn the thread started itself that
+// says something new is a quiet update. A turn the person started owes them
+// a done instead, so its final is no update. Done is not decided here: it waits for the whole request to settle, which
 // is more than one turn can see.
 //
 // delegated is a thread a parent delegated to. Its prose goes to the parent,
@@ -40,11 +42,11 @@ func TurnSignals(s *State, turnID string, delegated bool) []proto.SignalPayload 
 	}
 	var out []proto.SignalPayload
 	if !delegated {
-		if q := openQuestion(text); q != "" && q != s.LastAsk {
+		if q := openQuestion(text); q != "" && !slices.Contains(s.Asked, q) {
 			out = append(out, proto.SignalPayload{Kind: proto.SignalAsk, Text: q})
 		}
 	}
-	if !noOp(text, s.previousFinal(i)) {
+	if t.Origin != proto.OriginHuman && !noOp(text, s.previousFinal(i)) {
 		out = append(out, proto.SignalPayload{Kind: proto.SignalUpdate})
 	}
 	return out
@@ -68,6 +70,9 @@ func (s *State) previousFinal(i int) string {
 	}
 	return ""
 }
+
+// maxAsked is how many questions State.Asked remembers.
+const maxAsked = 16
 
 // maxAsk caps an ask signal's text, in runes. It is a toast and a push body,
 // not the transcript.

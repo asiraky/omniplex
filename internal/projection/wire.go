@@ -37,7 +37,7 @@ func (s *State) WireCopy(maxTop int) *State {
 	}
 	// The signal bookkeeping is the server's; the client reads signals off
 	// the thread list.
-	out.RequestSeq, out.RequestAt, out.DoneSeq, out.Failing, out.LastAsk = 0, 0, 0, false, ""
+	out.RequestSeq, out.RequestAt, out.DoneSeq, out.Failing, out.Asked = 0, 0, 0, false, nil
 	start := 0
 	if maxTop > 0 {
 		start = windowStart(s.Items, len(s.Items), maxTop)

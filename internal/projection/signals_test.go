@@ -132,8 +132,45 @@ func TestTurnSignalsAskOncePerQuestion(t *testing.T) {
 // A question the agent went on past is not left open.
 func TestTurnSignalsQuestionMidMessageIsNotAnAsk(t *testing.T) {
 	h := newThread(t)
-	h.turn("t1", proto.OriginHuman, "Why did it fail?\n\nA stale lockfile. Regenerated it.", proto.StopEndTurn, "")
+	h.turn("t1", proto.OriginWakeup, "Why did it fail?\n\nA stale lockfile. Regenerated it.", proto.StopEndTurn, "")
 	wantKinds(t, "answered question", h.signals("t1", false), proto.SignalUpdate)
+}
+
+// A turn the person started owes them a done, so its final is no quiet
+// update; it still asks what it leaves open.
+func TestTurnSignalsUpdateIsForTurnsTheThreadStarted(t *testing.T) {
+	h := newThread(t)
+	h.turn("t1", proto.OriginHuman, "Regenerated the lockfile.", proto.StopEndTurn, "")
+	wantKinds(t, "human turn", h.signals("t1", false))
+	h.turn("t2", proto.OriginHuman, "Built it.\n\nShall I deploy?", proto.StopEndTurn, "")
+	wantKinds(t, "human turn ending on a question", h.signals("t2", false), proto.SignalAsk)
+	for _, origin := range []string{proto.OriginScheduled, proto.OriginWakeup, proto.OriginTask, proto.OriginChildResult, proto.OriginRecovery, proto.OriginKickoff} {
+		id := "t-" + origin
+		h.turn(id, origin, "Report from "+origin+": three tests fixed.", proto.StopEndTurn, "")
+		wantKinds(t, origin, h.signals(id, false), proto.SignalUpdate)
+	}
+}
+
+// A loop that alternates between open questions asks each one once, not
+// again whenever it comes back round.
+func TestTurnSignalsEachDistinctQuestionAsksOnce(t *testing.T) {
+	h := newThread(t)
+	a, b := "Merge PR 12?", "Merge PR 13?"
+	for i, q := range []string{a, b, a, b, a} {
+		id := "t" + string(rune('1'+i))
+		h.turn(id, proto.OriginScheduled, "Checked the queue, tick "+id+".\n\n"+q, proto.StopEndTurn, "")
+		want := []string{proto.SignalUpdate}
+		if i < 2 {
+			want = []string{proto.SignalAsk, proto.SignalUpdate}
+		}
+		wantKinds(t, id+" "+q, h.signals(id, false), want...)
+	}
+	// It forgets only the oldest past maxAsked.
+	for i := range maxAsked {
+		h.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: "Other question " + string(rune('A'+i)) + "?"})
+	}
+	h.turn("t9", proto.OriginScheduled, "Again.\n\n"+a, proto.StopEndTurn, "")
+	wantKinds(t, "past the cap", h.signals("t9", false), proto.SignalAsk, proto.SignalUpdate)
 }
 
 // A delegated thread's question is its parent's to answer.
@@ -315,7 +352,7 @@ func TestSignalStateSurvivesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if back.RequestSeq != h.s.RequestSeq || back.RequestAt != h.s.RequestAt || back.DoneSeq != h.s.DoneSeq ||
-		!back.Failing || back.LastAsk != "Shall I deploy?" || !back.Owed() {
+		!back.Failing || !reflect.DeepEqual(back.Asked, []string{"Shall I deploy?"}) || !back.Owed() {
 		t.Fatalf("signal state lost in a snapshot: %+v", back)
 	}
 	if back.Turns[0].Origin != proto.OriginHuman || back.Queued[0].Origin != proto.OriginHuman {
@@ -373,7 +410,7 @@ func TestTheSameQuestionAfterAnAnswerAsksAgain(t *testing.T) {
 	h.turn("t2", proto.OriginWakeup, "Built it again.\n\nShall I deploy?", proto.StopEndTurn, "")
 	wantKinds(t, "same question, no answer", h.signals("t2", false), proto.SignalUpdate)
 	h.turn("t3", proto.OriginHuman, "Rebuilt with your fix.\n\nShall I deploy?", proto.StopEndTurn, "")
-	wantKinds(t, "same question after an answer", h.signals("t3", false), proto.SignalAsk, proto.SignalUpdate)
+	wantKinds(t, "same question after an answer", h.signals("t3", false), proto.SignalAsk)
 
 	// An answer read into a running turn counts the same.
 	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t4", Origin: proto.OriginWakeup})

@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,7 +85,7 @@ func (s *State) request(ev proto.Event) {
 	if !s.Owed() {
 		s.RequestAt = ev.Timestamp
 	}
-	s.RequestSeq, s.LastAsk = ev.Seq, ""
+	s.RequestSeq, s.Asked = ev.Seq, nil
 }
 
 // FinalText is what a turn ended up saying: its last top-level agent text
@@ -606,11 +607,13 @@ type State struct {
 	// on a loop) signals once per episode. A cancelled turn leaves it alone:
 	// an interrupt neither starts an episode nor ends one.
 	Failing bool `json:"failing,omitempty"`
-	// LastAsk is the question the latest ask signal raised, so a loop that
-	// ends every tick on the same open question asks it once. A new human
-	// request clears it: the same question asked again after an answer is
-	// news again.
-	LastAsk string `json:"lastAsk,omitempty"`
+	// Asked is the questions ask signals have raised since the last human
+	// request, the latest maxAsked of them, so a loop that keeps ending its
+	// ticks on the same open questions asks each once. A new human request
+	// clears it: the same question asked again after an answer is news
+	// again. Appended to only through a clipped slice, so a clone never sees
+	// a later question.
+	Asked []string `json:"asked,omitempty"`
 
 	itemIndex map[string]int `json:"-"`
 	jobIndex  map[string]int `json:"-"`
@@ -1271,7 +1274,12 @@ func (s *State) Apply(ev proto.Event) {
 		case proto.SignalFailed:
 			s.Failing = true
 		case proto.SignalAsk:
-			s.LastAsk = p.Text
+			if !slices.Contains(s.Asked, p.Text) {
+				s.Asked = append(slices.Clip(s.Asked), p.Text)
+				if n := len(s.Asked); n > maxAsked {
+					s.Asked = s.Asked[n-maxAsked:]
+				}
+			}
 		}
 
 	case proto.ThreadRewound:
