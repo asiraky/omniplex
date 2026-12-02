@@ -303,6 +303,8 @@ func (r Roots) claudePluginRoots() []root {
 	return out
 }
 
+// pluginApplies reports whether a plugin installed for projectPath is seen
+// from projectRoot. Either may be spelt through a symlink.
 func pluginApplies(scope, projectPath, projectRoot string) bool {
 	if scope == "user" {
 		return true
@@ -313,7 +315,7 @@ func pluginApplies(scope, projectPath, projectRoot string) bool {
 	if projectPath == "" || projectRoot == "" {
 		return false
 	}
-	rel, err := filepath.Rel(filepath.Clean(projectPath), filepath.Clean(projectRoot))
+	rel, err := filepath.Rel(resolve(projectPath), resolve(projectRoot))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 

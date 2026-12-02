@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -29,7 +30,7 @@ func TestSkillRootsNameTheProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if roots.ProjectRoot != folder || name != "Bowerbird" {
+	if roots.ProjectRoot != resolve(folder) || name != "Bowerbird" {
 		t.Errorf("project root %q named %q", roots.ProjectRoot, name)
 	}
 
@@ -40,18 +41,39 @@ func TestSkillRootsNameTheProject(t *testing.T) {
 }
 
 func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
+	// Every folder sits behind a symlink, as macOS's temp dir does (/var is
+	// /private/var), and each is offered by its resolved path whichever way
+	// it is reached.
+	target, err := os.MkdirTemp("", "skillroots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(target) })
+	link := target + "-link"
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(link) })
+	t.Setenv("TMPDIR", link)
+
 	mgr, projects := projectsIn(t)
 	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	a, worktree, _ := gitRepo(t)
 	b, _, _ := gitRepo(t)
+	c, _, _ := gitRepo(t)
 	plain := t.TempDir()
 	folders := []project.Folder{project.NewFolder("fa", a), project.NewFolder("fb", b), project.NewFolder("fc", plain)}
 	folders[0].Git, folders[1].Git = true, true
 	now := proto.NowMillis()
 	p := project.Project{ID: "p1", Name: "Kiosk", Defaults: project.NormalizeDefaults(project.Defaults{}), Folders: folders, CreatedAt: now, UpdatedAt: now}
-	if err := putProject(ctx, mgr.store, p); err != nil {
-		t.Fatal(err)
+	only := project.NewFolder("fd", c)
+	only.Git = true
+	solo := project.Project{ID: "p2", Name: "Solo", Defaults: p.Defaults, Folders: []project.Folder{only}, CreatedAt: now, UpdatedAt: now}
+	for _, each := range []project.Project{p, solo} {
+		if err := putProject(ctx, mgr.store, each); err != nil {
+			t.Fatal(err)
+		}
 	}
 	thread := func(id, folderID, cwd string) string {
 		t.Helper()
@@ -61,18 +83,21 @@ func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
 		}
 		return id
 	}
-	both := []skills.Repo{{Dir: a, Name: filepath.Base(a), Main: true}, {Dir: b, Name: filepath.Base(b), Main: true}}
+	both := []skills.Repo{{Dir: resolve(a), Name: filepath.Base(a), Main: true}, {Dir: resolve(b), Name: filepath.Base(b), Main: true}}
 	tests := []struct {
 		name              string
 		threadID, project string
 		repos             []skills.Repo
+		root              string
 	}{
 		{name: "the project", project: p.ID, repos: both},
+		{name: "a project of one repo", project: solo.ID, root: resolve(c),
+			repos: []skills.Repo{{Dir: resolve(c), Name: filepath.Base(c), Main: true}}},
 		{name: "a thread on the whole project", threadID: thread("whole", "", plain), repos: both},
 		{name: "a thread in a folder's main checkout", threadID: thread("main", "fa", a),
-			repos: []skills.Repo{{Dir: a, Name: filepath.Base(a), Main: true}}},
+			repos: []skills.Repo{{Dir: resolve(a), Name: filepath.Base(a), Main: true}}},
 		{name: "a thread in a worktree", threadID: thread("side", "fa", worktree),
-			repos: []skills.Repo{{Dir: worktree, Name: filepath.Base(a)}}},
+			repos: []skills.Repo{{Dir: resolve(worktree), Name: filepath.Base(a)}}},
 		{name: "a thread in a plain folder", threadID: thread("plain", "fc", plain)},
 	}
 	for _, tt := range tests {
@@ -81,8 +106,11 @@ func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.HasPrefix(roots.ProjectHome, projects) {
-				t.Errorf("home = %q, want it in the projects folder", roots.ProjectHome)
+			if !strings.HasPrefix(roots.ProjectHome, resolve(projects)) {
+				t.Errorf("home = %q, want it in the resolved projects folder", roots.ProjectHome)
+			}
+			if tt.root != "" && roots.ProjectRoot != tt.root {
+				t.Errorf("root = %q, want %q", roots.ProjectRoot, tt.root)
 			}
 			if !reflect.DeepEqual(roots.Repos, tt.repos) {
 				t.Errorf("repos = %+v, want %+v", roots.Repos, tt.repos)
