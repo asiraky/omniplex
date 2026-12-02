@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asiraky/omniplex/internal/proto"
 )
@@ -136,6 +138,56 @@ func (r *signalRig) row() ThreadMeta {
 		r.t.Fatal(err)
 	}
 	return m
+}
+
+// The row keeps what the latest notify said, so a toast can say it: a later
+// notify replaces it, the person sending anything clears it, a long one is
+// clipped, and other signals, a prose question among them, leave it be.
+func TestTheRowKeepsTheLatestNotifysText(t *testing.T) {
+	r := newSignalRig(t)
+	notify := func(text string) {
+		t.Helper()
+		r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: text, Notify: true})
+	}
+	want := func(step, text string) {
+		t.Helper()
+		if got := r.row().NotifyText; got != text {
+			t.Fatalf("%s: row notify text = %q, want %q", step, got, text)
+		}
+		list, err := r.s.ListThreads(context.Background())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: list: %v %+v", step, err, list)
+		}
+		if got := list[0].NotifyText; got != text {
+			t.Fatalf("%s: listed notify text = %q, want %q", step, got, text)
+		}
+	}
+
+	notify("  Ship it?\n")
+	want("first notify", "Ship it?")
+	notify("Which branch?")
+	want("later notify", "Which branch?")
+	for _, kind := range []proto.SignalKind{proto.SignalDone, proto.SignalUpdate, proto.SignalFailed, proto.SignalStopped} {
+		r.add(proto.SignalRaised, proto.SignalPayload{Kind: kind, Text: "not a question"})
+	}
+	want("other signals", "Which branch?")
+	r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginScheduled})
+	want("a turn nobody asked for", "Which branch?")
+	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: "So, which one shall I take?"})
+	want("prose question after it", "Which branch?")
+	r.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q1", TurnID: "t1", Origin: proto.OriginHuman})
+	want("the person answering", "")
+	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: "So, which one shall I take?"})
+	want("prose question on its own", "")
+
+	notify(strings.Repeat("é", notifyTextLimit))
+	want("notify at the limit", strings.Repeat("é", notifyTextLimit))
+	notify(strings.Repeat("é", notifyTextLimit+1))
+	clipped := r.row().NotifyText
+	if n := utf8.RuneCountInString(clipped); n != notifyTextLimit || !strings.HasSuffix(clipped, "…") ||
+		!strings.HasPrefix(clipped, strings.Repeat("é", notifyTextLimit-1)) {
+		t.Fatalf("over-long notify kept %d runes: %q; want %d ending in an ellipsis", n, clipped, notifyTextLimit)
+	}
 }
 
 // A request made while one is still owed carries it on: request_at keeps the

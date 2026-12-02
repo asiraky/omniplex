@@ -19,6 +19,8 @@ export type AlertKind = "finished" | "failed" | "permission" | "question";
 
 export interface Alert {
   kind: AlertKind;
+  /** What the agent said it needs, when it said so with notify. */
+  text?: string;
 }
 
 /**
@@ -40,7 +42,11 @@ export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert 
   const now = next.attention;
   const moved = (k: "doneSeq" | "askSeq" | "failSeq") => (next[k] ?? 0) > (prev[k] ?? 0);
   if (now === "needs_permission" && was !== now) return { kind: "permission" };
-  if ((now === "needs_answer" && was !== now) || moved("askSeq")) return { kind: "question" };
+  // A question tool waiting is what the person has to answer now, so it wins
+  // over an ask in the same sighting (after a reconnect, an ask turns back),
+  // and none of the row's notify text is its.
+  if (now === "needs_answer" && was !== now) return { kind: "question" };
+  if (moved("askSeq")) return { kind: "question", text: next.notifyText };
   if ((now === "failed" && was !== now) || moved("failSeq")) return { kind: "failed" };
   if (moved("doneSeq")) {
     // A question or a failure nobody has read yet was said when it was
@@ -54,6 +60,7 @@ export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert 
 
 export interface AlertToast {
   variant: "success" | "error" | "warning";
+  /** What happened, or what the thread said it needs when it said. */
   title: string;
   /** The thread's name, as the tab title shows it. */
   description: string;
@@ -82,6 +89,12 @@ const content: Record<AlertKind, Pick<AlertToast, "variant" | "title" | "sound" 
   question: { variant: "warning", title: "Question waiting", sound: "needs", duration: NEEDS_YOU_MS },
 };
 
+/**
+ * A thread that says what it needs leads with that: "Question waiting" over
+ * the thread's name leaves the person opening it to find out. The name stays
+ * underneath, as the thread it came from.
+ */
 export function alertToast(alert: Alert, thread: ThreadMeta): AlertToast {
-  return { ...content[alert.kind], description: thread.title?.trim() || "Untitled thread" };
+  const base = content[alert.kind];
+  return { ...base, title: alert.text || base.title, description: thread.title?.trim() || "Untitled thread" };
 }

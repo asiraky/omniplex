@@ -169,7 +169,8 @@ const (
 	// SignalDone: a human request has settled. Nothing spawned for it is
 	// still running and no delegated result is on its way.
 	SignalDone SignalKind = "done"
-	// SignalAsk: a turn's final message ends with a question to the person.
+	// SignalAsk: the thread wants the person. A turn's final message ended
+	// with a question to them, or the agent called notify (Notify set).
 	SignalAsk SignalKind = "ask"
 	// SignalFailed: a turn ended in error and the thread was not already
 	// failing. Once per failure episode, not once per turn.
@@ -184,10 +185,13 @@ const (
 )
 
 // SignalPayload is the body of SignalRaised. Text is the question paragraph
-// for an ask and the error for a failure; empty otherwise.
+// or the notify body for an ask and the error for a failure; empty otherwise.
+// Notify marks an ask the agent raised with notify: its text is a message
+// written for the person, where a question paragraph is the tail of a reply.
 type SignalPayload struct {
-	Kind SignalKind `json:"kind"`
-	Text string     `json:"text,omitempty"`
+	Kind   SignalKind `json:"kind"`
+	Text   string     `json:"text,omitempty"`
+	Notify bool       `json:"notify,omitempty"`
 }
 
 // Origins say who started a turn or sent a prompt. Only a human-origin

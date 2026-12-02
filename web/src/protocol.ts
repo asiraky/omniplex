@@ -918,11 +918,19 @@ export interface ThreadMeta {
    */
   doneSeq?: number;
   /**
-   * The log seq at which a turn last ended on a question to the person, in
-   * prose. Each distinct question once; never on a delegated thread. Raises
-   * the "question" toast and `new`.
+   * The log seq at which the thread last asked for the person: a turn that
+   * ended on a question in prose (each distinct question once, never on a
+   * delegated thread), or the agent calling `notify`. Raises the "question"
+   * toast and `new`.
    */
   askSeq?: number;
+  /**
+   * What the latest `notify` said: the message, clipped short by the server
+   * since every thread list carries it. A prose question after it leaves it,
+   * as what the thread still wants. Absent until a notify, and once the
+   * person sends anything.
+   */
+  notifyText?: string;
   /**
    * The log seq at which the thread last started failing: once per episode,
    * which a successful turn ends. Raises the "failed" toast and `new`.

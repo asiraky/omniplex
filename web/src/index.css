@@ -271,6 +271,19 @@
   -webkit-touch-callout: none;
 }
 
+/* How far down the page toasts start (main.tsx): below the header, so a
+   toast never covers its buttons — one over "Show threads" stood between the
+   person and the thread it was announcing. Screen headers are 60px on a phone
+   and 48px from md up; the phone's threads drawer has a two-row header, 104px.
+   All sit under the status bar's inset in a home-screen install, which draws
+   edge to edge. Each value clears its header with a gap. */
+:root {
+  --toast-top: calc(68px + env(safe-area-inset-top));
+}
+:root:has([data-threads-drawer][data-state="open"]) {
+  --toast-top: calc(112px + env(safe-area-inset-top));
+}
+
 /* An open sheet or dialog sets `pointer-events: none` on the body, and the
    toaster, which floats above every one of them, inherited it: over the
    phone's open sidebar a toast could not be swiped, closed or opened.

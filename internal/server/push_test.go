@@ -634,7 +634,7 @@ func TestNotifyMarksTheThreadAsNeedingTheUserWhetherOrNotItPushes(t *testing.T) 
 					sigs = append(sigs, p)
 				}
 			}
-			if want := []proto.SignalPayload{{Kind: proto.SignalAsk, Text: "Which database?"}}; !slices.Equal(sigs, want) {
+			if want := []proto.SignalPayload{{Kind: proto.SignalAsk, Text: "Which database?", Notify: true}}; !slices.Equal(sigs, want) {
 				t.Fatalf("signals = %+v, want %+v", sigs, want)
 			}
 			if m, err := r.st.Thread(context.Background(), threadID); err != nil || m.AskSeq == 0 {

@@ -64,6 +64,10 @@ export function useBackgroundAlerts({
         id: toastId(id),
         description: t.description,
         duration: t.duration,
+        // A thread's own words can run to a paragraph: three lines say what
+        // it needs, and opening the thread says the rest. Its name is only
+        // where it came from, so one line.
+        classNames: { title: "line-clamp-3 [overflow-wrap:anywhere]", description: "line-clamp-1 [overflow-wrap:anywhere]" },
         action: { label: "Open thread", onClick: () => openRef.current(id) },
       });
       live.current.add(id);
