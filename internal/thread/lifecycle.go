@@ -108,6 +108,11 @@ func (m *Manager) provision(meta store.ThreadMeta, f project.Folder, a *Actor) {
 }
 
 func (m *Manager) provisionFailed(id string, a *Actor, err error) {
+	if errors.Is(err, errShutdown) {
+		// Left provisioning, as a kill would leave it: the next server
+		// marks it failed with retry being safe (Manager.get).
+		return
+	}
 	_ = m.store.SetPhase(context.Background(), id, "provision_failed")
 	_ = a.Emit(context.Background(), proto.Emit(proto.WorkspaceFailed, proto.WorkspaceFailedPayload{Hook: "provision", Error: err.Error()}))
 	m.notifyList()

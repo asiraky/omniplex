@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,24 +14,9 @@ import (
 	"github.com/asiraky/omniplex/internal/store"
 )
 
-// interruptedThread is a thread the last server left mid-turn: its row says
-// turn, and its log has a turn that never finished. extra is appended after.
-func interruptedThread(t *testing.T, st *store.Store, id string, extra ...proto.Emission) {
-	t.Helper()
-	ctx := context.Background()
-	meta := store.ThreadMeta{ID: id, Cwd: t.TempDir(), Harness: "fake", CreatedAt: 1, UpdatedAt: 1, Phase: "turn"}
-	if err := st.CreateThread(ctx, meta); err != nil {
-		t.Fatal(err)
-	}
-	ems := append([]proto.Emission{
-		proto.Emit(proto.ThreadCreated, proto.ThreadCreatedPayload{Cwd: meta.Cwd, Harness: meta.Harness}),
-		proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "work"}),
-	}, extra...)
-	for _, em := range ems {
-		if _, err := st.Append(ctx, id, em); err != nil {
-			t.Fatal(err)
-		}
-	}
+// interruptedTurn is the log of a thread the last server left mid-turn.
+func interruptedTurn(extra ...proto.Emission) []proto.Emission {
+	return append([]proto.Emission{proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "work"})}, extra...)
 }
 
 // shutdownWithin runs the shutdown, failing the test if it has not returned
@@ -76,15 +62,10 @@ func expectRecovered(t *testing.T, st *store.Store, id string) {
 }
 
 func TestShutdownCancelsAHarnessStartThatNeverAnswers(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "cancel-start.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
 	ctx := context.Background()
 	// A restart was waiting when the last server went down; this start is
 	// the one that would carry it out.
-	interruptedThread(t, st, "stuck", proto.Emit(proto.ThreadRestartRequested, proto.ThreadRestartRequestedPayload{}))
+	_, st, _, id := seedThread(t, "turn", interruptedTurn(proto.Emit(proto.ThreadRestartRequested, proto.ThreadRestartRequestedPayload{}))...)
 
 	started := make(chan struct{}, 1)
 	fa := &fakeAdapter{createGate: make(chan struct{}), createStarted: started}
@@ -93,7 +74,7 @@ func TestShutdownCancelsAHarnessStartThatNeverAnswers(t *testing.T) {
 	m.shutdownWait = time.Minute
 	got := make(chan error, 1)
 	go func() {
-		_, err := m.Get(ctx, "stuck")
+		_, err := m.Get(ctx, id)
 		got <- err
 	}()
 	<-started
@@ -104,41 +85,36 @@ func TestShutdownCancelsAHarnessStartThatNeverAnswers(t *testing.T) {
 	if err := <-got; !errors.Is(err, errShutdown) {
 		t.Fatalf("Get during shutdown = %v, want errShutdown", err)
 	}
-	meta, err := st.Thread(ctx, "stuck")
+	meta, err := st.Thread(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if meta.Phase != "turn" {
 		t.Fatalf("phase after shutdown = %q, want turn", meta.Phase)
 	}
-	state, _, err := loadState(ctx, st, "stuck")
+	state, _, err := loadState(ctx, st, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !state.RestartPending {
 		t.Fatal("the cancelled start ended the restart that was waiting for it")
 	}
-	expectRecovered(t, st, "stuck")
+	expectRecovered(t, st, id)
 }
 
 func TestShutdownGivesUpOnAHarnessStartPastItsDeadline(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "deaf-start.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
 	ctx := context.Background()
-	interruptedThread(t, st, "deaf")
+	_, st, _, id := seedThread(t, "turn", interruptedTurn()...)
 
 	started, release := make(chan struct{}, 1), make(chan struct{})
 	fa := &fakeAdapter{createGate: release, createStarted: started, createDeaf: true}
 	m := newManager(st, func(string, ...any) {}, fa)
 	m.shutdownWait = 200 * time.Millisecond
-	stuck, err := m.View(ctx, "deaf")
+	stuck, err := m.View(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _, _ = m.Get(ctx, "deaf") }()
+	go func() { _, _ = m.Get(ctx, id) }()
 	<-started
 	defer func() {
 		// Let the abandoned start finish before the store closes under it.
@@ -147,17 +123,17 @@ func TestShutdownGivesUpOnAHarnessStartPastItsDeadline(t *testing.T) {
 	}()
 
 	starting, gaveUp := shutdownWithin(t, m, 5*time.Second)
-	if !gaveUp || !slices.Equal(starting, []string{"deaf"}) {
-		t.Fatalf("shutdown gave up = %v, still starting %q; want true, [deaf]", gaveUp, starting)
+	if !gaveUp || !slices.Equal(starting, []string{id}) {
+		t.Fatalf("shutdown gave up = %v, still starting %q; want true, [%s]", gaveUp, starting, id)
 	}
-	meta, err := st.Thread(ctx, "deaf")
+	meta, err := st.Thread(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if meta.Phase != "turn" {
 		t.Fatalf("phase after shutdown = %q, want turn", meta.Phase)
 	}
-	expectRecovered(t, st, "deaf")
+	expectRecovered(t, st, id)
 }
 
 func TestShutdownLeavesADueScheduleItsStartWasCutShortFor(t *testing.T) {
@@ -191,25 +167,23 @@ func TestShutdownLeavesADueScheduleItsStartWasCutShortFor(t *testing.T) {
 	ticked := make(chan error, 1)
 	go func() { ticked <- a.scheduleTick(ctx, p.DueAt) }()
 	<-started
-	shutdownWithin(t, m, 10*time.Second)
-	<-ticked
-	state, _, err := loadState(ctx, st, id)
-	if err != nil {
-		t.Fatal(err)
+	if _, gaveUp := shutdownWithin(t, m, 10*time.Second); gaveUp {
+		t.Fatal("shutdown gave up on a start it had cancelled")
 	}
-	for _, s := range state.Scheduled {
-		if s.ID == p.ID && s.Status != "ready" {
-			t.Fatalf("schedule after the cut-short start = %s (%s), want ready", s.Status, s.Error)
-		}
+	if err := <-ticked; !errors.Is(err, errShutdown) {
+		t.Fatalf("tick during shutdown = %v, want errShutdown", err)
 	}
 
-	// The next server sends it.
+	// The next server finds it still ready, and sends it.
 	fa := &fakeAdapter{}
 	m = newManager(st, t.Logf, fa)
 	defer m.Shutdown()
 	a, err = m.View(ctx, id)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := scheduled(t, a, p.ID); got.Status != "ready" {
+		t.Fatalf("schedule after the cut-short start = %s (%s), want ready", got.Status, got.Error)
 	}
 	if err := a.scheduleTick(ctx, p.DueAt+1); err != nil {
 		t.Fatal(err)
@@ -221,5 +195,29 @@ func TestShutdownLeavesADueScheduleItsStartWasCutShortFor(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the next server did not send the schedule")
+	}
+}
+
+// A first start the shutdown cut short is not a failed provision: the row is
+// left as a kill would leave it, for the next server to mark retryable.
+func TestAProvisionCutShortByShutdownIsNotRecordedAsFailed(t *testing.T) {
+	ctx := context.Background()
+	m, st, _, id := seedThread(t, "provisioning")
+	a, err := m.View(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// View recovers a row the last server left provisioning; put this one
+	// back mid-provision.
+	if err := st.SetPhase(ctx, id, "provisioning"); err != nil {
+		t.Fatal(err)
+	}
+	m.provisionFailed(id, a, fmt.Errorf("start harness: %w", errShutdown))
+	if meta, err := st.Thread(ctx, id); err != nil || meta.Phase != "provisioning" {
+		t.Fatalf("phase after a cut-short start = %q (%v), want provisioning", meta.Phase, err)
+	}
+	m.provisionFailed(id, a, errors.New("start harness: no such binary"))
+	if meta, err := st.Thread(ctx, id); err != nil || meta.Phase != "provision_failed" {
+		t.Fatalf("phase after a failed start = %q (%v), want provision_failed", meta.Phase, err)
 	}
 }

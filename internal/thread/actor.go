@@ -1871,17 +1871,17 @@ func (a *Actor) handle(c command) (stop bool) {
 // the setup harnessExtras builds from the thread as it is now are filled in
 // here. It is how activation starts a harness, and how a restart starts the
 // one that replaces it.
-func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) error {
+//
+// A start the shutdown cut short fails with errShutdown, whatever the adapter
+// made of its cancelled context.
+func (a *Actor) startProcess(ctx context.Context, o adapter.CreateOptions) (err error) {
 	ctx, done := a.startContext(ctx)
-	defer done()
-	err := a.startProcessCtx(ctx, o)
-	if err != nil && errors.Is(context.Cause(ctx), errShutdown) {
-		return errShutdown
-	}
-	return err
-}
-
-func (a *Actor) startProcessCtx(ctx context.Context, o adapter.CreateOptions) error {
+	defer func() {
+		if err != nil && errors.Is(context.Cause(ctx), errShutdown) {
+			err = errShutdown
+		}
+		done()
+	}()
 	cwd := o.Cwd
 	// A resumed thread's worktree can be deleted or moved while the server
 	// is down. A harness started there fails later with an error that never
