@@ -1590,12 +1590,27 @@ type orchestrator struct {
 
 	sendMu sync.Mutex    // one wake delivery at a time
 	kick   chan struct{} // a scan without a list change
-	stop   chan struct{}
-	done   chan struct{}
+	stop   chan struct{} // closed by close
+	// ctx is cancelled by close: a flush waiting on a parent's harness to
+	// start stops waiting, so close is not held by a harness that will not
+	// answer. The start itself runs on in the parent's actor, for the
+	// manager's shutdown. Commands to the parent run on an uncancelled
+	// context, as one given up on can still have been carried out.
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{} // closed when the scan loop has ended
+
+	// bg is the work that runs apart from the scan loop: wakes waiting out
+	// their window, and flushes. close waits for it, so none of it outlives
+	// the server. closing, under bgMu, turns new work away once close has
+	// begun; what it turns away is in the store for the next start.
+	bgMu    sync.Mutex
+	bg      sync.WaitGroup
+	closing bool
 }
 
 func newOrchestrator(s *Server) *orchestrator {
-	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}, failed: map[string]int64{}}
+	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), stop: make(chan struct{}), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}, failed: map[string]int64{}}
 	if s.push != nil {
 		o.send = func(ctx context.Context, m push.Message) {
 			if _, err := s.push.Send(ctx, m); err != nil {
@@ -1603,16 +1618,16 @@ func newOrchestrator(s *Server) *orchestrator {
 			}
 		}
 	}
+	o.ctx, o.cancel = context.WithCancel(context.Background())
 	return o
 }
 
 // start runs the orchestrator until close, rechecking on every change to
 // the thread list.
 func (o *orchestrator) start() {
-	o.stop, o.done = make(chan struct{}), make(chan struct{})
-	wakes := o.load()
-	for _, parent := range wakes {
-		go o.flush(parent)
+	o.done = make(chan struct{})
+	for _, parent := range o.load() {
+		o.spawn(func() { o.flush(parent) })
 	}
 	sub, ping := o.s.mgr.SubscribeList()
 	go func() {
@@ -1712,22 +1727,36 @@ func (o *orchestrator) persistWake(parent string) {
 	}
 }
 
+// close stops the scan loop and the work it set going, and returns once
+// all of it has ended.
 func (o *orchestrator) close() {
-	if o.stop == nil {
-		return
-	}
-	select {
-	case <-o.stop:
-	default:
+	o.bgMu.Lock()
+	if !o.closing {
+		o.closing = true
 		close(o.stop)
+		o.cancel()
 	}
-	<-o.done
+	o.bgMu.Unlock()
+	if o.done != nil {
+		<-o.done
+	}
 	o.mu.Lock()
 	if o.settleTimer != nil {
 		o.settleTimer.Stop()
 		o.settleTimer = nil
 	}
 	o.mu.Unlock()
+	o.bg.Wait()
+}
+
+// spawn runs f on its own goroutine, for close to wait on, unless close has
+// begun.
+func (o *orchestrator) spawn(f func()) {
+	o.bgMu.Lock()
+	defer o.bgMu.Unlock()
+	if !o.closing {
+		o.bg.Go(f)
+	}
 }
 
 // poke asks for a scan.
@@ -2043,15 +2072,21 @@ func (o *orchestrator) sendAfter(parent string, fresh, queued bool) {
 	}
 }
 
-// later flushes the parent's batch once its window has passed.
+// later flushes the parent's batch once its window has passed. A close
+// inside the window leaves the batch to the next start.
 func (o *orchestrator) later(parent string) {
-	time.AfterFunc(o.window, func() { o.flush(parent) })
+	o.spawn(func() {
+		t := time.NewTimer(o.window)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			o.flush(parent)
+		case <-o.stop:
+		}
+	})
 }
 
 func (o *orchestrator) stopped() bool {
-	if o.stop == nil {
-		return false
-	}
 	select {
 	case <-o.stop:
 		return true
@@ -2166,7 +2201,7 @@ func (o *orchestrator) reach(ctx context.Context, parent string, b *wakeBatch) (
 		o.forget(parent, b)
 		return nil, false
 	}
-	actor, err := o.s.mgr.Get(ctx, parent)
+	actor, err := o.s.mgr.Get(o.ctx, parent) // o.ctx: close stops this wait
 	if err != nil {
 		o.s.logf("wake %s: %v", parent, err)
 		o.forget(parent, b)

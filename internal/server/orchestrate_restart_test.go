@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -27,7 +28,10 @@ type restartRig struct {
 	// holdContinuations makes the continuation of a cut turn a HOLD turn on
 	// the next boot's harness, so a test can look at a thread before it ends.
 	holdContinuations bool
-	logf              func(string, ...any)
+	// stalled, when set, makes the next boot's harness starts hang until the
+	// test is over, and is signalled as one begins.
+	stalled chan struct{}
+	logf    func(string, ...any)
 }
 
 func newRestartRig(t *testing.T) *restartRig {
@@ -69,8 +73,17 @@ func (r *restartRig) up(t *testing.T) {
 	if r.holdContinuations {
 		ad = holdingAdapter{h}
 	}
+	var release chan struct{}
+	if r.stalled != nil {
+		release = make(chan struct{})
+		ad = stallingAdapter{h, r.stalled, release}
+	}
 	mgr := newManager(st, r.logf, ad)
 	t.Cleanup(mgr.Shutdown)
+	if release != nil {
+		// Before the shutdown, which waits for the start to end.
+		t.Cleanup(func() { close(release) })
+	}
 	mgr.ResumeInterrupted()
 	signer := artefact.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), ArtefactSigner: signer, Logf: r.logf})
@@ -151,6 +164,23 @@ func (s holdingSession) Prompt(ctx context.Context, p adapter.PromptInput) error
 	return s.orchSession.Prompt(ctx, p)
 }
 
+// stallingAdapter is a harness whose starts hang until released: one that
+// will not answer.
+type stallingAdapter struct {
+	*orchAdapter
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (a stallingAdapter) CreateSession(context.Context, adapter.HostServices, adapter.CreateOptions) (adapter.Session, error) {
+	select {
+	case a.started <- struct{}{}:
+	default:
+	}
+	<-a.release
+	return nil, errors.New("released")
+}
+
 // A parent owed a child that a restart caught mid-turn is still owed it:
 // not finished while the child's continuation runs, and woken once with
 // what that continuation said.
@@ -186,8 +216,9 @@ func TestARestartKeepsAChildsResultOwed(t *testing.T) {
 // wakes the parent once after it comes back.
 func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
 	r := newRestartRig(t)
+	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
+	r.restart()
 	parent, _ := r.parent()
-	wakeWindow = time.Hour // set before this boot's server reads it
 	r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
 		ws, err := r.st.PendingWakes(context.Background())
@@ -199,6 +230,43 @@ func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
 	r.up(t)
 	if w := r.wokenOnce(parent); !strings.Contains(w, "done: quick") {
 		t.Fatalf("wake = %q, want the child's result", w)
+	}
+}
+
+// A server stopping while a wake waits on a harness start that will not
+// finish stops anyway, and keeps the wake for the next start.
+func TestAStopDuringAStalledWakeKeepsIt(t *testing.T) {
+	r := newRestartRig(t)
+	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
+	r.restart()
+	parent, _ := r.parent()
+	r.delegate(parent, "quick")
+	eventually(t, "the wake is recorded", func() bool {
+		ws, err := r.st.PendingWakes(context.Background())
+		return err == nil && len(ws) == 1
+	})
+
+	r.down()
+	r.stalled = make(chan struct{}, 1)
+	r.up(t)
+	select {
+	case <-r.stalled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restored wake never started its parent's harness")
+	}
+	closed := make(chan struct{})
+	go func() {
+		r.srv.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close waited on the stalled harness start")
+	}
+	ws, err := r.st.PendingWakes(context.Background())
+	if err != nil || len(ws) != 1 || ws[0].Parent != parent {
+		t.Fatalf("wakes after the stop = %+v, %v; want the parent's wake kept", ws, err)
 	}
 }
 
@@ -279,8 +347,9 @@ func TestARestartDuringAWaitStillDeliversTheResult(t *testing.T) {
 // told, wakes the parent once on the next start.
 func TestARestartWakesForAResultThatLandedAsItWentDown(t *testing.T) {
 	r := newRestartRig(t)
+	wakeWindow = time.Hour // a boot copies the window, so this one holds its wakes
+	r.restart()
 	parent, _ := r.parent()
-	wakeWindow = time.Hour // set before this boot's server reads it
 	child := r.delegate(parent, "quick")
 	eventually(t, "the wake is recorded", func() bool {
 		ws, err := r.st.PendingWakes(context.Background())
