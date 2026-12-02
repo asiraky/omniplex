@@ -620,7 +620,7 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 
 // askTextLimit caps the ask text the row keeps, in runes: every thread list
 // frame carries it, to phones on flaky 4G, so it stays a toast's worth.
-const askTextLimit = 280
+const askTextLimit = 160
 
 // clipAskText trims text and clips it to askTextLimit runes, marking a cut
 // with an ellipsis.
