@@ -26,6 +26,6 @@ func (m *Manager) SetThreadPosition(ctx context.Context, threadID string, positi
 	if err := m.store.SetThreadPosition(ctx, threadID, position); err != nil {
 		return err
 	}
-	m.notifyList()
+	m.notifyThread(threadID)
 	return nil
 }

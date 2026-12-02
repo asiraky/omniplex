@@ -91,6 +91,6 @@ func (m *Manager) SwitchAccount(ctx context.Context, threadID, instanceID string
 	}
 	// Limit pushes from the next process belong to the new account.
 	m.bindQuota(a)
-	m.notifyList()
+	m.notifyThread(threadID)
 	return nil
 }

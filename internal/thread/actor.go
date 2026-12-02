@@ -167,6 +167,10 @@ type Actor struct {
 	// onPhase fires when the thread moves between idle and turn, so a
 	// thread list rendered elsewhere can follow along.
 	onPhase func()
+	// onRollup fires when something on the thread's list row changed that
+	// can wait out the list's debounce: its running work, or its head moving
+	// past a finished turn. The manager debounces it.
+	onRollup func()
 	// onAgents fires when this thread changes its agent: a compaction, a
 	// setting written through, the prompt revision a process started on.
 	onAgents func()
@@ -2166,6 +2170,7 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 			title = proto.AttachmentTitle(images)
 		}
 		_ = a.store.SetTitle(ctx, a.ID, title)
+		a.notifyRow()
 		a.firstMessageLogged(ctx, prompt, images)
 	}
 
@@ -2306,6 +2311,27 @@ func (a *Actor) noteAttention() {
 	a.mu.Unlock()
 	if changed && onPhase != nil {
 		onPhase()
+	}
+}
+
+// notifyRow tells the thread list this thread's row changed.
+func (a *Actor) notifyRow() {
+	a.mu.Lock()
+	onPhase := a.onPhase
+	a.mu.Unlock()
+	if onPhase != nil {
+		onPhase()
+	}
+}
+
+// notifyRollup tells the thread list a part of this thread's row that may
+// wait out its debounce changed.
+func (a *Actor) notifyRollup() {
+	a.mu.Lock()
+	onRollup := a.onRollup
+	a.mu.Unlock()
+	if onRollup != nil {
+		onRollup()
 	}
 }
 
@@ -2781,17 +2807,18 @@ func (a *Actor) write(em proto.Emission) error {
 
 	a.noteAttention()
 
+	switch {
 	// A signal is what the list's toasts and badges read, and it moves no
 	// attention, so it pushes the list itself. So does a job ending while
 	// attention stays put: it may be the last thing a request was waiting
 	// on, and the server only looks again for a done when the list moves.
-	if em.Type == proto.PromptScheduled || em.Type == proto.SignalRaised || liveJobs(a.state) < liveBefore {
-		a.mu.Lock()
-		onPhase := a.onPhase
-		a.mu.Unlock()
-		if onPhase != nil {
-			onPhase()
-		}
+	case em.Type == proto.PromptScheduled || em.Type == proto.SignalRaised || liveJobs(a.state) < liveBefore:
+		a.notifyRow()
+	case em.Type == proto.TurnDiff || em.Type == proto.TurnSuggested:
+		// What follows a turn's end moves the head without moving attention.
+		// The list sends a row only when it changes, and the unread mark is
+		// the head past the read cursor, so the row goes out again.
+		a.notifyRollup()
 	}
 	a.fanout(ev)
 	if a.turnActive == "" || clearsTurnStatus(em) {

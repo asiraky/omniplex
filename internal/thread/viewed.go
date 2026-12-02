@@ -14,7 +14,7 @@ func (m *Manager) MarkThreadViewed(ctx context.Context, threadID string, seq int
 	if err := m.store.MarkThreadViewed(ctx, threadID, seq); err != nil {
 		return err
 	}
-	m.notifyList()
+	m.notifyThread(threadID)
 	return nil
 }
 
@@ -24,6 +24,6 @@ func (m *Manager) MarkThreadUnread(ctx context.Context, threadID string) error {
 	if err := m.store.MarkThreadUnread(ctx, threadID); err != nil {
 		return err
 	}
-	m.notifyList()
+	m.notifyThread(threadID)
 	return nil
 }

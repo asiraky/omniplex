@@ -58,10 +58,13 @@ type serverFrame struct {
 	ServerID string `json:"serverId,omitempty"`
 	// Build identifies the UI bundle this server holds. A client running a
 	// different one is stale and reloads itself.
-	Build     string             `json:"build,omitempty"`
-	Threads   []store.ThreadMeta `json:"threads,omitempty"`
-	Harnesses []thread.Harness   `json:"harnesses,omitempty"`
-	Projects  []project.Project  `json:"projects,omitempty"`
+	Build   string             `json:"build,omitempty"`
+	Threads []store.ThreadMeta `json:"threads,omitempty"`
+	// Ops ride "threads_delta" frames: the rows that changed since the last
+	// list frame, after the welcome carried the whole list.
+	Ops       []listOp          `json:"ops,omitempty"`
+	Harnesses []thread.Harness  `json:"harnesses,omitempty"`
+	Projects  []project.Project `json:"projects,omitempty"`
 	// Agents is every agent not archived, whole, on welcome and in an
 	// "agents" frame on any change. No bodies: prompts are fetched on demand.
 	Agents []store.Agent `json:"agents,omitempty"`
@@ -92,6 +95,14 @@ type serverFrame struct {
 	// These travel only to the connection that began the flow and are never
 	// persisted: their traffic sits next to secrets.
 	AuthFlow *thread.AuthFlowEvent `json:"authFlow,omitempty"`
+}
+
+// listOp is one row of a "threads_delta" frame: an upsert carries the row
+// whole, a remove only its id.
+type listOp struct {
+	Op     string            `json:"op"`
+	Thread *store.ThreadMeta `json:"thread,omitempty"`
+	ID     string            `json:"id,omitempty"`
 }
 
 // Command argument shapes.

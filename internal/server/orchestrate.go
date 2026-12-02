@@ -445,7 +445,7 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		// finished at once.
 		s.orch.owe(actor.ID, parent.ID, 0)
 	}
-	s.mgr.NotifyList()
+	s.mgr.NotifyThread(actor.ID)
 
 	if !a.Wait {
 		b.WriteString(" It runs on its own: you will be woken with its result when it finishes. Do not poll it or wait on it; carry on with your own work.")
@@ -792,7 +792,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 		since, how = before.Last.Index, "steered into its running turn"
 	}
 	s.orch.owe(meta.ID, t.id, since)
-	s.mgr.NotifyList()
+	s.mgr.NotifyThread(meta.ID)
 	return fmt.Sprintf("Sent to %s: %s. You will be woken with its result when it finishes; do not poll it.", meta.ID, how), nil
 }
 
@@ -863,7 +863,7 @@ func (s *Server) threadClose(ctx context.Context, t toolThread, body []byte) (st
 	if _, err := s.stopTree(ctx, meta.ID); err != nil {
 		return "", err
 	}
-	defer s.mgr.NotifyList()
+	defer s.mgr.NotifyThread(meta.ID)
 	// A worktree still being made is waited for: cleaning up under a running
 	// provision would find no worktree yet, and the provision would then make
 	// one nobody owns. A child that finishes provisioning starts its harness,
@@ -1382,7 +1382,7 @@ func (s *Server) threadPending(ctx context.Context, t toolThread, body []byte) (
 		if err != nil {
 			return "", err
 		}
-		s.mgr.NotifyList()
+		s.mgr.NotifyThread(meta.ID)
 		return fmt.Sprintf("Answered %s; thread %s carries on.", q.RequestID, meta.ID), nil
 	}
 	return "", badArgs("action is list, read or respond, not %q", a.Action)
@@ -2179,7 +2179,7 @@ func (o *orchestrator) flush(parent string) {
 			o.forget(parent, b)
 			return
 		}
-		o.s.mgr.NotifyList()
+		o.s.mgr.NotifyThread(parent)
 		o.mu.Lock()
 		b.sent = len(entries)
 		if res.Queued() {
