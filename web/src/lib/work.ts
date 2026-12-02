@@ -387,6 +387,79 @@ export function workSections(input: WorkInput): WorkSections {
   };
 }
 
+/** One line of the strip above the composer: something this thread waits on. */
+export interface LiveRow {
+  /** On its own: its children are rows too, or behind its chips. */
+  node: WorkNode;
+  /** The node's state, or the worst of what runs under a delegated thread. */
+  state: WorkState;
+  /** Nobody waits on it: a shell, a monitor, or a thread with only those. */
+  muted: boolean;
+}
+
+/** How finely activity orders rows: two that both spoke in the last half
+    minute keep their places, so rows do not swap under a thumb. */
+const RECENT_MS = 30_000;
+
+const LIVE_RANK: Partial<Record<WorkState, number>> = { waiting: 0, failed: 1, quiet: 2, running: 3 };
+const MUTED_RANK = 4;
+
+/** A row's place in the list: lower is higher up. A quiet shell is still one
+    nobody waits on. */
+function liveRank(r: LiveRow): number {
+  if (r.muted && (r.state === "running" || r.state === "quiet")) return MUTED_RANK;
+  return LIVE_RANK[r.state] ?? MUTED_RANK;
+}
+
+const lastOf = (n: WorkNode) => n.job?.lastActivityAt ?? n.job?.startedAt ?? n.thread?.updatedAt ?? 0;
+
+/**
+ * The same sections as one flat list: what is live, waiting or failed, each
+ * of this thread's own jobs a row at whatever depth, each thread it delegated
+ * one row that answers for all that runs under it. Worst first, then the most
+ * recently active, shells and monitors last.
+ */
+export function liveRows(sections: Pick<WorkSections, "running" | "failed">, now: number): LiveRow[] {
+  const rows: LiveRow[] = [];
+  const seen = new Set<string>();
+  const add = (node: WorkNode, state: WorkState, muted: boolean) => {
+    if (seen.has(node.id)) return;
+    seen.add(node.id);
+    rows.push({ node, state, muted });
+  };
+  for (const j of sections.failed)
+    add({ kind: j.kind as WorkNode["kind"], id: j.id, state: "failed", job: j, children: [], moreDone: 0 }, "failed", false);
+  const walk = (n: WorkNode): void => {
+    if (n.kind === "thread") {
+      const r = n.rollup ?? NO_WORK;
+      const under: WorkState | undefined = r.needsYou
+        ? "waiting"
+        : r.failed
+          ? "failed"
+          : r.running + r.watching
+            ? "running"
+            : undefined;
+      const own = LIVE_RANK[n.state];
+      const state = under && (own === undefined || LIVE_RANK[under]! < own) ? under : n.state;
+      add(n, state, n.state === "done" && state === "running" && !r.running);
+      return;
+    }
+    if (LIVE_STATES.has(n.state)) add(n, n.state, n.kind !== "agent");
+    n.children.forEach(walk);
+  };
+  sections.running.forEach(walk);
+  return rows
+    .map((r, i) => ({
+      r,
+      i,
+      rank: liveRank(r),
+      age: Math.max(0, Math.floor((now - lastOf(r.node)) / RECENT_MS)),
+      start: startOf(r.node),
+    }))
+    .sort((a, b) => a.rank - b.rank || a.age - b.age || a.start - b.start || a.i - b.i)
+    .map((x) => x.r);
+}
+
 /** A finished list as a group shows it: the first DONE_SHOWN, and how many
     more fold into "+N done". */
 export function foldDone<T>(items: readonly T[], shown = DONE_SHOWN): { shown: T[]; more: number } {

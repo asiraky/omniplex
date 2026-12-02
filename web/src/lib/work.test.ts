@@ -9,6 +9,7 @@ import {
   jobPath,
   jobState,
   kindCounts,
+  liveRows,
   mergeHistory,
   ringBusy,
   stripSegments,
@@ -302,6 +303,95 @@ describe("workSections: since you last looked", () => {
     ]);
     const s = sections({ tree, jobs: [job("j", { status: "completed", finishedSeq: 3, finishedAt: 10 })] });
     expect(s.sinceLastLooked.map((n) => `${n.kind}:${n.id}`)).toEqual(["thread:done", "agent:j"]);
+  });
+});
+
+describe("liveRows", () => {
+  const NOW = 100 * MIN;
+  const rowsOf = (over: Partial<WorkInput>) =>
+    liveRows(
+      workSections({
+        threadId: "p",
+        tree: threadTree([t("p")]),
+        jobs: [],
+        pending: [],
+        workAckSeq: 0,
+        lastViewedSeq: 0,
+        historyCount: 0,
+        now: NOW,
+        ...over,
+      }),
+      NOW,
+    );
+  const ids = (rows: { node: WorkNode }[]) => rows.map((r) => r.node.id);
+  const fresh = { startedAt: NOW - MIN, lastActivityAt: NOW };
+
+  it("puts what waits first, then failures, the quiet, the running, and shells and monitors last", () => {
+    const rows = rowsOf({
+      jobs: [
+        job("sh", { kind: "shell", ...fresh }),
+        job("mon", { kind: "monitor", ...fresh }),
+        job("run", fresh),
+        job("quiet", { startedAt: 0, lastActivityAt: NOW - 6 * MIN }),
+        job("bad", { status: "failed", finishedSeq: 5 }),
+        job("asks", fresh),
+      ],
+      pending: [permission("r", "asks")],
+    });
+    expect(ids(rows)).toEqual(["asks", "bad", "quiet", "run", "sh", "mon"]);
+    expect(rows.filter((r) => r.muted).map((r) => r.node.id)).toEqual(["sh", "mon"]);
+  });
+
+  it("keeps a quiet shell among the muted, and lifts a failed or waiting one out", () => {
+    const rows = rowsOf({
+      jobs: [
+        job("silent", { kind: "shell", startedAt: 0, lastActivityAt: 0 }),
+        job("run", fresh),
+        job("asks", { kind: "shell", status: "paused", ...fresh }),
+        job("bad", { kind: "shell", status: "failed", finishedSeq: 5 }),
+      ],
+    });
+    expect(ids(rows)).toEqual(["asks", "bad", "run", "silent"]);
+  });
+
+  it("is every depth of job once, and no finished one", () => {
+    const rows = rowsOf({
+      jobs: [
+        job("a", { status: "completed", startedAt: 1 }),
+        job("b", { parentJobId: "a", ...fresh }),
+        job("c", { parentJobId: "b", ...fresh }),
+        job("bad", { parentJobId: "b", status: "failed", finishedSeq: 5 }),
+        job("seen", { status: "failed", finishedSeq: 1 }),
+      ],
+      workAckSeq: 2,
+    });
+    expect(ids(rows)).toEqual(["bad", "b", "c"]);
+  });
+
+  it("orders by last activity, but holds rows that both spoke lately in start order", () => {
+    const at = (id: string, startedAt: number, last: number) => job(id, { startedAt, lastActivityAt: last });
+    expect(
+      ids(rowsOf({ jobs: [at("old", 1, NOW - 3 * MIN), at("first", 2, NOW - 20_000), at("second", 3, NOW - 1_000)] })),
+    ).toEqual(["first", "second", "old"]);
+  });
+
+  it("gives a delegated thread one row, in the worst state under it", () => {
+    const tree = threadTree([
+      t("p"),
+      t("idle", { parentId: "p", attention: "needs_prompt" }),
+      t("asksUnder", { parentId: "p", attention: "working", createdAt: 2 }),
+      t("g", { parentId: "asksUnder", attention: "needs_permission" }),
+      t("runsUnder", { parentId: "p", attention: "needs_prompt", createdAt: 3 }),
+      t("g2", { parentId: "runsUnder", attention: "working" }),
+      t("shellUnder", { parentId: "p", attention: "needs_prompt", createdAt: 4, work: { s: 1 } }),
+      t("failedUnder", { parentId: "p", attention: "working", createdAt: 5, work: { f: 1 } }),
+    ]);
+    expect(rowsOf({ tree }).map((r) => [r.node.id, r.state, r.muted])).toEqual([
+      ["asksUnder", "waiting", false],
+      ["failedUnder", "failed", false],
+      ["runsUnder", "running", false],
+      ["shellUnder", "running", true],
+    ]);
   });
 });
 
