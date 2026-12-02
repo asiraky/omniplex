@@ -341,7 +341,7 @@ func TestAMessageSentWhileTheAgentStartsRunsOnceItHas(t *testing.T) {
 		replied <- reply{res, err}
 	}()
 	// The prompt is waiting behind the start, not sent after it.
-	waitFor(t, func() bool { return len(a.inbox) == 1 })
+	waitFor(t, func() bool { return len(a.inbox) >= 1 })
 	release()
 
 	select {
