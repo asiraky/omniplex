@@ -75,6 +75,7 @@ func TestIsGitStopsAtACeilingAsGitDoes(t *testing.T) {
 		{"one of several ceilings", "/nowhere" + string(filepath.ListSeparator) + repo, plain, false},
 		{"relative ceiling ignored", "repo", plain, true},
 		{"ceiling named through a symlink", link, plain, false},
+		{"folder reached through a symlink", repo, filepath.Join(link, "a", "b"), false},
 		{"the folder itself is still searched", base, repo, true},
 		{"a repository root under the ceiling", repo, repo, true},
 	} {

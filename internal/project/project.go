@@ -204,9 +204,7 @@ func ResolveHook(root, rel string) (string, error) {
 // because it runs for every folder whenever the project list is sent.
 //
 // The walk stops where git's own search does: it never climbs into a folder
-// named in GIT_CEILING_DIRECTORIES. Without that, a .git someone leaves in a
-// shared parent such as /tmp makes every plain folder below it look like a
-// repository here while git, told to stop short of it, disagrees.
+// named in GIT_CEILING_DIRECTORIES, so the two agree on what is a repository.
 func IsGit(dir string) bool {
 	ceilings := ceilingDirs()
 	start := filepath.Clean(dir)
