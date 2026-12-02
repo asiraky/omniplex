@@ -1591,6 +1591,12 @@ type orchestrator struct {
 	sendMu sync.Mutex    // one wake delivery at a time
 	kick   chan struct{} // a scan without a list change
 	stop   chan struct{} // closed by close
+	// ctx is cancelled by close: a flush waiting on a parent's harness to
+	// start gives up rather than hold the shutdown. Commands to the parent
+	// itself run on an uncancelled context, as one given up on can still
+	// have been carried out.
+	ctx    context.Context
+	cancel context.CancelFunc
 	done   chan struct{} // closed when the scan loop has ended
 
 	// bg is the work that runs apart from the scan loop: wakes waiting out
@@ -1611,6 +1617,7 @@ func newOrchestrator(s *Server) *orchestrator {
 			}
 		}
 	}
+	o.ctx, o.cancel = context.WithCancel(context.Background())
 	return o
 }
 
@@ -1726,6 +1733,7 @@ func (o *orchestrator) close() {
 	if !o.closing {
 		o.closing = true
 		close(o.stop)
+		o.cancel()
 	}
 	o.bgMu.Unlock()
 	if o.done != nil {
@@ -2192,7 +2200,7 @@ func (o *orchestrator) reach(ctx context.Context, parent string, b *wakeBatch) (
 		o.forget(parent, b)
 		return nil, false
 	}
-	actor, err := o.s.mgr.Get(ctx, parent)
+	actor, err := o.s.mgr.Get(o.ctx, parent)
 	if err != nil {
 		o.s.logf("wake %s: %v", parent, err)
 		o.forget(parent, b)

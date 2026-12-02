@@ -27,7 +27,10 @@ type restartRig struct {
 	// holdContinuations makes the continuation of a cut turn a HOLD turn on
 	// the next boot's harness, so a test can look at a thread before it ends.
 	holdContinuations bool
-	logf              func(string, ...any)
+	// stalled, when set, makes the next boot's harness starts hang until
+	// their context ends, and is signalled as one begins.
+	stalled chan struct{}
+	logf    func(string, ...any)
 }
 
 func newRestartRig(t *testing.T) *restartRig {
@@ -68,6 +71,9 @@ func (r *restartRig) up(t *testing.T) {
 	var ad adapter.Adapter = h
 	if r.holdContinuations {
 		ad = holdingAdapter{h}
+	}
+	if r.stalled != nil {
+		ad = stallingAdapter{h, r.stalled}
 	}
 	mgr := newManager(st, r.logf, ad)
 	t.Cleanup(mgr.Shutdown)
@@ -144,6 +150,21 @@ func (a holdingAdapter) CreateSession(ctx context.Context, hs adapter.HostServic
 
 type holdingSession struct{ *orchSession }
 
+// stallingAdapter is a harness whose starts hang until given up on.
+type stallingAdapter struct {
+	*orchAdapter
+	started chan<- struct{}
+}
+
+func (a stallingAdapter) CreateSession(ctx context.Context, _ adapter.HostServices, _ adapter.CreateOptions) (adapter.Session, error) {
+	select {
+	case a.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
 func (s holdingSession) Prompt(ctx context.Context, p adapter.PromptInput) error {
 	if strings.HasPrefix(p.Text, "[omniplex]") {
 		p.Text = "HOLD " + p.Text
@@ -199,6 +220,42 @@ func TestARestartKeepsAWakeNotYetSent(t *testing.T) {
 	r.up(t)
 	if w := r.wokenOnce(parent); !strings.Contains(w, "done: quick") {
 		t.Fatalf("wake = %q, want the child's result", w)
+	}
+}
+
+// A server stopping while a wake waits on a harness start that will not
+// finish stops anyway, and keeps the wake for the next start.
+func TestAStopDuringAStalledWakeKeepsIt(t *testing.T) {
+	r := newRestartRig(t)
+	parent, _ := r.parent()
+	wakeWindow = time.Hour // set before this boot's server reads it
+	r.delegate(parent, "quick")
+	eventually(t, "the wake is recorded", func() bool {
+		ws, err := r.st.PendingWakes(context.Background())
+		return err == nil && len(ws) == 1
+	})
+
+	r.down()
+	r.stalled = make(chan struct{}, 1)
+	r.up(t)
+	select {
+	case <-r.stalled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restored wake never started its parent's harness")
+	}
+	closed := make(chan struct{})
+	go func() {
+		r.srv.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close waited on the stalled harness start")
+	}
+	ws, err := r.st.PendingWakes(context.Background())
+	if err != nil || len(ws) != 1 || ws[0].Parent != parent {
+		t.Fatalf("wakes after the stop = %+v, %v; want the parent's wake kept", ws, err)
 	}
 }
 
