@@ -218,6 +218,21 @@ func TestRedactToolInputBeforeStoring(t *testing.T) {
 	// An update's title can summarise its input; it is still the same tool.
 	fa.thread().emit(proto.Emit(proto.ToolCallUpdated, proto.ToolCallUpdatedPayload{ToolCallID: "t1", Title: "Adding a server", RawInput: secret}))
 	fa.thread().emit(proto.Emit(proto.ToolCallStarted, proto.ToolCallStartedPayload{TurnID: res.TurnID, ToolCallID: "t2", Kind: "other", Title: "other/tool", Status: "pending", RawInput: json.RawMessage(`{"kept":"hunter2"}`)}))
+	// Emissions reach the actor through the session's pump; the permission
+	// below goes to it directly and can overtake them. Wait for the last one
+	// to be stored first: it flushes t1's held update ahead of itself.
+	waitFor(t, func() bool {
+		events, err := st.ReadEvents(ctx, a.ID, 0, 10000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, em := range decodeEvents(t, events) {
+			if p, ok := em.Payload.(proto.ToolCallStartedPayload); ok && p.ToolCallID == "t2" {
+				return true
+			}
+		}
+		return false
+	})
 
 	askCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
