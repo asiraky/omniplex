@@ -64,8 +64,9 @@ type Limits struct {
 //
 // The kernel can take minutes to get there, so from then on LimitMemory also
 // watches for all trees being stalled together against a cap and kills the
-// largest process itself, saying so through logf. With allTrees set, systemd-oomd is told to leave the
-// trees and the server alone: it kills whole trees.
+// largest process itself, saying so through logf. With allTrees set,
+// systemd-oomd is told to leave the trees and the server alone: it kills whole
+// trees.
 //
 // Call it once at startup, after Sweep. It fails, leaving trees uncapped, off
 // Linux and wherever the server shares its cgroup with other processes; under
