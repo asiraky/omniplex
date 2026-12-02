@@ -2,11 +2,13 @@ package claudecode
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asiraky/omniplex/internal/adapter"
 )
@@ -279,7 +281,14 @@ func TestCreateSessionRestartRewritesBeforeTheBridge(t *testing.T) {
 			f := startFakeBridge(t, o, func(f *fakeBridge) {
 				f.entries(t, "O", map[string]any{"type": "user", "uuid": "u1"}, snapshot)
 			})
-			waitFor(t, func() bool { return exists(filepath.Join(f.dir, "booted-on")) })
+			// The bridge records booted-on before it reads its first request,
+			// so once it answers one the file is whole. Polling for the file
+			// to exist could read it between create and write, empty.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := f.s.rpc().Call(ctx, "supportedCommands", map[string]any{}, nil); err != nil {
+				t.Fatalf("bridge never answered: %v", err)
+			}
 			var got []string
 			for _, line := range strings.Split(readFile(t, filepath.Join(f.dir, "booted-on")), "\n") {
 				var e struct {
