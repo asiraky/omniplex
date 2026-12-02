@@ -349,7 +349,9 @@ func turnEvents(r *rand.Rand, turn int) []proto.Emission {
 		add(proto.ToolCallUpdated, proto.ToolCallUpdatedPayload{ToolCallID: id, ParentToolCallID: parent, Status: proto.StatusCompleted, Content: out})
 	}
 
-	add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: tid, Prompt: paragraph(r, 2)})
+	// Every prompt the web sends carries its command's id, a UUID.
+	commandID := fmt.Sprintf("%08x-%04x-4%03x-a%03x-%012x", r.Uint32(), r.IntN(1<<16), r.IntN(1<<12), r.IntN(1<<12), r.Int64N(1<<48))
+	add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: tid, Prompt: paragraph(r, 2), CommandID: commandID})
 	add(proto.MessageChunk, proto.MessageChunkPayload{TurnID: tid, Role: "agent", Kind: "thought", BlockID: tid + "-think", Delta: paragraph(r, 4)})
 
 	read := call(1)

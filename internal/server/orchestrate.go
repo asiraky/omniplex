@@ -778,7 +778,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 	if err != nil {
 		return "", err
 	}
-	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault)
+	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, "")
 	if err != nil {
 		return "", err
 	}
@@ -2080,7 +2080,7 @@ func (o *orchestrator) flush(parent string) {
 		if err := actor.Recover(ctx); err != nil {
 			o.s.logf("continue %s before its wake: %v", parent, err)
 		}
-		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue)
+		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, "")
 		if err != nil {
 			o.s.logf("wake %s: %v", parent, err)
 			o.forget(parent, b)

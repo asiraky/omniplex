@@ -1,9 +1,11 @@
 import { FileTextIcon } from "lucide-react";
 
 import { ArtefactTile } from "~/components/artefacts/ArtefactTile";
-import type { Artefact, AttachedFile } from "~/lib/artefacts";
+import type { Artefact } from "~/lib/artefacts";
 import { attachmentUrl, isPdf } from "~/lib/attachments";
 import type { PromptImage } from "~/protocol";
+
+import type { PromptFile } from "./sentAttachments";
 
 export type OpenArtefact = (id: string) => void;
 
@@ -12,13 +14,25 @@ export type OpenArtefact = (id: string) => void;
 // thread it was not in the room for sees exactly what was sent. Each tile is
 // also a link: a screenshot cropped to a tile is a reminder of what was sent,
 // not a look at it, and a PDF opens in the browser's own viewer.
-export function PromptImages({ threadId, images }: { threadId: string; images: PromptImage[] }) {
+//
+// A prompt still on its way draws its pictures from `previews`, this page's
+// own copies, by id. A preview let go of since (the outbox revokes them once
+// the server's copy is in) falls back to the stored file.
+export function PromptImages({
+  threadId,
+  images,
+  previews,
+}: {
+  threadId: string;
+  images: PromptImage[];
+  previews?: Record<string, string>;
+}) {
   return (
     <div className="mb-1.5 flex max-w-[85%] flex-wrap justify-end gap-1.5">
       {images.map((image) => (
         <a
           key={image.id}
-          href={attachmentUrl(threadId, image.id)}
+          href={previews?.[image.id] ?? attachmentUrl(threadId, image.id)}
           target="_blank"
           rel="noreferrer"
           className="focus-visible:ring-ring rounded-lg outline-none focus-visible:ring-2"
@@ -30,7 +44,11 @@ export function PromptImages({ threadId, images }: { threadId: string; images: P
             </span>
           ) : (
             <img
-              src={attachmentUrl(threadId, image.id)}
+              src={previews?.[image.id] ?? attachmentUrl(threadId, image.id)}
+              onError={(e) => {
+                const stored = attachmentUrl(threadId, image.id);
+                if (previews?.[image.id] && !e.currentTarget.src.endsWith(stored)) e.currentTarget.src = stored;
+              }}
               alt="Attachment"
               loading="lazy"
               className="max-h-36 max-w-[9rem] rounded-lg border object-cover"
@@ -50,7 +68,7 @@ export function PromptFiles({
   artefacts,
   onOpen,
 }: {
-  files: AttachedFile[];
+  files: PromptFile[];
   artefacts: Artefact[];
   onOpen?: OpenArtefact;
 }) {
@@ -63,7 +81,7 @@ export function PromptFiles({
             key={f.artefactId}
             name={f.name}
             mediaType={f.mediaType}
-            size={a?.size ?? 0}
+            size={a?.size ?? f.size ?? 0}
             source="upload"
             compact
             className="w-full max-w-72"

@@ -31,7 +31,7 @@ export function useNewThread({
   sendWhenUploaded: ThreadCommands["sendWhenUploaded"];
 }) {
   const { clientRef } = wire;
-  const { attachments, draftFiles, setDraft, setAttachments, uploadInto } = store;
+  const { attachments, draftFiles, outbox, setDraft, setAttachments, uploadInto } = store;
   return useCallback(
     async (input: NewThreadInput, schedule = false) => {
       const pending = (attachments[NEW_THREAD] ?? []).flatMap((a) => {
@@ -39,9 +39,13 @@ export function useNewThread({
         return file ? [{ a, file }] : [];
       });
       const later = schedule || pending.length > 0;
+      // The server stamps the message's events with the create's id, which is
+      // how the thread's transcript knows its copy of the message has landed.
+      const commandId = uuid();
       const res = await clientRef.current!.command(
         "create_thread",
         later ? { ...input, text: "" } : input,
+        commandId,
       );
       const threadId: string = res.threadId;
       setDraft(NEW_THREAD, "");
@@ -60,6 +64,12 @@ export function useNewThread({
         [NEW_THREAD]: [],
         ...(schedule && going.length ? { [threadId]: going } : {}),
       }));
+      // The message went with the thread: drawn from the outbox from the
+      // thread's first frame until the server's copy of it lands. In before
+      // the thread opens, so there is no frame without it.
+      if (!later && !res.promptError && input.text) {
+        outbox.handover({ commandId, threadId, text: input.text, attachments: [] });
+      }
       select(threadId);
       // The thread exists but the message did not go: it waits in the new
       // thread's composer rather than being lost.
@@ -106,6 +116,7 @@ export function useNewThread({
       clientRef,
       draftFiles,
       openSchedule,
+      outbox,
       select,
       sendWhenUploaded,
       setAttachments,

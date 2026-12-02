@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
+import { ranIntoError } from "~/app/sendLanding";
 import type { Item, QueuedPrompt } from "~/protocol";
-import { buildRows, reuseRows, type Row } from "~/rows";
+import { buildRows, promptKey, reuseRows, sendRow, type LocalSend, type Row } from "~/rows";
 
 import { liveActivity } from "./liveActivity";
 import type { Recovered } from "./Message";
@@ -18,9 +19,49 @@ function newestAgentText(items: Item[]): Item | undefined {
 function newestPrompt(items: Item[]): string | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.kind === "message" && it.role === "user") return it.id;
+    if (it.kind === "message" && it.role === "user") return promptKey(it);
   }
   return undefined;
+}
+
+const NO_SENDS: readonly LocalSend[] = [];
+
+/**
+ * The prompts this client sent, split by where they stand. One whose
+ * commandId is on an item or a queued prompt has `landed`: the server's copy
+ * draws it now, and the outbox can let it go. All but one that is still
+ * waiting on its answer in a turn the harness refused (ranIntoError): that
+ * one's failure is on its way, and it is held for it. The rest draw from the outbox, where the server will put
+ * them: an idle thread starts a turn with its first prompt, so that one is
+ * the prompt at the tail (`bubbles`); anything else, a later send, a running
+ * turn or a harness still being got ready, queues it, so as a queued card
+ * (`cards`).
+ */
+export function placeSends(
+  sends: readonly LocalSend[],
+  state: Pick<TranscriptState, "phase" | "items" | "turns" | "queuedPrompts">,
+) {
+  if (sends.length === 0) return { bubbles: NO_SENDS, cards: NO_SENDS, landed: NO_SENDS };
+  const seen = new Set<string>();
+  for (const it of state.items) if (it.commandId) seen.add(it.commandId);
+  for (const q of state.queuedPrompts ?? []) if (q.commandId) seen.add(q.commandId);
+  const shown: LocalSend[] = [];
+  const found: LocalSend[] = [];
+  for (const s of sends) {
+    if (!seen.has(s.commandId)) shown.push(s);
+    else if (s.status !== "pending" || !ranIntoError(state, s.commandId)) found.push(s);
+  }
+  const landed = found.length ? found : NO_SENDS;
+  if (shown.length === 0) return { bubbles: NO_SENDS, cards: NO_SENDS, landed };
+  // Only the first send starts a turn on an idle thread; any sent after it
+  // reach the server while that turn runs and queue behind it. Drawn as cards
+  // from the start, they hand over to the server's card without a remount.
+  const idle = state.phase === "idle";
+  return {
+    bubbles: idle ? shown.slice(0, 1) : NO_SENDS,
+    cards: idle ? (shown.length > 1 ? shown.slice(1) : NO_SENDS) : shown,
+    landed,
+  };
 }
 
 /**
@@ -72,8 +113,16 @@ export function useTranscriptModel(
     | "scheduledPrompts"
     | "pendingPermissions"
     | "pendingElicitations"
-  >,
+  > & Partial<Pick<TranscriptState, "queuedPrompts">>,
+  /** What this client sent to the thread that the outbox still holds. */
+  sends: readonly LocalSend[] = NO_SENDS,
 ) {
+  const { phase, items, turns, queuedPrompts } = state;
+  const { bubbles, cards, landed } = useMemo(
+    () => placeSends(sends, { phase, items, turns, queuedPrompts: queuedPrompts ?? [] }),
+    [sends, phase, items, turns, queuedPrompts],
+  );
+
   // The provisioner is holding the transcript while it works, or while it
   // waits for an answer about a failure. Anything else — ready, released, or
   // never provisioned — leaves the empty state to speak.
@@ -85,7 +134,12 @@ export function useTranscriptModel(
     state.phase === "cleanup_failed";
   // An empty window with history above it is not an empty thread: a rewind to
   // a turn above the window leaves exactly that while the page above loads.
-  const empty = state.items.length === 0 && !(state.itemsBefore ?? 0) && !workspaceOccupied;
+  const empty =
+    state.items.length === 0 &&
+    !(state.itemsBefore ?? 0) &&
+    !workspaceOccupied &&
+    bubbles.length === 0 &&
+    cards.length === 0;
 
   // Only the final agent block is still growing; everything above it is
   // settled and renders in full. A block the harness opened but never filled is
@@ -116,7 +170,11 @@ export function useTranscriptModel(
   // answer arriving in the sliver below. The newest prompt is lifted to the top
   // of the view instead, so the reply streams into the open space under it and
   // its first lines are readable the moment they land.
-  const lastPromptID = useMemo(() => newestPrompt(ownItems), [ownItems]);
+  // A prompt sent and not yet echoed is the newest: it draws at the tail. It
+  // is keyed as the server's copy will be, so the handover moves nothing.
+  const lastSent = bubbles[bubbles.length - 1];
+  const newestOwn = useMemo(() => newestPrompt(ownItems), [ownItems]);
+  const lastPromptID = lastSent ? sendRow(lastSent).id : newestOwn;
 
   // Rows that would draw the same as last time are the same objects as last
   // time, so a memoised row skips the frame (see reuseRows). The previous rows
@@ -126,10 +184,10 @@ export function useTranscriptModel(
   // rather than here, so a render React throws away (StrictMode's second pass,
   // an interrupted transition) never becomes what the next one matches against.
   const prevRows = useRef<Row[]>([]);
-  const rows = useMemo(
-    () => reuseRows(prevRows.current, buildRows(ownItems, state.turns, state.phase, state.artefacts)),
-    [ownItems, state.turns, state.phase, state.artefacts],
-  );
+  const rows = useMemo(() => {
+    const built = buildRows(ownItems, state.turns, state.phase, state.artefacts);
+    return reuseRows(prevRows.current, bubbles.length ? [...built, ...bubbles.map(sendRow)] : built);
+  }, [ownItems, state.turns, state.phase, state.artefacts, bubbles]);
   useLayoutEffect(() => {
     prevRows.current = rows;
   }, [rows]);
@@ -179,6 +237,8 @@ export function useTranscriptModel(
 
   return {
     activity,
+    cards,
+    landed,
     continuation,
     heldFor,
     empty,

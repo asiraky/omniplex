@@ -12,6 +12,7 @@ import {
   type ComponentType,
 } from "react";
 
+import { createOutbox, useSends, type Outbox } from "~/app/outbox";
 import { shallow, useThread, useThreadStore, type ThreadStore } from "~/app/threadStore";
 import { IconButton } from "~/components/IconButton";
 import { Spinner } from "~/components/ui/spinner";
@@ -109,6 +110,7 @@ const EMPTY_RESERVE = "var(--composer-h, 9rem)";
 const NO_ARTEFACTS: Artefact[] = [];
 const NO_RECENTS: ComposerItem[] = [];
 const NO_QUEUED: QueuedPrompt[] = [];
+const NO_OUTBOX = createOutbox();
 
 type TranscriptProps = {
   /** Asks for the page above the window; called as the reader nears the top.
@@ -185,6 +187,10 @@ type TranscriptProps = {
   onCancelRestart?: () => void;
   /** Find in thread. Omitted or closed, there is no bar and no searching. */
   find?: ThreadFindControls;
+  /** The prompts sent and not yet failed. The thread's are drawn from the
+      moment they are sent until the server's copy of each takes its place,
+      and then let go of. */
+  outbox?: Outbox;
 };
 
 // Anchored to the scroller rather than to the content, so it sits in
@@ -394,8 +400,12 @@ function TranscriptBody({
   restartPending = false,
   restarting = false,
   onCancelRestart,
+  outbox = NO_OUTBOX,
   ...interruptedProps
 }: TranscriptProps & { state: TranscriptState; store: ThreadStore }) {
+  // Read beside the state, not through it: a send is drawn in the same render
+  // as the composer it left emptying.
+  const sends = useSends(outbox, state.threadId);
   // Follow the tail unless the reader has scrolled up; the button below is
   // how they get back. A restore that was scrolled up mounts unpinned, or the
   // first stick would snap it to the bottom over the restored position.
@@ -404,8 +414,8 @@ function TranscriptBody({
     HTMLDivElement
   >(initialScroll?.atBottom ?? true);
   // Whenever anything it draws changes. The state is a fresh pick exactly
-  // then, so it stands for all of it.
-  useLayoutEffect(stick, [stick, state]);
+  // then, so it stands for all of it, but for the sends drawn beside it.
+  useLayoutEffect(stick, [stick, state, sends]);
   useScrollMemory(scrollerRef, state.threadId, store, initialScroll, onScrollChange);
   const hasOlder = (state.itemsBefore ?? 0) > 0;
   const sentinelRef = useOlderPages(scrollerRef, contentRef, state, hasOlder, onLoadOlder);
@@ -427,8 +437,17 @@ function TranscriptBody({
     recoveredTurns,
     continuation,
     heldFor,
-  } = useTranscriptModel(state);
+    cards,
+    landed,
+  } = useTranscriptModel(state, sends);
   usePromptAnchor(scrollerRef, state.threadId, lastPromptID, anchorTo);
+  // Once the server's copy draws a send, the outbox's is not needed, acked or
+  // not: the server has it. A late ack or failure for it then finds nothing,
+  // so a connection that died before the answer cannot fail a prompt already
+  // on screen and put its text back in the composer beside it.
+  useEffect(() => {
+    for (const s of landed) outbox.drop(s.commandId);
+  }, [landed, outbox]);
 
   const artefacts = state.artefacts ?? NO_ARTEFACTS;
   const streamingId = state.phase === "turn" ? liveAgentId : undefined;
@@ -503,7 +522,9 @@ function TranscriptBody({
               // not handed down at all: a spawn card selects its own from the
               // store, as they tick far more often than anything else.
               const showsArtefacts =
-                row.kind === "artefacts" || (item?.kind === "message" && item.role === "user");
+                row.kind === "artefacts" ||
+                row.kind === "send" ||
+                (item?.kind === "message" && item.role === "user");
               return (
                 <TranscriptRow
                   key={rowKey(row)}
@@ -544,6 +565,8 @@ function TranscriptBody({
 
             <QueuedPrompts
               queued={state.queuedPrompts ?? NO_QUEUED}
+              sending={cards}
+              provisioning={state.phase === "creating" || state.phase === "provisioning"}
               threadId={state.threadId}
               artefacts={artefacts}
               heldFor={heldFor}

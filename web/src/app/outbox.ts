@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import type { Attachment } from "~/lib/attachments";
 import type { Delivery } from "~/protocol";
@@ -45,17 +45,35 @@ export interface FailedSend extends Sent {
   dismissed?: boolean;
 }
 
-export type OutboxEntry = PendingSend | WaitingSend | FailedSend;
+/** The server acked it, but its own copy (the user item or queued prompt
+    carrying this commandId) may not be in the thread state yet: the ack and
+    the event travel separately. Held so the transcript keeps drawing it until
+    that copy replaces it, then dropped. Lives in memory only: never stored,
+    never resent. */
+export interface AckedSend extends Sent {
+  status: "acked";
+  ackedAt: number;
+}
+
+export type OutboxEntry = PendingSend | WaitingSend | AckedSend | FailedSend;
+
+/** What the transcript draws: every send not failed. */
+export type ShownSend = PendingSend | WaitingSend | AckedSend;
+
+/** How long an acked send waits for the server's copy before it goes anyway:
+    the thread was left, or the copy landed outside the loaded window. */
+export const ACKED_EXPIRY_MS = 30_000;
 
 export type Outbox = ReturnType<typeof createOutbox>;
 
 /**
- * The prompts sent but not yet acked, keyed by commandId.
+ * The prompts sent but not yet in the thread state, keyed by commandId.
  *
  * Sending clears the composer straight away, so until the server confirms the
  * prompt this is the only copy of what was typed. A send that fails, or whose
  * connection is found dead before it is answered, is marked failed here
- * rather than dropped, and its text goes back to the composer.
+ * rather than dropped, and its text goes back to the composer. An acked one
+ * stays, as acked, until the transcript sees the server's copy and drops it.
  *
  * Held outside React state like the drafts: it changes once per send and once
  * per ack, and only the thread showing a failure needs to rerender for it.
@@ -94,6 +112,24 @@ export function createOutbox(initial: readonly OutboxEntry[] = []) {
     return found;
   };
 
+  /** Gone for good, once the server's copy shows the pictures: a failed
+      send's previews went back to the composer with it, and a waiting one's
+      chips may still be uploading, so only these let theirs go. */
+  const drop = (commandId: string) => {
+    const found = remove(commandId);
+    if (found?.status === "acked" || found?.status === "pending") {
+      for (const a of found.attachments) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+    }
+    return found;
+  };
+
+  /** Goes on its own if the server's copy never shows. Only this entry: a
+      later one under the same id has its own clock. */
+  const expire = (acked: AckedSend) =>
+    setTimeout(() => {
+      if (entries.includes(acked)) drop(acked.commandId);
+    }, ACKED_EXPIRY_MS);
+
   return {
     get: () => entries,
     subscribe: (listener: () => void) => {
@@ -111,19 +147,52 @@ export function createOutbox(initial: readonly OutboxEntry[] = []) {
     /** Whether the thread has a send held back for its uploads. */
     isWaiting: (threadId: string) =>
       entries.some((e) => e.threadId === threadId && e.status === "waiting"),
-    ack: (commandId: string) => remove(commandId),
+    /** The server has it. A pending or waiting send turns acked and stays
+        drawn until its copy lands; a failed one, whose text is already back
+        in the composer, goes. Returns what it became, or undefined when
+        there was nothing to ack. */
+    ack: (commandId: string): OutboxEntry | undefined => {
+      const found = entries.find((e) => e.commandId === commandId);
+      if (!found || found.status === "acked") return undefined;
+      if (found.status === "failed") return remove(commandId);
+      const acked: AckedSend = { ...found, status: "acked", ackedAt: Date.now() };
+      replace(found, acked);
+      expire(acked);
+      return acked;
+    },
+    /** The new thread's first message, which went with create_thread: the
+        server has it already, so it goes in acked. */
+    handover: ({ commandId, threadId, text, attachments, delivery }: OutboxSend) => {
+      const now = Date.now();
+      const acked: AckedSend = {
+        commandId,
+        threadId,
+        text,
+        attachments,
+        ...(delivery ? { delivery } : {}),
+        status: "acked",
+        sentAt: now,
+        ackedAt: now,
+      };
+      set([...entries.filter((e) => e.commandId !== commandId), acked]);
+      expire(acked);
+    },
+    /** Removes the entry whatever its state, as the server's copy replaces
+        it in the transcript. */
+    drop,
     /** Returns the entry only on the step to failed, from pending or waiting.
         Two sends under the same id can both report a failure; the text must go
         back to the composer once, not twice. A send that waited on its uploads
         fails with its files as they came out, the failed ones marked, which is
-        how they go back to the composer. */
+        how they go back to the composer. An acked send cannot fail: the
+        server has it. */
     fail: (
       commandId: string,
       reason: string,
       opts: { cannotRetry?: boolean; attachments?: Attachment[] } = {},
     ) => {
       const found = entries.find((e) => e.commandId === commandId);
-      if (!found || found.status === "failed") return undefined;
+      if (!found || found.status === "failed" || found.status === "acked") return undefined;
       const failed: FailedSend = {
         ...found,
         status: "failed",
@@ -181,5 +250,28 @@ export function useFailedSend(outbox: Outbox, threadId: string | null) {
  */
 export function useWaitingSend(outbox: Outbox, threadId: string | null) {
   const snapshot = useCallback(() => !!threadId && outbox.isWaiting(threadId), [outbox, threadId]);
+  return useSyncExternalStore(outbox.subscribe, snapshot, snapshot);
+}
+
+const NO_SENDS: readonly ShownSend[] = [];
+
+/**
+ * The thread's sends not failed, in send order, for the transcript to draw
+ * until the server's copy of each lands. The same array comes back until that
+ * list changes, so a send on another thread does not rerender this one.
+ */
+export function useSends(outbox: Outbox, threadId: string | null): readonly ShownSend[] {
+  const snapshot = useMemo(() => {
+    let last = NO_SENDS;
+    return (): readonly ShownSend[] => {
+      if (!threadId) return NO_SENDS;
+      const next = outbox
+        .get()
+        .filter((e): e is ShownSend => e.threadId === threadId && e.status !== "failed");
+      const same = next.length === last.length && next.every((e, i) => e === last[i]);
+      if (!same) last = next.length ? next : NO_SENDS;
+      return last;
+    };
+  }, [outbox, threadId]);
   return useSyncExternalStore(outbox.subscribe, snapshot, snapshot);
 }

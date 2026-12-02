@@ -583,6 +583,9 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
       const held = p.queueId ? (marked.queuedPrompts ?? []).find((q) => q.queueId === p.queueId) : undefined;
       const prompt: string = p.prompt || held?.prompt || "";
       const images = p.images?.length ? p.images : held?.images;
+      // Which send it was, for the sender's own drawing of it to hand over
+      // to. Mirrors internal/projection/state.go.
+      const commandId: string | undefined = p.commandId || held?.commandId;
       return {
         ...marked,
         phase: "turn",
@@ -608,6 +611,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
               it.text = prompt;
               it.images = images;
               it.turnId = p.turnId;
+              it.commandId = commandId;
             })
           : marked.items,
       };
@@ -618,7 +622,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
     case "prompt.queued":
       return {
         ...s,
-        queuedPrompts: [...(s.queuedPrompts ?? []), { queueId: p.queueId, prompt: p.prompt, images: p.images, queuedAt: ev.timestamp, held: p.held }],
+        queuedPrompts: [...(s.queuedPrompts ?? []), { queueId: p.queueId, prompt: p.prompt, images: p.images, queuedAt: ev.timestamp, held: p.held, commandId: p.commandId }],
       };
 
     case "prompt.sent":
@@ -677,6 +681,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
           it.text = held.prompt;
           it.images = held.images;
           it.turnId = p.turnId;
+          it.commandId = held.commandId;
         }),
       };
     }

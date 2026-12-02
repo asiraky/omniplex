@@ -10,6 +10,7 @@ import type { CardEdits, CardOutcome, ComposerItem, Delivery, ThreadState } from
 
 import { prependDraft } from "./draftStore";
 import type { OutboxSend } from "./outbox";
+import { landedCopy, ranIntoError } from "./sendLanding";
 import type { ComposerDrafts } from "./useComposerDrafts";
 import type { Wire } from "./useWire";
 
@@ -80,13 +81,10 @@ export function useThreadCommands({
         ...(files.length ? { files } : {}),
         ...(delivery ? { delivery } : {}),
       };
-      // The previews are kept until the ack: a failure puts the pictures back.
-      const settle = () => {
-        const entry = outbox.ack(commandId);
-        if (!entry) return undefined;
-        for (const a of entry.attachments) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-        return entry;
-      };
+      // Acked, the entry stays drawn, previews and all, until the server's
+      // copy replaces it; dropping it then lets the previews go. A failure
+      // puts the pictures back.
+      const settle = () => outbox.ack(commandId);
       const client = clientRef.current;
       const reply = client
         ? client.command("prompt", args, commandId)
@@ -109,6 +107,60 @@ export function useThreadCommands({
     },
     [clientRef, outbox, restoreFailedSend],
   );
+
+  // The id to send a failed message again under. Its own, as a rule: the
+  // server's ledger replays what the first one came to if that did arrive
+  // after all. But not once the thread shows the server ran it into a turn
+  // that failed: the ledger let go of it, so the same id would run again and
+  // put a second prompt carrying it beside the first.
+  const retryId = useCallback(
+    ({ threadId, commandId }: OutboxSend) => {
+      const state = threadStore.get();
+      return state?.threadId === threadId && ranIntoError(state, commandId) ? uuid() : commandId;
+    },
+    [threadStore],
+  );
+
+  // A send that failed for want of an answer may have reached the server all
+  // the same: the connection died after it arrived. Once the thread shows the
+  // server's copy, the failure was wrong, so its note goes and its text comes
+  // back out of the composer, leaving the copy as the one thing on screen.
+  // Not one the harness refused: that failure stands.
+  useEffect(() => {
+    // Each goes out of the composer while the ones before it are still in
+    // the outbox, as the composer counts them. Dropping one tells the outbox's
+    // listeners, this among them, at once: that call has nothing to do.
+    let busy = false;
+    const check = () => {
+      const state = threadStore.get();
+      if (busy || !state) return;
+      const wrong = outbox
+        .get()
+        .filter(
+          (e) =>
+            e.threadId === state.threadId &&
+            e.status === "failed" &&
+            landedCopy(state, e.commandId) &&
+            !ranIntoError(state, e.commandId),
+        );
+      busy = true;
+      try {
+        for (const e of wrong) {
+          withdrawFailedSend(e);
+          outbox.drop(e.commandId);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    check();
+    const offState = threadStore.subscribe(check);
+    const offOutbox = outbox.subscribe(check);
+    return () => {
+      offState();
+      offOutbox();
+    };
+  }, [outbox, threadStore, withdrawFailedSend]);
 
   // A send the last page never heard back about goes again, under its id:
   // the server's ledger replays its result if it did arrive, and runs it if
@@ -207,7 +259,7 @@ export function useThreadCommands({
         const retry = outbox
           .takeFailed(threadId)
           .find((e) => e.text === text && samePayload(sendPayload(e.attachments), payload));
-        dispatch({ commandId: retry?.commandId ?? uuid(), ...message });
+        dispatch({ commandId: retry ? retryId(retry) : uuid(), ...message });
       } else {
         // Not a retry: a send that waits has files the earlier one never had.
         outbox.takeFailed(threadId);
@@ -222,18 +274,21 @@ export function useThreadCommands({
         return list && kept && kept.length !== list.length ? { ...all, [threadId]: kept } : all;
       });
     },
-    [activeId, attachments, dispatch, outbox, sendWhenUploaded, setAttachments, setDrafts],
+    [activeId, attachments, dispatch, outbox, retryId, sendWhenUploaded, setAttachments, setDrafts],
   );
 
-  // The note's Retry: the failed message exactly as it went, under its own id,
-  // whatever the composer has gained since. What came back to the composer
-  // with it comes out again, so a second failure puts it back only once.
+  // The note's Retry: the failed message exactly as it went, under its own id
+  // where it can be (retryId), whatever the composer has gained since. What
+  // came back to the composer with it comes out again, so a second failure
+  // puts it back only once. Sent under a new id, the failed entry goes too.
   const retry = useCallback(
     (entry: OutboxSend) => {
       withdrawFailedSend(entry);
-      dispatch(entry);
+      const commandId = retryId(entry);
+      if (commandId !== entry.commandId) outbox.drop(entry.commandId);
+      dispatch({ ...entry, commandId });
     },
-    [dispatch, withdrawFailedSend],
+    [dispatch, outbox, retryId, withdrawFailedSend],
   );
 
   const cancel = useCallback(() => {

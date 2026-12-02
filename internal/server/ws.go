@@ -538,7 +538,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		}
 		// The thread exists now, so failing the command would have a retry
 		// make a second one. The message is handed back instead.
-		if _, err := actor.Prompt(ctx, a.Text, nil); err != nil {
+		if _, err := actor.PromptWith(ctx, a.Text, nil, proto.DeliveryDefault, f.CommandID); err != nil {
 			return map[string]any{"threadId": actor.ID, "promptError": err.Error()}, nil
 		}
 		c.srv.mgr.NotifyList()
@@ -583,7 +583,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 			c.srv.mgr.NotifyList()
 			return map[string]any{"scheduleId": a.ID}, nil
 		}
-		res, err := actor.PromptWith(ctx, a.Text, images, a.Delivery)
+		res, err := actor.PromptWith(ctx, a.Text, images, a.Delivery, f.CommandID)
 		if err != nil {
 			return nil, err
 		}

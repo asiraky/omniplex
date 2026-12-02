@@ -175,7 +175,7 @@ func (a *Actor) dispatchScheduled(now int64) error {
 				return a.failSchedule(p, err)
 			}
 		}
-		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID)
+		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID, "")
 		if err != nil {
 			// A durable turn already records a provider failure. Never resend it.
 			for _, current := range a.state.Scheduled {

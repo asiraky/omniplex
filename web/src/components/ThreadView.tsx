@@ -321,6 +321,7 @@ export function ThreadView({
                     restarting={harness.restarting}
                     onCancelRestart={harness.cancelRestart}
                     find={findControls}
+                    outbox={store.outbox}
                   />
                 </OpenThreadContext.Provider>
               </PromptFocusContext.Provider>

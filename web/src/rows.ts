@@ -18,7 +18,9 @@
 // one-line summary. Nothing the reader is looking at is ever reclassified
 // out from under them: rows accrete and morph in place, they do not vanish.
 
+import type { ShownSend } from "./app/outbox";
 import { drawsInline, type Artefact } from "./lib/artefacts";
+import { isPdf, type Attachment } from "./lib/attachments";
 import type { Item, Turn } from "./protocol";
 
 // A harness can open a message block it never fills — a thought whose text the
@@ -56,10 +58,69 @@ export type Row =
   // shown: pages shown inline sit above its answer, as the visual reply the
   // answer goes with, and the cards sit under it. A running turn shows them
   // where they were shown, which is before the text that follows.
-  | { kind: "artefacts"; id: string; items: Item[] };
+  | { kind: "artefacts"; id: string; items: Item[] }
+  // A prompt this client sent whose server copy has not landed yet, drawn as
+  // the prompt it will become. `item` is that prompt as far as it is known.
+  | { kind: "send"; id: string; item: Item; send: LocalSend };
+
+/**
+ * A prompt this client sent, as the outbox holds it until the thread state
+ * has the server's copy: the item or queued prompt carrying its commandId.
+ */
+export interface LocalSend {
+  commandId: string;
+  text: string;
+  attachments: readonly Attachment[];
+  /** "acked" once the server answered: its copy is on the way, if not here. */
+  status: ShownSend["status"];
+}
+
+/** What a send, and the server's copy of it, draw under: its commandId. */
+export const sendKey = (commandId: string) => `cmd:${commandId}`;
+
+/**
+ * A prompt's identity on screen. A prompt sent from a client is known by its
+ * send, which the client draws before the server's copy exists: keyed alike,
+ * the server's copy takes over the very node the client drew, rather than
+ * one leaving and another arriving in its place.
+ */
+export const promptKey = (item: Pick<Item, "id" | "commandId">) =>
+  item.commandId ? sendKey(item.commandId) : item.id;
 
 /** A row's identity: its React key, and the id the scroll memory finds it by. */
-export const rowKey = (row: Row) => (row.kind === "item" ? row.item.id : row.id);
+export const rowKey = (row: Row) => (row.kind === "item" ? promptKey(row.item) : row.id);
+
+/** Whether an attachment goes to the attachment store, as a picture or a PDF
+    on the prompt, rather than up as a file the agent is told the path of. One
+    still uploading is judged by what it is; an image too heavy to send as one
+    is only found out once it has gone up as a file. */
+export const toStore = (a: Attachment) =>
+  a.artefactId ? false : a.id ? true : a.kind !== "file" || isPdf(a.mediaType);
+
+const sendRowOf = new WeakMap<LocalSend, Row & { kind: "send" }>();
+
+/** The row a send draws as, the same object for the same entry, so the rows
+    around a send that has not changed are reused (reuseRows). */
+export function sendRow(send: LocalSend): Row & { kind: "send" } {
+  let row = sendRowOf.get(send);
+  if (!row) {
+    const images = send.attachments
+      .filter(toStore)
+      .map((a) => ({ id: a.id ?? a.key, mediaType: a.mediaType ?? "" }));
+    const item: Item = {
+      id: sendKey(send.commandId),
+      kind: "message",
+      role: "user",
+      contentKind: "text",
+      text: send.text,
+      commandId: send.commandId,
+      ...(images.length ? { images } : {}),
+    };
+    row = { kind: "send", id: promptKey(item), item, send };
+    sendRowOf.set(send, row);
+  }
+  return row;
+}
 
 function latestPerArtefact(items: Item[]): Item[] {
   const last = new Map<string, Item>();
@@ -250,6 +311,8 @@ function sameRow(a: Row, b: Row): boolean {
       return b.kind === "jobs" && a.recap === b.recap && sameItems(a.items, b.items);
     case "artefacts":
       return b.kind === a.kind && sameItems(a.items, b.items);
+    case "send":
+      return b.kind === "send" && a.send === b.send;
   }
 }
 
@@ -280,6 +343,7 @@ export function reuseRows(prev: Row[], next: Row[]): Row[] {
 export function rowTurnID(row: Row): string | undefined {
   if (row.kind === "item") return row.item.turnId;
   if (row.kind === "fold") return row.turn.id;
+  if (row.kind === "send") return undefined;
   return row.items[row.items.length - 1]?.turnId;
 }
 

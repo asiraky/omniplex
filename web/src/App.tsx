@@ -47,6 +47,7 @@ import { ThreadHeader } from "./components/ThreadHeader";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { ThreadView } from "./components/ThreadView";
 import { requestSeqJump } from "./components/transcript/seqJump";
+import { AttachingSends } from "./components/transcript/SentPrompts";
 import type { Command } from "./lib/agentApi";
 import { AgentNavContext, type AgentFocus, type AgentNav, type AgentTab } from "./lib/agentNav";
 import { useCopy } from "./lib/clipboard";
@@ -725,12 +726,19 @@ export function App() {
                 dictate={wire.hasElevenLabsKey}
               />
             ) : (
-              <EmptyState
-                restoring={nav.restoring}
-                attaching={!!activeId}
-                hasThreads={threads.length > 0}
-                onNewThreadIn={newThreadIn}
-                onNew={startBlank}
+              // A new thread's first message stays on screen while it attaches.
+              <AttachingSends
+                outbox={store.outbox}
+                threadId={activeId}
+                fallback={
+                  <EmptyState
+                    restoring={nav.restoring}
+                    attaching={!!activeId}
+                    hasThreads={threads.length > 0}
+                    onNewThreadIn={newThreadIn}
+                    onNew={startBlank}
+                  />
+                }
               />
             )}
           </main>

@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
-import { parseAttachedFiles, type Artefact, type AttachedFile } from "~/lib/artefacts";
+import { parseAttachedFiles, type Artefact } from "~/lib/artefacts";
 import { isComposing } from "~/lib/ime";
 import { cn } from "~/lib/utils";
 import type { PromptImage, QueuedPrompt } from "~/protocol";
+import type { LocalSend } from "~/rows";
 import { useIsCoarsePointer } from "~/useMediaQuery";
 
 import { PromptFiles, PromptImages } from "./Attachments";
+import { sentAttachments, type PromptFile } from "./sentAttachments";
 
 // The editor grows with what is typed up to this, then scrolls.
 const EDITOR_MAX_PX = 240;
@@ -25,8 +27,13 @@ const action =
 // limit until a new turn starts; the card says which, and for a limit, what it
 // is waiting on: the continuation armed for the reset, or, with none armed,
 // the reader sending something.
+//
+// `sent` is the send it is while only this client has it, before the server
+// has queued it: drawn from the outbox, nothing to act on yet, until the
+// server's entry, keyed the same, takes this card over.
 export function QueuedCard({
   queued,
+  sent,
   threadId,
   artefacts,
   limitHeld,
@@ -38,6 +45,7 @@ export function QueuedCard({
   onUnsaved,
 }: {
   queued: QueuedPrompt;
+  sent?: LocalSend;
   threadId: string;
   artefacts: Artefact[];
   /** The latest turn stopped at a usage limit: nothing runs until the armed
@@ -61,11 +69,13 @@ export function QueuedCard({
 }) {
   const [editing, setEditing] = useState(false);
   const prompt = queued.prompt ?? "";
-  const { text, files } = parseAttachedFiles(prompt);
+  const { text, files: written } = parseAttachedFiles(prompt);
+  const local = sent ? sentAttachments(sent.attachments) : undefined;
+  const files = local?.files ?? written;
   // Everything after the words is the server's attached-files block, carried
   // back verbatim on a save so the files stay attached.
   const trailer = prompt.slice(text.length);
-  const editable = !queued.sent;
+  const editable = !queued.sent && !sent;
   // Mid-turn only a harness that steers can take it now; idle, sending it
   // just starts the turn it was waiting for.
   const sendLabel = busy ? (steers ? "Steer now" : null) : "Send now";
@@ -75,8 +85,14 @@ export function QueuedCard({
   const open = editing && editable;
 
   return (
-    <div data-queue-id={queued.queueId} className="fade-in flex flex-col items-end">
-      <QueuedAttachments threadId={threadId} images={images} files={files} artefacts={artefacts} />
+    <div data-queue-id={queued.queueId || undefined} className="fade-in flex flex-col items-end">
+      <QueuedAttachments
+        threadId={threadId}
+        images={images}
+        previews={local?.previews}
+        files={files}
+        artefacts={artefacts}
+      />
       {open ? (
         <QueuedEditor
           initial={text}
@@ -91,7 +107,11 @@ export function QueuedCard({
           <QueuedBubble text={text} onEdit={editable ? () => setEditing(true) : undefined} />
         )
       )}
-      {!open && (
+      {sent ? (
+        <div className="text-muted-foreground mt-1 flex items-center justify-end text-[12px]">
+          <span className="inline-flex items-center px-1 py-0.5 pointer-coarse:min-h-11">Sending…</span>
+        </div>
+      ) : !open && (
         <QueuedFooter
           queued={queued}
           limitHeld={limitHeld}
@@ -109,19 +129,21 @@ export function QueuedCard({
 function QueuedAttachments({
   threadId,
   images,
+  previews,
   files,
   artefacts,
 }: {
   threadId: string;
   images: PromptImage[];
-  files: AttachedFile[];
+  previews?: Record<string, string>;
+  files: PromptFile[];
   artefacts: Artefact[];
 }) {
   return (
     <>
       {images.length > 0 && (
         <div className="opacity-60">
-          <PromptImages threadId={threadId} images={images} />
+          <PromptImages threadId={threadId} images={images} previews={previews} />
         </div>
       )}
       {files.length > 0 && (

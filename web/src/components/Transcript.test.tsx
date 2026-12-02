@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { Transcript } from "./Transcript";
 import { requestSeqJump } from "./transcript/seqJump";
+import { createOutbox, type Outbox } from "~/app/outbox";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
 import { render, viewport } from "~/test/harness";
 import { shortTime } from "~/lib/scheduleTime";
@@ -211,6 +212,151 @@ describe("lifting a just-sent prompt", () => {
     frame(prompts(["p9"], "b"));
 
     expect(reserve(container)).toBe("");
+  });
+});
+
+// A send drawn from the outbox until the server's copy of it lands, then
+// handed over to that copy in place.
+describe("a sent message before the server has it", () => {
+  const sending = (outbox: Outbox) => (
+    <Transcript
+      outbox={outbox}
+      onFinish={() => {}}
+      onRetryProvision={() => {}}
+      onCleanup={() => {}}
+      onForceDelete={() => {}}
+      onContinue={() => {}}
+      onOpenDiff={() => {}}
+    />
+  );
+  const send = (outbox: Outbox, text = "hello there", commandId = "c1") =>
+    act(() => outbox.add({ commandId, threadId: "a", text, attachments: [] }));
+  const landed = (commandId = "c1", text = "hello there"): any => ({
+    ...prompts(["p1"]),
+    items: [
+      ...prompts(["p1"]).items,
+      { id: "prompt:t2", kind: "message", role: "user", text, receivedAt: 2, commandId },
+    ],
+  });
+  const bubbles = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll<HTMLElement>('[data-msg-id="cmd:c1"]'));
+
+  it("shows the message as the user's bubble as soon as it is sent", () => {
+    const outbox = createOutbox();
+    const { container } = attach(prompts(["p1"]), sending(outbox));
+
+    send(outbox);
+
+    expect(bubbles(container)).toHaveLength(1);
+    expect(bubbles(container)[0].textContent).toContain("hello there");
+    expect(screen.getByText("Sending…")).toBeTruthy();
+  });
+
+  it("hands the bubble to the server's copy without redrawing it or drawing it twice", () => {
+    const outbox = createOutbox();
+    const { container, frame } = attach(prompts(["p1"]), sending(outbox));
+    send(outbox);
+    const before = bubbles(container)[0];
+
+    act(() => void outbox.ack("c1"));
+    frame(landed());
+
+    expect(bubbles(container)).toHaveLength(1);
+    expect(bubbles(container)[0]).toBe(before);
+    expect(screen.getAllByText("hello there")).toHaveLength(1);
+    expect(screen.queryByText("Sending…")).toBeNull();
+  });
+
+  it("lifts the bubble once, when it appears, and not again when the copy lands", () => {
+    const outbox = createOutbox();
+    const { container, frame } = attach(prompts(["p1"]), sending(outbox));
+    const el = measured(container);
+
+    send(outbox);
+    expect(reserve(container)).toBe(RESERVE);
+    expect(el.scrollTop).toBe(PROMPT_TOP - 16);
+
+    // The reader scrolls up to look at something while the send goes.
+    el.scrollTop = 0;
+    act(() => void outbox.ack("c1"));
+    frame(landed());
+
+    expect(el.scrollTop).toBe(0);
+  });
+
+  it("stays put when a send fails, and lifts the bubble again when it is retried", () => {
+    const outbox = createOutbox();
+    const { container } = attach(prompts(["p1"]), sending(outbox));
+    const el = measured(container);
+    send(outbox);
+    el.scrollTop = 0;
+
+    // The bubble goes; the newest prompt is p1 again, which was already seen.
+    act(() => void outbox.fail("c1", "offline"));
+    expect(el.scrollTop).toBe(0);
+
+    // A retry goes under the same id: the bubble is back, and a new arrival.
+    send(outbox);
+    expect(el.scrollTop).toBe(PROMPT_TOP - 16);
+  });
+
+  it("shows a message sent mid-turn as a queued card, which the server's queued copy takes over", async () => {
+    const outbox = createOutbox();
+    const busy = { ...prompts(["p1"]), phase: "turn" };
+    const { frame } = attach(busy, sending(outbox));
+
+    send(outbox);
+    // The card's root carries the fade-in; the words inside become a button
+    // once the server's copy can be edited.
+    const card = (await screen.findByText("hello there")).closest(".fade-in");
+    expect(card).toBeTruthy();
+    expect(screen.getByText("Sending…")).toBeTruthy();
+
+    act(() => void outbox.ack("c1"));
+    frame({ ...busy, queuedPrompts: [{ queueId: "q1", prompt: "hello there", commandId: "c1" }] });
+
+    const now = screen.getAllByText("hello there");
+    expect(now).toHaveLength(1);
+    expect(now[0].closest(".fade-in")).toBe(card);
+    expect(screen.queryByText("Sending…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+  });
+
+  it("draws nothing for a send that failed", () => {
+    const outbox = createOutbox();
+    const { container } = attach(prompts(["p1"]), sending(outbox));
+    send(outbox);
+
+    act(() => void outbox.fail("c1", "offline"));
+
+    expect(bubbles(container)).toHaveLength(0);
+    expect(screen.queryByText("hello there")).toBeNull();
+  });
+
+  it("lets go of an acked send once its copy is in the thread", () => {
+    const outbox = createOutbox();
+    const { frame } = attach(prompts(["p1"]), sending(outbox));
+    send(outbox);
+    act(() => void outbox.ack("c1"));
+
+    frame(landed());
+
+    expect(outbox.get()).toEqual([]);
+  });
+
+  it("lets go of a send the server has not answered once its copy arrived, so a late failure fails nothing", () => {
+    // The connection dies between the event and the ack: the send times out,
+    // but the server ran it and its copy is on screen.
+    const outbox = createOutbox();
+    const { frame } = attach(prompts(["p1"]), sending(outbox));
+    send(outbox);
+
+    frame(landed());
+
+    expect(outbox.get()).toEqual([]);
+    expect(outbox.fail("c1", "no answer from the server")).toBeUndefined();
+    expect(outbox.ack("c1")).toBeUndefined();
+    expect(screen.getAllByText("hello there")).toHaveLength(1);
   });
 });
 

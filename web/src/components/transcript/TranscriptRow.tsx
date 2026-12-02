@@ -55,6 +55,19 @@ function RowBody({
   if (row.kind === "jobs") return <JobsCard items={row.items} recap={row.recap} onOpen={onOpenJobs} />;
   if (row.kind === "artefacts")
     return <ArtefactCards threadId={threadId} items={row.items} artefacts={artefacts} onOpen={onOpenArtefact} />;
+  // The same element the server's copy of the prompt draws as, so that copy
+  // takes over this one in place.
+  if (row.kind === "send")
+    return (
+      <Message
+        item={row.item}
+        threadId={threadId}
+        streaming={false}
+        artefacts={artefacts}
+        onOpenArtefact={onOpenArtefact}
+        sent={row.send}
+      />
+    );
   if (row.item.kind === "tool") return <ToolCard threadId={threadId} item={row.item} />;
   if (row.item.kind === "notice") return <NoticeCard item={row.item} describeSettings={describeSettings} />;
   if (row.item.kind === "card") return <CardRow item={row.item} onSignIn={onCardSignIn} />;

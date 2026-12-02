@@ -11,6 +11,7 @@ import { useComposerItems } from "~/components/composer/useComposerItems";
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import { saveLastProject } from "~/lib/lastProject";
+import type { LocalSend } from "~/rows";
 import type {
   ComposerItem,
   HarnessMeta,
@@ -18,6 +19,8 @@ import type {
   UserConfig,
   Workspace,
 } from "~/protocol";
+import { preloadQueuedCard } from "./transcript/loadQueuedCard";
+import { SentPrompts } from "./transcript/SentPrompts";
 import { AgentTools } from "./threadDraft/AgentTools";
 import { CompareChips } from "./threadDraft/CompareChips";
 import { DraftHero } from "./threadDraft/DraftHero";
@@ -39,6 +42,7 @@ export type { IssueListing };
 
 // No thread exists yet; the server transcribes without one.
 const NO_THREAD = {};
+const NO_ATTACHMENTS: Attachment[] = [];
 
 export interface NewThreadInput {
   projectId: string;
@@ -252,6 +256,10 @@ export function ThreadDraft({
     composer.current.focusEnd();
   }, [hasProjects, composer]);
   const [starting, setStarting] = useState(false);
+  // The message on its way while the thread is made, drawn as the prompt it
+  // will be from the moment the composer empties, until the thread opens on
+  // it or it comes back to the composer.
+  const [sent, setSent] = useState<LocalSend | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The toggle beside the composer. Untouched, it follows the setting, which
   // may arrive after the draft has mounted.
@@ -300,6 +308,13 @@ export function ThreadDraft({
     if (!project || blocker) return;
     setStarting(true);
     setError(null);
+    // A schedule does not send it now.
+    if (!schedule) {
+      const going = (attachments ?? []).filter((a) => a.status !== "error");
+      setSent({ commandId: "", text, attachments: going, status: "pending" });
+      // Where the thread will show it next, while its harness starts.
+      preloadQueuedCard();
+    }
     const input: NewThreadInput = {
       projectId: project.id,
       folderId: scope?.id ?? "",
@@ -332,6 +347,7 @@ export function ThreadDraft({
     } catch (e) {
       // The composer cleared itself on send; the message goes back.
       onDraftChange(text);
+      setSent(null);
       setError(e instanceof Error ? e.message : String(e));
       setStarting(false);
     }
@@ -353,14 +369,19 @@ export function ThreadDraft({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-1 flex-col items-center justify-center px-4 pb-6 text-center">
-        <DraftHero
-          project={project?.name ?? ""}
-          workspace={gitScope ? git.label : ""}
-          harness={agent.harnessId}
-          model={modelLabel}
-        />
-      </div>
+      {sent ? (
+        // Where the thread's transcript will have it, at the foot of the view.
+        <SentPrompts sends={[sent]} threadId="" className="justify-end pb-6" />
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-6 text-center">
+          <DraftHero
+            project={project?.name ?? ""}
+            workspace={gitScope ? git.label : ""}
+            harness={agent.harnessId}
+            model={modelLabel}
+          />
+        </div>
+      )}
 
       <div className="mx-auto w-full max-w-3xl space-y-2 px-4 md:px-5">
         <InstanceAlerts
@@ -456,7 +477,8 @@ export function ThreadDraft({
           onSchedule={() => void start(draft, true)}
           // A schedule fires one prompt into one thread.
           scheduleBlocked={compare.comparing ? "Not while comparing models" : undefined}
-          attachments={attachments}
+          // Gone with the message they went with, and back with it if it fails.
+          attachments={sent ? NO_ATTACHMENTS : attachments}
           onAttachFiles={onAttachFiles}
           onRemoveAttachment={onRemoveAttachment}
           onCancel={() => {}}
