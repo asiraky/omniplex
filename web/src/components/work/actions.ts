@@ -106,3 +106,28 @@ export function useNow(ms: number): number {
   }, [ms]);
   return now;
 }
+
+/** Where the job stands: the snapshot's, overlaid with the latest read's,
+    which is fresher while the tail is open. */
+export type TailState = Pick<Job, "status" | "exitCode" | "finishedAt" | "lastActivityAt">;
+
+/** What the tail's bar offers (decision 5): a running shell can be stopped
+    (when its harness can stop one), copied, followed; an ended one copied,
+    dismissed when it failed, and found in the transcript. */
+export function tailBar(state: TailState, opts: { failedUnacked: boolean; canJump: boolean; canStop: boolean }) {
+  const running = state.status === "running" || state.status === "paused";
+  if (running) return [...(opts.canStop ? (["stop"] as const) : []), "copy" as const, "end" as const, "follow" as const];
+  return [...(opts.failedUnacked ? (["dismiss"] as const) : []), "copy" as const, ...(opts.canJump ? (["jump"] as const) : [])];
+}
+
+/** What "Stop all" stops: every live job of the thread, and every direct
+    child thread still going (its cascade takes what is under it). No jobs
+    on a harness that cannot stop one. */
+export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[], harness: string | undefined) {
+  return {
+    jobs: stopsJobs(harness) ? jobs.filter((j) => jobLive(j) && !j.hidden && j.kind !== "inert") : [],
+    threads: running
+      .filter((n) => n.kind === "thread" && n.thread && (busy(n.thread) || n.state === "running" || n.state === "waiting"))
+      .map((n) => n.thread!),
+  };
+}

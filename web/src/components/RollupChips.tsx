@@ -1,29 +1,7 @@
 import { cn } from "~/lib/utils";
 import type { WorkRollup } from "~/lib/work";
 
-type ChipKind = "needsYou" | "failed" | "running" | "watching";
-
-/** Worst first: what waits on the user, what broke, what works, what watches. */
-const ORDER: ChipKind[] = ["needsYou", "failed", "running", "watching"];
-
-const WORDS: Record<ChipKind, string> = {
-  needsYou: "needs you",
-  failed: "failed",
-  running: "running",
-  watching: "watching",
-};
-
-/** The chips a rollup shows, worst first, the empty ones left out. */
-export function rollupChips(rollup: WorkRollup): { kind: ChipKind; count: number }[] {
-  return ORDER.filter((k) => rollup[k] > 0).map((kind) => ({ kind, count: rollup[kind] }));
-}
-
-/** The chips in words, for a screen reader: "1 needs you, 2 running". */
-export function rollupLabel(rollup: WorkRollup): string {
-  return rollupChips(rollup)
-    .map((c) => `${c.count} ${WORDS[c.kind]}`)
-    .join(", ");
-}
+import { rollupChips, rollupLabel, type ChipKind } from "./rollup";
 
 const CHIP =
   "inline-flex h-[18px] shrink-0 items-center gap-[3px] rounded-full px-1.5 font-sans text-[length:10.5px] leading-none tabular-nums whitespace-nowrap";

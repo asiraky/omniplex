@@ -38,9 +38,11 @@ import { busy } from "~/threadStatus";
 import type { ThreadTree } from "~/threadTree";
 
 import { AgentPane } from "./AgentPane";
-import { jobCommand, jobLive, nodeActions, stopsJobs, tails, useNow, type NodeAction, type WorkActions } from "./actions";
+import { jobCommand, jobLive, nodeActions, stopTargets, stopsJobs, tails, useNow, type NodeAction, type WorkActions } from "./actions";
 import { TailView } from "./TailView";
-import { FailedCard, NeedsYouCard, btnClass } from "./WorkCards";
+import { btnClass } from "./cards";
+import { liveTotals, plural } from "./format";
+import { FailedCard, NeedsYouCard } from "./WorkCards";
 import { Confirm, FoldRow, NodeRow, RowMenu, SectionHeader } from "./WorkRow";
 
 export interface WorkSurfaceProps {
@@ -781,39 +783,6 @@ function RootView({
       </Confirm>
     </>
   );
-}
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-
-/** "4 threads · 2 agents · 3 shells · 1 monitor": what is live in the tree. */
-export function liveTotals(nodes: readonly WorkNode[]): { text: string } {
-  const c = { thread: 0, agent: 0, shell: 0, monitor: 0 };
-  const walk = (ns: readonly WorkNode[]) => {
-    for (const n of ns) {
-      if (n.state === "running" || n.state === "quiet" || n.state === "waiting") c[n.kind]++;
-      walk(n.children);
-    }
-  };
-  walk(nodes);
-  const parts = [
-    c.thread && plural(c.thread, "thread"),
-    c.agent && plural(c.agent, "agent"),
-    c.shell && plural(c.shell, "shell"),
-    c.monitor && plural(c.monitor, "monitor"),
-  ].filter(Boolean);
-  return { text: parts.join(" · ") };
-}
-
-/** What "Stop all" stops: every live job of the thread, and every direct
-    child thread still going (its cascade takes what is under it). No jobs
-    on a harness that cannot stop one. */
-export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[], harness: string | undefined) {
-  return {
-    jobs: stopsJobs(harness) ? jobs.filter((j) => jobLive(j) && !j.hidden && j.kind !== "inert") : [],
-    threads: running
-      .filter((n) => n.kind === "thread" && n.thread && (busy(n.thread) || n.state === "running" || n.state === "waiting"))
-      .map((n) => n.thread!),
-  };
 }
 
 // ---- history ----

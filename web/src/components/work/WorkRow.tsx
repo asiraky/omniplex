@@ -11,7 +11,8 @@ import {
 import { useState, type ReactNode } from "react";
 
 import { Elapsed } from "~/components/Elapsed";
-import { RollupChips, rollupLabel } from "~/components/RollupChips";
+import { RollupChips } from "~/components/RollupChips";
+import { rollupLabel } from "~/components/rollup";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -28,13 +29,11 @@ import {
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "~/components/ui/sheet";
-import { jobLabel } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
-import type { WorkNode, WorkRollup, WorkState } from "~/lib/work";
-import { formatDuration } from "~/rows";
-import { childStatus } from "~/threadTree";
+import type { WorkNode, WorkState } from "~/lib/work";
 
 import { jobLive, type NodeAction } from "./actions";
+import { beyondItself, nodeLine, nodeTitle, ranFor } from "./format";
 
 type Kind = WorkNode["kind"];
 
@@ -71,76 +70,11 @@ export function KindIcon({ kind, className }: { kind: Kind; className?: string }
   );
 }
 
-export function nodeTitle(n: WorkNode): string {
-  if (n.thread) return n.thread.title || "Untitled";
-  return n.job ? jobLabel(n.job) : n.id;
-}
-
-/** "34m" from milliseconds, for quiet and ago. */
-function minutes(ms: number): string {
-  const m = Math.max(1, Math.floor(ms / 60_000));
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
-}
-
-/** A row's second line (design 2.10), and its tone. */
-export function nodeLine(n: WorkNode, now: number): { text: string; tone?: "warn" | "fail" } {
-  if (n.kind === "thread") {
-    const t = n.thread!;
-    const status = childStatus(t);
-    if (n.state === "waiting") return { text: `needs you · ${status.toLowerCase()}`, tone: "warn" };
-    if (n.state === "failed") return { text: "failed", tone: "fail" };
-    if (n.state === "running") return { text: [t.harness, t.model].filter(Boolean).join(" · ") || "working" };
-    return { text: status.toLowerCase() };
-  }
-  const j = n.job!;
-  switch (n.state) {
-    case "waiting":
-      return { text: "waiting on you", tone: "warn" };
-    case "quiet":
-      return { text: `quiet ${minutes(now - (j.lastActivityAt ?? j.startedAt ?? now))}`, tone: "warn" };
-    case "failed":
-      return {
-        text: [j.exitCode !== undefined ? `exit ${j.exitCode}` : "", lastLine(j.error) || "failed"].filter(Boolean).join(" · "),
-        tone: "fail",
-      };
-    case "done":
-      return { text: j.exitCode !== undefined ? `passed · exit ${j.exitCode}` : lastLine(j.activity) || "done" };
-    case "stopped":
-      return { text: "stopped" };
-    case "interrupted":
-      return { text: lastLine(j.error) ? `interrupted · ${lastLine(j.error)}` : "interrupted" };
-    default:
-      return { text: lastLine(j.activity) || (j.kind === "agent" ? "working…" : "running") };
-  }
-}
-
-function lastLine(s: string | undefined): string {
-  if (!s) return "";
-  const lines = s.trim().split("\n");
-  return lines[lines.length - 1] ?? "";
-}
-
-/**
- * A thread row's rollup less what its own line already says, so a phone's
- * line 2 does not read "1 needs you · needs you".
- */
-export function beyondItself(n: WorkNode, r: WorkRollup): WorkRollup {
-  if (n.kind !== "thread" || n.state !== "waiting") return r;
-  return { ...r, needsYou: Math.max(0, r.needsYou - 1) };
-}
-
 /** How long it ran, or has run so far. */
 function NodeTime({ n, className }: { n: WorkNode; className?: string }) {
   const j = n.job;
   if (!j?.startedAt) return null;
   return <Elapsed since={j.startedAt} finishedAt={j.finishedAt} className={className} />;
-}
-
-/** A finished duration as text, for a phone's line 2. */
-export function ranFor(n: WorkNode): string {
-  const j = n.job;
-  if (!j?.startedAt || !j.finishedAt) return "";
-  return formatDuration(j.finishedAt - j.startedAt);
 }
 
 /**

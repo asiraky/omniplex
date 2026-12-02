@@ -10,24 +10,11 @@ import type { Job, JobOutputResult } from "~/protocol";
 import { formatDuration } from "~/rows";
 import { useLatest } from "~/useLatest";
 
-import { useNow, type NodeAction } from "./actions";
+import { tailBar, useNow, type NodeAction, type TailState } from "./actions";
 import { RowMenu } from "./WorkRow";
 
 const TAIL_CAP = 200_000;
 const POLL_MS = 1500;
-
-/** Where the job stands: the snapshot's, overlaid with the latest read's,
-    which is fresher while the tail is open. */
-export type TailState = Pick<Job, "status" | "exitCode" | "finishedAt" | "lastActivityAt">;
-
-/** What the tail's bar offers (decision 5): a running shell can be stopped
-    (when its harness can stop one), copied, followed; an ended one copied,
-    dismissed when it failed, and found in the transcript. */
-export function tailBar(state: TailState, opts: { failedUnacked: boolean; canJump: boolean; canStop: boolean }) {
-  const running = state.status === "running" || state.status === "paused";
-  if (running) return [...(opts.canStop ? (["stop"] as const) : []), "copy" as const, "end" as const, "follow" as const];
-  return [...(opts.failedUnacked ? (["dismiss"] as const) : []), "copy" as const, ...(opts.canJump ? (["jump"] as const) : [])];
-}
 
 function ago(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

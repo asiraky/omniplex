@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkNode, WorkRollup, WorkState } from "~/lib/work";
 import type { ThreadMeta } from "~/protocol";
 
-import { beyondItself } from "./WorkRow";
+import { beyondItself } from "./format";
 
 const rollup = (needsYou: number): WorkRollup => ({ running: 2, watching: 1, needsYou, failed: 1 });
 
