@@ -166,6 +166,18 @@ type ThreadMeta struct {
 	// the log. Never omitted: zero is a meaning ("nothing read" — a fresh
 	// thread, or an explicit mark-unread), not an absence.
 	LastViewedSeq int64 `json:"lastViewedSeq"`
+	// RequestSeq and RequestAt are the seq and time of the thread's latest
+	// human request (see projection.State.RequestSeq). The server reads them
+	// to tell whether the thread owes a done signal without opening it.
+	RequestSeq int64 `json:"-"`
+	RequestAt  int64 `json:"-"`
+	// DoneSeq, AskSeq, FailSeq and UpdateSeq are the seqs of the latest
+	// signal.raised of each kind: what the sidebar, toasts and pushes key on,
+	// rather than the end of a turn. Zero is none raised yet.
+	DoneSeq   int64 `json:"doneSeq,omitempty"`
+	AskSeq    int64 `json:"askSeq,omitempty"`
+	FailSeq   int64 `json:"failSeq,omitempty"`
+	UpdateSeq int64 `json:"updateSeq,omitempty"`
 	// Position is the user's own order for the sidebar, smallest first. A new
 	// thread takes one below the smallest, so it lands at the top; after that
 	// only the user moves it — activity, status and renames never do, which
@@ -268,6 +280,14 @@ func migrate(db *sql.DB) (*Store, error) {
 		`ALTER TABLE threads ADD COLUMN service_tier TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE threads ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE threads ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''`,
+		// No backfill for the signal columns: a thread from before them has
+		// raised nothing, and owes nothing either.
+		`ALTER TABLE threads ADD COLUMN request_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN request_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN done_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN ask_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN fail_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN update_seq INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(migration); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate schema: %w", err)
@@ -529,13 +549,20 @@ func (s *Store) Append(ctx context.Context, threadID string, em proto.Emission) 
 		threadID, seq, em.Type, payload, ts); err != nil {
 		return proto.Event{}, err
 	}
+	set, args, err := signalColumns(em.Type, payload, seq, ts)
+	if err != nil {
+		return proto.Event{}, err
+	}
 	// A suggested next prompt is not news: it lands after the turn it follows,
 	// often once the reader has moved on, and a thread read up to that turn
-	// stays read rather than lighting up with nothing new to see.
+	// stays read rather than lighting up with nothing new to see. A signal is
+	// not content either: it marks what is already in the log, and a reader at
+	// the head has seen it.
+	follow := em.Type == proto.TurnSuggested || em.Type == proto.SignalRaised
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE threads SET head_seq = ?, updated_at = ?,
-			last_viewed_seq = CASE WHEN ? AND last_viewed_seq = ? THEN ? ELSE last_viewed_seq END
-		WHERE id = ?`, seq, ts, em.Type == proto.TurnSuggested, head, seq, threadID); err != nil {
+			last_viewed_seq = CASE WHEN ? AND last_viewed_seq = ? THEN ? ELSE last_viewed_seq END`+set+`
+		WHERE id = ?`, append(append([]any{seq, ts, follow, head, seq}, args...), threadID)...); err != nil {
 		return proto.Event{}, err
 	}
 	if err := updateScheduleIndex(ctx, tx, threadID, em, payload); err != nil {
@@ -546,6 +573,47 @@ func (s *Store) Append(ctx context.Context, threadID string, em proto.Emission) 
 	}
 
 	return proto.Event{ThreadID: threadID, Seq: seq, Timestamp: ts, Type: em.Type, Payload: payload}, nil
+}
+
+// signalColumns is the extra SET clause, and its arguments, for an event the
+// thread row keeps a signal column for: a human request, or a signal raised.
+// A request the person stopped owes nothing, so it clears request_seq.
+// "" for anything else. Only those event types have their payload decoded.
+func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, error) {
+	switch typ {
+	case proto.TurnStarted, proto.PromptInjected:
+		var p struct {
+			Origin proto.Origin `json:"origin"`
+		}
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return "", nil, err
+		}
+		if p.Origin == proto.OriginHuman {
+			// A request made while one is still owed carries it on, so
+			// request_at keeps the first (projection.State.request).
+			return `, request_at = CASE WHEN request_seq > done_seq THEN request_at ELSE ? END, request_seq = ?`, []any{ts, seq}, nil
+		}
+	case proto.SignalRaised:
+		var p proto.SignalPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return "", nil, err
+		}
+		if p.Kind == proto.SignalStopped {
+			return `, request_seq = 0`, nil, nil
+		}
+		if col, ok := signalColumn[p.Kind]; ok {
+			return `, ` + col + ` = ?`, []any{seq}, nil
+		}
+	}
+	return "", nil, nil
+}
+
+// signalColumn is the threads column each signal kind records its seq in.
+var signalColumn = map[proto.SignalKind]string{
+	proto.SignalDone:   "done_seq",
+	proto.SignalAsk:    "ask_seq",
+	proto.SignalFailed: "fail_seq",
+	proto.SignalUpdate: "update_seq",
 }
 
 // SetPhase records idle | turn | background | closed, or a workspace phase.
@@ -713,8 +781,8 @@ func (s *Store) Thread(ctx context.Context, id string) (ThreadMeta, error) {
 	var m ThreadMeta
 	var provisionResult []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
-		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, fail_seq, update_seq, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
+		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.FailSeq, &m.UpdateSeq, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
 	m.ProvisionResult = json.RawMessage(provisionResult)
 	m.Private = ephemeral.Is(m.ID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -758,7 +826,7 @@ func (s *Store) ListThreads(ctx context.Context) ([]ThreadMeta, error) {
 
 func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, fail_seq, update_seq
 		 FROM threads ORDER BY position ASC, created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -768,7 +836,7 @@ func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	out := []ThreadMeta{}
 	for rows.Next() {
 		var m ThreadMeta
-		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position); err != nil {
+		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.FailSeq, &m.UpdateSeq); err != nil {
 			return nil, err
 		}
 		m.Private = ephemeral.Is(m.ID)

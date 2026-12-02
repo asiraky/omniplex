@@ -2,11 +2,18 @@
  * When a thread you are not looking at deserves a toast, and what it says.
  * The rule is a diff between two sightings of the same thread's meta, so it
  * fires on the change and never on a state the thread was already in.
+ *
+ * Two things are worth it: the thread needs you, or it is done with what you
+ * asked. The end of a turn alone is neither: a loop ticking over, or a parent
+ * whose turn ends while its delegated threads still run, has not finished
+ * anything. The server says which by moving a seq: `doneSeq` when a request
+ * has settled, `askSeq` when a turn ended on a question, `failSeq` when the
+ * thread started failing. `updateSeq` is news to read, not to interrupt for.
  */
 
 import type { AlertSound } from "~/lib/alertSound";
 import type { ThreadMeta } from "~/protocol";
-import { busy } from "~/threadStatus";
+import { signalUnread } from "~/threadStatus";
 
 export type AlertKind = "finished" | "failed" | "permission" | "question";
 
@@ -20,26 +27,29 @@ export interface Alert {
  *
  * A first sighting never alerts: on load, or for a thread just created, there
  * is no "before" to have changed from. A waiting state alerts on arrival only,
- * so a thread sitting on an approval says so once. A turn ending alerts only
- * from busy: a thread that leaves an approval or a question for needs_prompt
- * was answered by someone, maybe on another device, and is not news.
+ * so a thread sitting on an approval says so once, whatever else is running.
+ * A signal alerts when its seq moves on, so each is said once however many
+ * sightings follow. A thread that leaves an approval for needs_prompt was
+ * answered by someone, maybe on another device, and is not news unless a
+ * signal also moved. If one sighting carries several, the loudest wins:
+ * needing you, then failing, then done.
  */
 export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert | null {
   if (!prev) return null;
   const was = prev.attention;
-  switch (next.attention) {
-    case "needs_permission":
-      return was === "needs_permission" ? null : { kind: "permission" };
-    case "needs_answer":
-      return was === "needs_answer" ? null : { kind: "question" };
-    case "failed":
-      return was === "failed" ? null : { kind: "failed" };
-    case "needs_prompt":
-      if (!busy(prev)) return null;
-      return { kind: next.turnFailed ? "failed" : "finished" };
-    default:
-      return null;
+  const now = next.attention;
+  const moved = (k: "doneSeq" | "askSeq" | "failSeq") => (next[k] ?? 0) > (prev[k] ?? 0);
+  if (now === "needs_permission" && was !== now) return { kind: "permission" };
+  if ((now === "needs_answer" && was !== now) || moved("askSeq")) return { kind: "question" };
+  if ((now === "failed" && was !== now) || moved("failSeq")) return { kind: "failed" };
+  if (moved("doneSeq")) {
+    // A question or a failure nobody has read yet was said when it was
+    // raised; a done arriving after it would only say less, over it.
+    if (signalUnread(next, next.askSeq)) return null;
+    if (!next.turnFailed) return { kind: "finished" };
+    return signalUnread(next, next.failSeq) ? null : { kind: "failed" };
   }
+  return null;
 }
 
 export interface AlertToast {

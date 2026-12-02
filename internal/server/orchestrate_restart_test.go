@@ -14,6 +14,7 @@ import (
 	"github.com/asiraky/omniplex/internal/adapter"
 	"github.com/asiraky/omniplex/internal/artefact"
 	"github.com/asiraky/omniplex/internal/auth"
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
 )
 
@@ -212,7 +213,7 @@ func TestARestartRedeliversAQueuedWakeOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Prompt(ctx, "HOLD parent", nil); err != nil {
+	if _, err := a.Prompt(ctx, "HOLD parent", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	r.running("HOLD parent")
@@ -324,7 +325,7 @@ func TestARestartLeavesAWakeThatRanAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Prompt(ctx, "HOLD parent", nil); err != nil {
+	if _, err := a.Prompt(ctx, "HOLD parent", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	r.running("HOLD parent")
@@ -366,7 +367,7 @@ func TestAFailedWaitOwesNothingAfterARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Prompt(ctx, "HOLD again", nil); err != nil {
+	if _, err := a.Prompt(ctx, "HOLD again", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	r.running("HOLD again")

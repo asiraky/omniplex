@@ -611,7 +611,9 @@ func (s *session) flushWake() {
 	s.mu.Unlock()
 	text := strings.Join(entries, "\n\n")
 
-	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id, Prompt: text}))
+	// The parent hearing back from its own subagents, the way Claude's
+	// background task notifications wake it: not a person asking.
+	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id, Prompt: text, Origin: proto.OriginTask}))
 
 	ours, err := s.startTurn(context.Background(), id, text, nil)
 	if err != nil {

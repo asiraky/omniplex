@@ -436,7 +436,7 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	fmt.Fprintf(&b, ", mode %s, working in %s.", cmp.Or(set.Mode, "default"), where)
 	// The thread exists now: an error from here on must not read as nothing
 	// having happened, or a retry makes a second one.
-	if _, err := actor.Prompt(ctx, a.Prompt, nil); err != nil {
+	if _, err := actor.Prompt(ctx, a.Prompt, nil, proto.OriginKickoff); err != nil {
 		fmt.Fprintf(&b, " Its prompt could not be sent: %v. Send it again with thread_send.", err)
 		return b.String(), false, nil
 	}
@@ -778,7 +778,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 	if err != nil {
 		return "", err
 	}
-	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, "")
+	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, proto.OriginKickoff, "")
 	if err != nil {
 		return "", err
 	}
@@ -1520,6 +1520,10 @@ func (f field) value(raw json.RawMessage) (any, error) {
 type owed struct {
 	parent string
 	since  int // the result is the first turn finished from this index on
+	// at is when it became owed, in ms: the request it was asked during
+	// waits on it. One read back after a restart takes the load's time, so
+	// the request open then still waits.
+	at int64
 }
 
 // wakeEntry is one delegated thread's news in a parent's wake.
@@ -1570,7 +1574,15 @@ type orchestrator struct {
 	// pushed is the last state each delegated thread was pushed for, so a
 	// state is pushed once.
 	pushed map[string]string
+	// failed is the failure each delegated thread was last pushed for, by
+	// its FailSeq: one push per failure episode, however many turns fail
+	// in it and whatever the thread does between them.
+	failed map[string]int64
 	primed bool
+	// settleTimer rescans when the earliest shell-only hold on a request
+	// runs out, at settleAt (ms).
+	settleTimer *time.Timer
+	settleAt    int64
 
 	// window is wakeWindow as it was at boot. Wake timers outlive the
 	// requests that start them, so they never read the package variable.
@@ -1583,7 +1595,7 @@ type orchestrator struct {
 }
 
 func newOrchestrator(s *Server) *orchestrator {
-	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}}
+	o := &orchestrator{s: s, watched: s.watched, window: wakeWindow, kick: make(chan struct{}, 1), owed: map[string]owed{}, abandoned: map[string]bool{}, held: map[string]int{}, asked: map[string]map[string]bool{}, batches: map[string]*wakeBatch{}, pushed: map[string]string{}, failed: map[string]int64{}}
 	if s.push != nil {
 		o.send = func(ctx context.Context, m push.Message) {
 			if _, err := s.push.Send(ctx, m); err != nil {
@@ -1635,10 +1647,11 @@ func (o *orchestrator) load() []string {
 	if err != nil {
 		o.s.logf("read wakes on their way: %v", err)
 	}
+	now := proto.NowMillis()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range owedRows {
-		o.owed[r.Child] = owed{parent: r.Parent, since: r.Since}
+		o.owed[r.Child] = owed{parent: r.Parent, since: r.Since, at: now}
 	}
 	var parents []string
 	for _, r := range wakeRows {
@@ -1709,6 +1722,12 @@ func (o *orchestrator) close() {
 		close(o.stop)
 	}
 	<-o.done
+	o.mu.Lock()
+	if o.settleTimer != nil {
+		o.settleTimer.Stop()
+		o.settleTimer = nil
+	}
+	o.mu.Unlock()
 }
 
 // poke asks for a scan.
@@ -1722,7 +1741,7 @@ func (o *orchestrator) poke() {
 // owe records that parent is owed child's result from turn since on.
 func (o *orchestrator) owe(child, parent string, since int) {
 	o.mu.Lock()
-	o.owed[child] = owed{parent: parent, since: since}
+	o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 	delete(o.abandoned, child)
 	o.persistOwed(child)
 	o.mu.Unlock()
@@ -1735,7 +1754,7 @@ func (o *orchestrator) oweUnlessOwed(child, parent string, since int) {
 	o.mu.Lock()
 	if _, ok := o.owed[child]; !ok {
 		if !o.abandoned[child] {
-			o.owed[child] = owed{parent: parent, since: since}
+			o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 		}
 		// Either way the wait's provisional row goes (hold).
 		o.persistOwed(child)
@@ -1748,7 +1767,7 @@ func (o *orchestrator) oweUnlessOwed(child, parent string, since int) {
 func (o *orchestrator) claim(child, parent string, since int) {
 	o.mu.Lock()
 	if _, ok := o.owed[child]; !ok {
-		o.owed[child] = owed{parent: parent, since: since}
+		o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 		o.persistOwed(child)
 	}
 	delete(o.abandoned, child)
@@ -1770,7 +1789,7 @@ func (o *orchestrator) abandon(child string) {
 func (o *orchestrator) busy(id string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if b := o.batches[id]; b != nil && (b.restored || b.queueID == "" && len(b.entries) > b.sent) {
+	if o.wakeDueLocked(id) {
 		return true
 	}
 	for child, w := range o.owed {
@@ -1779,6 +1798,30 @@ func (o *orchestrator) busy(id string) bool {
 		}
 	}
 	return false
+}
+
+// wakeDue reports news on its way to a thread: collected for a wake not yet
+// in its queue, or restored from before a restart.
+func (o *orchestrator) wakeDue(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.wakeDueLocked(id)
+}
+
+func (o *orchestrator) wakeDueLocked(id string) bool {
+	b := o.batches[id]
+	return b != nil && (b.restored || b.queueID == "" && len(b.entries) > b.sent)
+}
+
+// owedAt is when a delegated thread's result, still to reach its parent,
+// became owed, in ms; 0 when nothing is owed.
+func (o *orchestrator) owedAt(child string) int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if w, ok := o.owed[child]; ok && !o.abandoned[child] {
+		return w.at
+	}
+	return 0
 }
 
 // delivered drops what child owed: its result reached the parent another
@@ -1858,7 +1901,8 @@ func (o *orchestrator) announced(child string, qs []thread.PendingQuestion) {
 }
 
 // scan looks at every thread once: what owed threads have to tell their
-// parents, and which delegated threads need the user.
+// parents, which human requests have settled, and which delegated threads
+// need the user.
 func (o *orchestrator) scan(ctx context.Context) {
 	list, err := o.s.mgr.List(ctx)
 	if err != nil {
@@ -1869,6 +1913,7 @@ func (o *orchestrator) scan(ctx context.Context) {
 		byID[m.ID] = m
 	}
 	o.wakes(ctx, byID)
+	o.settleRequests(ctx, list, byID)
 	o.pushes(ctx, list, byID)
 }
 
@@ -2084,7 +2129,7 @@ func (o *orchestrator) flush(parent string) {
 		if err := actor.Recover(ctx); err != nil {
 			o.s.logf("continue %s before its wake: %v", parent, err)
 		}
-		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, "")
+		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, proto.OriginChildResult, "")
 		if err != nil {
 			o.s.logf("wake %s: %v", parent, err)
 			o.forget(parent, b)
@@ -2261,14 +2306,6 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 			}
 		case m.Attention == projection.AttentionFailed:
 			key, what = "failed", "failed"
-		case m.TurnFailed:
-			what, key = "failed", "turn failed"
-			if a, ok := o.s.mgr.Peek(m.ID); ok {
-				if d, err := a.Digest(ctx); err == nil && d.Last != nil {
-					key += " " + d.Last.ID
-					detail = d.Last.Error
-				}
-			}
 		}
 		o.mu.Lock()
 		last := o.pushed[m.ID]
@@ -2277,8 +2314,22 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 		} else {
 			o.pushed[m.ID] = key
 		}
+		// A failed turn is news once per episode: FailSeq moves only when
+		// a turn fails after one that did not.
+		newlyFailed := m.FailSeq > o.failed[m.ID]
+		o.failed[m.ID] = m.FailSeq
 		o.mu.Unlock()
-		if key == "" || key == last || !primed || o.send == nil {
+		if key == "" && newlyFailed {
+			key, what = "turn failed", "failed"
+			if a, ok := o.s.mgr.Peek(m.ID); ok {
+				if d, err := a.Digest(ctx); err == nil && d.Last != nil {
+					detail = d.Last.Error
+				}
+			}
+		} else if key == last {
+			continue
+		}
+		if key == "" || !primed || o.send == nil {
 			continue
 		}
 		if o.watched != nil && (o.watched(m.ID) || o.watched(m.ParentID)) {
@@ -2299,6 +2350,11 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 	for id := range o.pushed {
 		if !seen[id] {
 			delete(o.pushed, id)
+		}
+	}
+	for id := range o.failed {
+		if !seen[id] {
+			delete(o.failed, id)
 		}
 	}
 	for id := range o.asked {

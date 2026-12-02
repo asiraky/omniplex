@@ -22,6 +22,17 @@ describe("applyEvent turn lifecycle", () => {
     expect(s.turns[0].done).toBe(true);
   });
 
+  it("takes a signal's seq without adding to the transcript", () => {
+    let s = emptyState("s1");
+    s = applyEvent(s, ev(1, "turn.started", { turnId: "t1" }));
+    s = applyEvent(s, ev(2, "turn.finished", { turnId: "t1", stopReason: "end_turn" }));
+    const before = s;
+    s = applyEvent(s, ev(3, "signal.raised", { kind: "ask", text: "Ship it?" }));
+    expect(s.seq).toBe(3);
+    expect(s.items).toBe(before.items);
+    expect(s.phase).toBe("idle");
+  });
+
   it("stamps the turn with when it started and finished", () => {
     let s = emptyState("s1");
     s = applyEvent(s, ev(1, "turn.started", { turnId: "t1", prompt: "go" }, 1000));

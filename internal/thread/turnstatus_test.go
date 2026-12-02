@@ -38,7 +38,7 @@ func expectNoSignal(t *testing.T, ch <-chan struct{}) {
 
 func startFakeTurn(t *testing.T, actor *Actor, fa *fakeAdapter) string {
 	t.Helper()
-	if _, err := actor.Prompt(context.Background(), "go", nil); err != nil {
+	if _, err := actor.Prompt(context.Background(), "go", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	return (<-fa.thread().prompts).TurnID

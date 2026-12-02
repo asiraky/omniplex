@@ -33,7 +33,7 @@ func TestRewindThreadCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Prompt(ctx, "one", nil)
+	res, err := a.Prompt(ctx, "one", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +71,42 @@ func (s *State) Attention() string {
 	default:
 		return AttentionNeedsPrompt
 	}
+}
+
+// Owed reports whether the thread owes the person a done signal: a human
+// request has come in since the last one.
+func (s *State) Owed() bool { return s.RequestSeq > s.DoneSeq }
+
+// request records a human request. One made while an earlier is still owed
+// carries it on rather than replacing it: what the earlier set going still
+// holds the done, so RequestAt stays where it started. Mirrored in the
+// store's request_at.
+func (s *State) request(ev proto.Event) {
+	if !s.Owed() {
+		s.RequestAt = ev.Timestamp
+	}
+	s.RequestSeq, s.Asked = ev.Seq, nil
+}
+
+// FinalText is what a turn ended up saying: its last top-level agent text
+// message, "" when it said nothing. A subagent's prose (ParentID set) and
+// thoughts are left out; they are not the turn's answer.
+func (s *State) FinalText(turnID string) string {
+	if turnID == "" {
+		return ""
+	}
+	for i := len(s.Items) - 1; i >= 0; i-- {
+		if it := &s.Items[i]; it.TurnID == turnID && isFinalMessage(it) {
+			return it.Text
+		}
+	}
+	return ""
+}
+
+// isFinalMessage reports whether an item is the kind of message FinalText
+// reads.
+func isFinalMessage(it *Item) bool {
+	return it.Kind == ItemMessage && it.Role == "agent" && it.ContentKind == "text" && it.ParentID == ""
 }
 
 // LastTurnFailed reports whether the thread's latest turn ended in an error.
@@ -372,6 +409,9 @@ type Turn struct {
 	HarnessRef string `json:"harnessRef,omitempty"`
 	// Rewindable is set on wire copies only: the turn carries a HarnessRef.
 	Rewindable bool `json:"rewindable,omitempty"`
+	// Origin is who started the turn, one of the proto Origin values. Empty
+	// on a turn from before origins were recorded.
+	Origin proto.Origin `json:"origin,omitempty"`
 }
 
 // QueuedPrompt is a prompt waiting for the running turn to finish. It lives in
@@ -389,6 +429,8 @@ type QueuedPrompt struct {
 	Held bool `json:"held,omitempty"`
 	// CommandID is the client command frame that sent it, if a client did.
 	CommandID string `json:"commandId,omitempty"`
+	// Origin is who sent it, handed on to the turn or injection that takes it.
+	Origin proto.Origin `json:"origin,omitempty"`
 }
 
 // PendingPermission is a permission request awaiting a human. It lives in the
@@ -550,6 +592,28 @@ type State struct {
 	// nil when it has none or a newer turn has started. Replaced whole,
 	// never edited in place, so a clone may share it.
 	Suggestion *proto.TurnSuggestedPayload `json:"suggestion,omitempty"`
+
+	// RequestSeq is the seq of the latest human request: a turn a human
+	// started, or a human prompt read into a running turn. RequestAt is the
+	// log timestamp of the first request still owed (see request). It owes
+	// the person a done signal until DoneSeq passes it (see Owed); turns the
+	// thread starts by itself never owe one.
+	RequestSeq int64 `json:"requestSeq,omitempty"`
+	RequestAt  int64 `json:"requestAt,omitempty"`
+	// DoneSeq is the seq of the latest done signal.
+	DoneSeq int64 `json:"doneSeq,omitempty"`
+	// Failing is set by a failed signal and cleared by the next turn that
+	// finishes cleanly, so a failure that repeats on every tick (a usage limit
+	// on a loop) signals once per episode. A cancelled turn leaves it alone:
+	// an interrupt neither starts an episode nor ends one.
+	Failing bool `json:"failing,omitempty"`
+	// Asked is the questions ask signals have raised since the last human
+	// request, the latest maxAsked of them, so a loop that keeps ending its
+	// ticks on the same open questions asks each once. A new human request
+	// clears it: the same question asked again after an answer is news
+	// again. Appended to only through a clipped slice, so a clone never sees
+	// a later question.
+	Asked []string `json:"asked,omitempty"`
 
 	itemIndex map[string]int `json:"-"`
 	jobIndex  map[string]int `json:"-"`
@@ -954,7 +1018,8 @@ func (s *State) Apply(ev proto.Event) {
 		if p.QueueID != "" {
 			// A turn the harness started from a prompt it was holding names
 			// the queue entry but not what it carried: the echo it is built
-			// from has the text, never the images. The entry does.
+			// from has the text, never the images. The entry does, and it
+			// knows who sent the prompt.
 			if q := s.queued(p.QueueID); q != nil {
 				if p.Prompt == "" {
 					p.Prompt = q.Prompt
@@ -964,6 +1029,9 @@ func (s *State) Apply(ev proto.Event) {
 				}
 				if p.CommandID == "" {
 					p.CommandID = q.CommandID
+				}
+				if p.Origin == "" {
+					p.Origin = q.Origin
 				}
 			}
 			s.removeQueued(p.QueueID)
@@ -975,7 +1043,10 @@ func (s *State) Apply(ev proto.Event) {
 				}
 			}
 		}
-		s.Turns = append(s.Turns, Turn{ID: p.TurnID, Prompt: p.Prompt, Images: p.Images, Recovery: p.Recovery, StartedAt: ev.Timestamp})
+		s.Turns = append(s.Turns, Turn{ID: p.TurnID, Prompt: p.Prompt, Images: p.Images, Recovery: p.Recovery, StartedAt: ev.Timestamp, Origin: p.Origin})
+		if p.Origin == proto.OriginHuman {
+			s.request(ev)
+		}
 		if s.Title == "" {
 			s.Title = truncate(p.Prompt, 60)
 			if s.Title == "" && len(p.Images) > 0 {
@@ -1019,7 +1090,7 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.PromptQueued:
 		var p proto.PromptQueuedPayload
 		decode(ev.Payload, &p)
-		s.Queued = append(s.Queued, QueuedPrompt{QueueID: p.QueueID, Prompt: p.Prompt, Images: p.Images, QueuedAt: ev.Timestamp, Held: p.Held, CommandID: p.CommandID})
+		s.Queued = append(s.Queued, QueuedPrompt{QueueID: p.QueueID, Prompt: p.Prompt, Images: p.Images, QueuedAt: ev.Timestamp, Held: p.Held, CommandID: p.CommandID, Origin: p.Origin})
 
 	case proto.PromptSent:
 		// The harness took a queued prompt mid-turn. One it already read, or
@@ -1066,6 +1137,14 @@ func (s *State) Apply(ev proto.Event) {
 		var p proto.PromptInjectedPayload
 		decode(ev.Payload, &p)
 		q := s.queued(p.QueueID)
+		// A human prompt read into a turn the thread started by itself is a
+		// request all the same: the person asked for something mid-loop.
+		if p.Origin == "" && q != nil {
+			p.Origin = q.Origin
+		}
+		if p.Origin == proto.OriginHuman {
+			s.request(ev)
+		}
 		if q == nil {
 			return
 		}
@@ -1115,6 +1194,9 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.TurnFinished:
 		var p proto.TurnFinishedPayload
 		decode(ev.Payload, &p)
+		if p.StopReason != proto.StopError && p.StopReason != proto.StopCancelled {
+			s.Failing = false
+		}
 		if p.StopReason == proto.StopError {
 			for i := range s.Scheduled {
 				if s.Scheduled[i].TurnID == p.TurnID {
@@ -1177,6 +1259,25 @@ func (s *State) Apply(ev proto.Event) {
 					it.Tail = ""
 				} else if proto.ToolRunning(it.Status) {
 					it.settle(proto.StatusCancelled)
+				}
+			}
+		}
+
+	case proto.SignalRaised:
+		var p proto.SignalPayload
+		decode(ev.Payload, &p)
+		switch p.Kind {
+		case proto.SignalDone:
+			s.DoneSeq = ev.Seq
+		case proto.SignalStopped:
+			s.RequestSeq = 0
+		case proto.SignalFailed:
+			s.Failing = true
+		case proto.SignalAsk:
+			if !slices.Contains(s.Asked, p.Text) {
+				s.Asked = append(slices.Clip(s.Asked), p.Text)
+				if n := len(s.Asked); n > maxAsked {
+					s.Asked = s.Asked[n-maxAsked:]
 				}
 			}
 		}

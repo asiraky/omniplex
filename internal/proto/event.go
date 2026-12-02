@@ -153,6 +153,66 @@ const (
 	// gone: on exit, on resume, on an account switch, on a Stop that kills
 	// it, and on close.
 	ExtensionStatus = "extension.status"
+
+	// SignalRaised is a thread telling the person something worth their
+	// attention: a request of theirs is done, the agent asked them something,
+	// a turn failed, or there is a substantive update. The end of a turn alone
+	// is not one. See SignalPayload.
+	SignalRaised = "signal.raised"
+)
+
+// SignalKind is what a SignalRaised tells the person.
+type SignalKind string
+
+// Signal kinds for SignalRaised.
+const (
+	// SignalDone: a human request has settled. Nothing spawned for it is
+	// still running and no delegated result is on its way.
+	SignalDone SignalKind = "done"
+	// SignalAsk: a turn's final message ends with a question to the person.
+	SignalAsk SignalKind = "ask"
+	// SignalFailed: a turn ended in error and the thread was not already
+	// failing. Once per failure episode, not once per turn.
+	SignalFailed SignalKind = "failed"
+	// SignalUpdate: a turn ended with a final message worth reading, but
+	// nothing anyone is waiting on. Quieter than the other three.
+	SignalUpdate SignalKind = "update"
+	// SignalStopped: a human request settled with its last turn stopped by
+	// the person. It owes nothing more and tells nobody: whoever stopped it
+	// already knows.
+	SignalStopped SignalKind = "stopped"
+)
+
+// SignalPayload is the body of SignalRaised. Text is the question paragraph
+// for an ask and the error for a failure; empty otherwise.
+type SignalPayload struct {
+	Kind SignalKind `json:"kind"`
+	Text string     `json:"text,omitempty"`
+}
+
+// Origins say who started a turn or sent a prompt. Only a human-origin
+// request makes a thread owe a done signal; everything else is the thread
+// carrying on by itself, which may settle an owed done but never starts one.
+type Origin string
+
+const (
+	OriginHuman Origin = "human"
+	// OriginScheduled: a schedule a human made, firing.
+	OriginScheduled Origin = "scheduled"
+	// OriginWakeup: a turn the harness started itself, such as a loop or cron
+	// wakeup or an auto-continuation, and anything else nobody classified.
+	OriginWakeup Origin = "wakeup"
+	// OriginTask: a turn the harness started for a background task or an
+	// in-harness subagent's result.
+	OriginTask Origin = "task"
+	// OriginChildResult: Omniplex waking a parent with its delegated threads'
+	// news.
+	OriginChildResult Origin = "child_result"
+	// OriginRecovery: a continuation after a restart or a usage limit.
+	OriginRecovery Origin = "recovery"
+	// OriginKickoff: a parent's message to a thread it delegated to, or an
+	// agent's automatic first message.
+	OriginKickoff Origin = "kickoff"
 )
 
 // Extension notification levels. Anything else a harness sends is info.
@@ -494,6 +554,9 @@ type PromptQueuedPayload struct {
 	// CommandID is the client command frame that sent the prompt; absent on
 	// prompts the server or harness originates.
 	CommandID string `json:"commandId,omitempty"`
+	// Origin is who sent it (one of the Origin values). The turn it starts,
+	// or the injection that reads it, takes it from here.
+	Origin Origin `json:"origin,omitempty"`
 }
 
 type PromptSentPayload struct {
@@ -526,6 +589,8 @@ const (
 type PromptInjectedPayload struct {
 	QueueID string `json:"queueId"`
 	TurnID  string `json:"turnId"`
+	// Origin is who sent the prompt. Empty means the queue entry's.
+	Origin Origin `json:"origin,omitempty"`
 }
 
 type PromptDequeuedPayload struct {
@@ -558,6 +623,10 @@ type TurnStartedPayload struct {
 	// CommandID is the client command frame that sent the prompt; absent on
 	// prompts the server or harness originates.
 	CommandID string `json:"commandId,omitempty"`
+	// Origin is who started the turn (one of the Origin values). Empty on a
+	// turn from a queued prompt means the queue entry's, and on a log written
+	// before origins existed means nobody knows.
+	Origin Origin `json:"origin,omitempty"`
 }
 
 // TurnRecovery describes a turn started to continue work an earlier turn did

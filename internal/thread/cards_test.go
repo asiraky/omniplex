@@ -34,7 +34,7 @@ func cardItem(t *testing.T, a *Actor, requestID string) projection.Item {
 func TestCardOutlivesItsTurnAndDoesNotBlockSchedules(t *testing.T) {
 	a, fa, _ := newTestActor(t)
 	ctx := context.Background()
-	res, err := a.Prompt(ctx, "add a server", nil)
+	res, err := a.Prompt(ctx, "add a server", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestRedactToolInputBeforeStoring(t *testing.T) {
 
 	a, fa, st := newTestActor(t)
 	ctx := context.Background()
-	res, err := a.Prompt(ctx, "go", nil)
+	res, err := a.Prompt(ctx, "go", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}

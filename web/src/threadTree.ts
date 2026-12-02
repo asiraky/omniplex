@@ -12,7 +12,7 @@
  */
 
 import type { ThreadMeta } from "~/protocol";
-import { busy } from "~/threadStatus";
+import { busy, signalUnread, waitsOnUser } from "~/threadStatus";
 
 export interface ThreadTree {
   byId: Map<string, ThreadMeta>;
@@ -84,42 +84,51 @@ export function descendants(tree: ThreadTree, id: string): Descendant[] {
   return out;
 }
 
-/** Blocked on an approval or an answer from the user. */
-export function waitsOnUser(t: ThreadMeta): boolean {
-  return t.attention === "needs_permission" || t.attention === "needs_answer";
-}
-
 /**
- * The thread is waiting on a person: a permission request, a question, or a
- * failure (its last turn, or its workspace). A busy thread whose last turn
- * failed has already moved on from it, and a closed one is a transcript that
- * nobody can answer.
+ * The thread is waiting on a person: a permission request, a question, an
+ * explicit `notify` (`askSeq`) until someone reads it, or a failure (its last
+ * turn, or its workspace). A busy thread whose last turn failed has already
+ * moved on from it, a closed one is a transcript that nobody can answer, and
+ * a failure counts once, until someone reads it
+ * (`failSeq`), not on every turn of the same episode.
  */
 export function needsYou(t: ThreadMeta): boolean {
   if (waitsOnUser(t)) return true;
   if (t.attention === "failed") return true;
-  return !!t.turnFailed && !busy(t) && t.attention !== "closed";
+  if (signalUnread(t, t.askSeq)) return true;
+  return (
+    !!t.turnFailed && !busy(t) && t.attention !== "closed" && signalUnread(t, t.failSeq)
+  );
+}
+
+/** What each sidebar row says about the threads it stands for. */
+export interface RowMarks {
+  /** The open thread is under this row. */
+  childActive: Set<string>;
+  /** A thread under this row needs the user. */
+  childNeedsYou: Set<string>;
+  /** A thread under this row is still working, so this one is not done
+      however its own turn ended. */
+  childBusy: Set<string>;
 }
 
 /**
  * What each sidebar row says about the threads under it: which rows hold the
- * open thread, and which hold one that needs the user. Worked out once per
- * list, so a row is handed two booleans rather than the tree.
+ * open thread, which hold one that needs the user, and which hold one still
+ * working. Worked out once per list, so a row is handed booleans rather than
+ * the tree.
  */
-export function rowMarks(
-  tree: ThreadTree,
-  activeId: string | null,
-): { childActive: Set<string>; childNeedsYou: Set<string> } {
-  const childActive = new Set<string>();
-  const childNeedsYou = new Set<string>();
-  if (tree.children.size === 0) return { childActive, childNeedsYou };
+export function rowMarks(tree: ThreadTree, activeId: string | null): RowMarks {
+  const marks: RowMarks = { childActive: new Set(), childNeedsYou: new Set(), childBusy: new Set() };
+  if (tree.children.size === 0) return marks;
   for (const t of tree.byId.values()) {
     const row = rowOf(tree, t.id);
     if (row === t.id) continue;
-    if (t.id === activeId) childActive.add(row);
-    if (needsYou(t)) childNeedsYou.add(row);
+    if (t.id === activeId) marks.childActive.add(row);
+    if (needsYou(t)) marks.childNeedsYou.add(row);
+    else if (busy(t)) marks.childBusy.add(row);
   }
-  return { childActive, childNeedsYou };
+  return marks;
 }
 
 const NOTHING_WAITS: ThreadMeta[] = [];

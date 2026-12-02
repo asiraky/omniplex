@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -530,7 +530,7 @@ describe("Sidebar", () => {
 
     it("says new only for a thread that is not the one on screen", () => {
       pointerDesktop();
-      const unreadStop = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 4 };
+      const unreadStop = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 4, doneSeq: 9 };
       renderSidebar({ threads: [thread("a", unreadStop), thread("b", unreadStop)], activeId: "a" });
       rest(row("a"));
       expect(card()!.textContent).not.toContain("new since");
@@ -1144,6 +1144,31 @@ describe("delegated threads", () => {
     expect(screen.queryByRole("button", { name: /^Thread kid/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^Thread orphan/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Thread a/ }).textContent).toContain("needs you");
+  });
+
+  it("spins a parent while a child works, unless the parent has news of its own", () => {
+    const parent = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 5 };
+    const kid = thread("kid", { parentId: "a", attention: "working" });
+    renderSidebar({ threads: [thread("a", parent), kid] });
+    const row = () => screen.getByRole("button", { name: /^Thread a/ });
+    expect(within(row()).getByLabelText("Working")).toBeTruthy();
+    expect(within(row()).queryByLabelText("New since you last looked")).toBeNull();
+    cleanup();
+    // A done the server raised past a child made for an earlier request.
+    renderSidebar({ threads: [thread("a", { ...parent, doneSeq: 9 }), kid] });
+    expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
+  });
+
+  it("keeps a parent's own unread done heavy while a child's wait takes the badge", () => {
+    renderSidebar({
+      threads: [
+        thread("a", { attention: "needs_prompt", headSeq: 9, lastViewedSeq: 5, doneSeq: 9 }),
+        thread("kid", { parentId: "a", attention: "needs_answer" }),
+      ],
+    });
+    const row = screen.getByRole("button", { name: /^Thread a/ });
+    expect(row.textContent).toContain("needs you");
+    expect(within(row).getByText("Thread a").className).toContain("font-semibold");
   });
 });
 

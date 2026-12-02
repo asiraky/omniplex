@@ -22,7 +22,7 @@ import (
 func runTurn(t *testing.T, actor *Actor, fa *fakeAdapter, prompt, ref string) string {
 	t.Helper()
 	ctx := context.Background()
-	res, err := actor.Prompt(ctx, prompt, nil)
+	res, err := actor.Prompt(ctx, prompt, nil, proto.OriginHuman)
 	if err != nil || res.TurnID == "" {
 		t.Fatalf("prompt %q = %+v, %v; want a turn", prompt, res, err)
 	}
@@ -154,7 +154,7 @@ func TestRewindRefusals(t *testing.T) {
 		fa:   &fakeAdapter{rewind: true},
 		setup: func(t *testing.T, a *Actor, fa *fakeAdapter) string {
 			t1 := runTurn(t, a, fa, "one", "r1")
-			if _, err := a.Prompt(ctx, "still going", nil); err != nil {
+			if _, err := a.Prompt(ctx, "still going", nil, proto.OriginHuman); err != nil {
 				t.Fatal(err)
 			}
 			<-fa.thread().prompts
@@ -257,7 +257,7 @@ func TestRewindHoldsNewTurnsUntilItLands(t *testing.T) {
 	go func() { done <- actor.Rewind(ctx, t1, false) }()
 	waitFor(t, func() bool { return len(fa.thread().rewindTargets()) == 1 })
 
-	res, err := actor.Prompt(ctx, "edited", nil)
+	res, err := actor.Prompt(ctx, "edited", nil, proto.OriginHuman)
 	if err != nil || !res.Queued() {
 		t.Fatalf("prompt during the rewind = %+v, %v; want it queued", res, err)
 	}

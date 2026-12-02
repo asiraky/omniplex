@@ -184,7 +184,7 @@ func TestSwitchAccountRefusedMidTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Dispose("test done")
-	if _, err := a.Prompt(ctx, "work", nil); err != nil {
+	if _, err := a.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {

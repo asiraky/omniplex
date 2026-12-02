@@ -121,7 +121,7 @@ func TestRestartOnAnIdleThreadReplacesTheProcess(t *testing.T) {
 	}
 
 	// The next turn runs on the new process.
-	if _, err := a.Prompt(ctx, "again", nil); err != nil {
+	if _, err := a.Prompt(ctx, "again", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -142,7 +142,7 @@ func TestRestartWhileBusyWaitsForTheTurnThenGoesBeforeTheQueue(t *testing.T) {
 	_, a, st := restartSetup(t, fa)
 	ctx := context.Background()
 	runTurn(t, a, fa, "first", "r1")
-	res, err := a.Prompt(ctx, "work", nil)
+	res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestRestartWhileBusyWaitsForTheTurnThenGoesBeforeTheQueue(t *testing.T) {
 	if !stateOf(t, a).RestartPending {
 		t.Fatal("the thread does not say a restart is waiting")
 	}
-	if q, err := a.Prompt(ctx, "queued", nil); err != nil || !q.Queued() {
+	if q, err := a.Prompt(ctx, "queued", nil, proto.OriginHuman); err != nil || !q.Queued() {
 		t.Fatalf("prompt mid-turn = %+v, %v; want queued", q, err)
 	}
 	if _, n := lastOpts(fa); n != starts || old.isClosed() {
@@ -199,7 +199,7 @@ func TestCancelledRestartDoesNotHappen(t *testing.T) {
 	fa := &fakeAdapter{}
 	mgr, a, _ := restartSetup(t, fa)
 	ctx := context.Background()
-	res, err := a.Prompt(ctx, "work", nil)
+	res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestFailedDeferredRestartIsLogged(t *testing.T) {
 	_, a, _ := restartSetup(t, failRestartAdapter{fakeAdapter: fa, err: refusal})
 	ctx := context.Background()
 	runTurn(t, a, fa, "hello", "r1")
-	res, err := a.Prompt(ctx, "work", nil)
+	res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +439,7 @@ func TestRestartOfAnInterruptedTurnDoesNotWait(t *testing.T) {
 	first := &fakeAdapter{}
 	mgr, a, st := restartSetup(t, first)
 	ctx := context.Background()
-	if _, err := a.Prompt(ctx, "keep going", nil); err != nil {
+	if _, err := a.Prompt(ctx, "keep going", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	<-first.thread().prompts
@@ -474,7 +474,7 @@ func TestPendingRestartIsCarriedOutByTheNextStart(t *testing.T) {
 	mgr, a, _ := restartSetup(t, fa)
 	ctx := context.Background()
 	runTurn(t, a, fa, "first", "r1")
-	if _, err := a.Prompt(ctx, "work", nil); err != nil {
+	if _, err := a.Prompt(ctx, "work", nil, proto.OriginHuman); err != nil {
 		t.Fatal(err)
 	}
 	nextInput(t, fa.thread())

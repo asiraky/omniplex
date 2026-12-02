@@ -322,8 +322,8 @@ function ThreadList({
   // reorders, so the row still leaves from exactly where it stood. It is the
   // same cut the thread shortcuts walk.
   const sections = sidebarSections(rows, projects, projectView, agents);
-  // Which rows hold the open thread, or one that needs the user, among the
-  // threads they delegated: two booleans per row, worked out once here.
+  // Which rows hold the open thread, one that needs the user, or one still
+  // working, among the threads they delegated: worked out once here.
   const tree = useMemo(() => threadTree(rows), [rows]);
   const marks = useMemo(() => rowMarks(tree, activeId), [tree, activeId]);
   // The threads with rows of their own: not a delegate under a listed
@@ -382,6 +382,7 @@ function ThreadList({
       active={s.id === activeId}
       childActive={marks.childActive.has(s.id)}
       childNeedsYou={marks.childNeedsYou.has(s.id)}
+      childBusy={marks.childBusy.has(s.id)}
       leaving={exiting?.id === s.id}
       going={deleting?.id === s.id}
       reordering={reordering}
@@ -417,6 +418,7 @@ function ThreadList({
       // Delegated threads have no rows, so the agent's stands for them.
       active={a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId))}
       childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
+      childBusy={!!a.threadId && marks.childBusy.has(a.threadId)}
       reordering={reordering}
       drag={drag}
       accentOf={accentOf}

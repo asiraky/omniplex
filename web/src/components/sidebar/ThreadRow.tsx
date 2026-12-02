@@ -33,13 +33,14 @@ import { ThreadHoverCard } from "./ThreadHoverCard";
 /** The title line: the title, whatever the thread is doing, and when. */
 function TitleLine({
   s,
-  isNew,
+  bold,
   reordering,
   jumpHint,
 }: {
   s: ThreadMeta;
-  /** Unread and stopped: the title steps up alongside the badge. */
-  isNew: boolean;
+  /** Something here nobody has read: the title steps up, with the badge when
+      it is new and on its own when it is only unread. */
+  bold: boolean;
   /** The row's controls are put away in reorder mode, so the line keeps its
       full width. */
   reordering: boolean;
@@ -75,7 +76,7 @@ function TitleLine({
           : "not-mouse:pr-8 not-mouse:md:pr-22 max-md:mouse:group-hover:pr-8 max-md:mouse:group-focus-within:pr-8 md:mouse:group-hover:pr-18 md:mouse:group-focus-within:pr-18",
       )}
     >
-      <span className={cn("min-w-0 truncate text-[13px]", isNew && "font-semibold")}>
+      <span className={cn("min-w-0 truncate text-[13px]", bold && "font-semibold")}>
         {s.title || "Untitled"}
       </span>
       {!!s.scheduledCount && (
@@ -143,14 +144,15 @@ function StatusBadge({ badge }: { badge: Badge }) {
 /** The line under the title: where the thread works, and on what. */
 function DetailLine({
   s,
-  status,
+  working,
   badge,
   showProject,
   projectName,
   accentOf,
 }: {
   s: ThreadMeta;
-  status: RowStatus;
+  /** The thread, or one it delegated, is still working. */
+  working: boolean;
   badge: Badge | null;
   showProject: boolean;
   projectName: (id?: string) => string | undefined;
@@ -216,7 +218,7 @@ function DetailLine({
           {/* Busy is something you can find if you look for it, and
              nothing more: a thin ring turning round the harness's own
              mark, no colour of its own to compete with the badge. */}
-          {status === "busy" && (
+          {working && (
             <span
               role="status"
               aria-label="Working"
@@ -287,6 +289,7 @@ export const ThreadRow = memo(function ThreadRow({
   active,
   childActive = false,
   childNeedsYou = false,
+  childBusy = false,
   leaving,
   going,
   reordering,
@@ -310,6 +313,8 @@ export const ThreadRow = memo(function ThreadRow({
   childActive?: boolean;
   /** A thread this one delegated is waiting on the user. */
   childNeedsYou?: boolean;
+  /** A thread this one delegated is still working. */
+  childBusy?: boolean;
   /** Already out of the list, and folding away. */
   leaving: boolean;
   /** Being deleted, and still in the list. */
@@ -337,7 +342,13 @@ export const ThreadRow = memo(function ThreadRow({
   // focus back to wherever it came from, which would blur the field it just
   // opened. This says the close is ours, so the menu leaves focus alone.
   const renameChosen = useRef(false);
-  const status = rowStatus(s);
+  const own = rowStatus(s);
+  // A thread whose turn ended while what it delegated still runs is not done:
+  // it reads as working until the last of them stops. Anything it has to say
+  // (waiting on you, a failure, a done the server raised past children made
+  // for an earlier request) says so whatever the children are doing.
+  const status: RowStatus = childBusy && (own === "quiet" || own === "unread") ? "busy" : own;
+  const working = status === "busy" || childBusy;
   // The active row is being read, so it has nothing new to announce.
   // A delegated thread waiting on the user is louder than this one being
   // unread, and stays up while this thread is open: the wait is elsewhere.
@@ -350,9 +361,14 @@ export const ThreadRow = memo(function ThreadRow({
           ? "new"
           : null;
   const selected = active || childActive;
-  // Only a badged row is loud. Everything else — read, idle, or busy with
-  // work nobody has to watch — recedes, so the badges stand out by contrast.
-  const recede = !selected && badge === null;
+  // Anything here nobody has read earns a heavier title: with the badge when
+  // it is new, alone when it is only unread (a loop's tick, a progress note),
+  // and still when a child's wait has the badge instead.
+  const bold = !active && (status === "new" || status === "unread");
+  // Only a badged or unread row is at full strength. Everything else — read,
+  // idle, or busy with work nobody has to watch — recedes, so the badges stand
+  // out by contrast.
+  const recede = !selected && !bold && badge === null;
   // Files dragged from the OS, never a row: a reorder is pointer events, and
   // the drop handlers answer only a drag that carries files. A thread whose
   // composer would refuse them refuses them here too, and so does a row in
@@ -434,7 +450,7 @@ export const ThreadRow = memo(function ThreadRow({
                 </span>
                 <DetailLine
                   s={s}
-                  status={status}
+                  working={working}
                   badge={badge}
                   showProject={showProject}
                   projectName={projectName}
@@ -469,13 +485,13 @@ export const ThreadRow = memo(function ThreadRow({
                         right — timestamp above, provider logo below. */}
                     <TitleLine
                       s={s}
-                      isNew={badge === "new"}
+                      bold={bold}
                       reordering={reordering}
                       jumpHint={jumpHint}
                     />
                     <DetailLine
                       s={s}
-                      status={status}
+                      working={working}
                       badge={badge}
                       showProject={showProject}
                       projectName={projectName}

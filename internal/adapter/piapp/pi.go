@@ -944,7 +944,8 @@ func (s *session) ensureTurn() string {
 	// The last turn's finish may still be waiting on its anchor; it goes out
 	// first, without one, rather than after this turn has started.
 	s.flushFinish()
-	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id}))
+	// Nobody here asked for it: Pi carried on by itself.
+	s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id, Origin: proto.OriginWakeup}))
 	return id
 }
 

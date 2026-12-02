@@ -8,42 +8,74 @@ const thread = (over: Partial<ThreadMeta>): ThreadMeta =>
 
 describe("rowStatus", () => {
   it("is quiet when idle and read", () => {
-    expect(rowStatus(thread({ attention: "needs_prompt" }))).toBe("quiet");
+    expect(rowStatus(thread({ attention: "needs_prompt", doneSeq: 9, updateSeq: 10 }))).toBe("quiet");
   });
 
-  it("is new when the agent stopped and nobody has read the end", () => {
-    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 7 }))).toBe("new");
+  it("stays quiet when the log moved on but nothing was raised: a loop's no-op tick", () => {
+    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 7, doneSeq: 5 }))).toBe("quiet");
   });
 
-  it("treats a pending question or permission like any other unread stop", () => {
-    expect(rowStatus(thread({ attention: "needs_answer", lastViewedSeq: 7 }))).toBe("new");
-    expect(rowStatus(thread({ attention: "needs_permission", lastViewedSeq: 7 }))).toBe("new");
-    expect(rowStatus(thread({ attention: "needs_permission" }))).toBe("quiet");
+  it("is new when a request settled, a question was asked or a failure began since the reader looked", () => {
+    for (const k of ["doneSeq", "askSeq", "failSeq"] as const) {
+      expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 7, [k]: 9 }))).toBe("new");
+      expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 9, [k]: 9 }))).toBe("quiet");
+    }
   });
 
-  it("keeps a working or background thread busy however far behind the reader is", () => {
-    expect(rowStatus(thread({ attention: "working", lastViewedSeq: 1 }))).toBe("busy");
-    expect(rowStatus(thread({ attention: "background", lastViewedSeq: 1 }))).toBe("busy");
+  it("is only unread for an update: worth reading, not a badge", () => {
+    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 7, updateSeq: 9 }))).toBe("unread");
+    expect(
+      rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 7, updateSeq: 9, doneSeq: 8 })),
+    ).toBe("new");
+  });
+
+  it("is new while an approval or question waits, read or not", () => {
+    expect(rowStatus(thread({ attention: "needs_answer" }))).toBe("new");
+    expect(rowStatus(thread({ attention: "needs_permission", lastViewedSeq: undefined }))).toBe("new");
+  });
+
+  it("reads a thread nobody has read at all as unread, and new if it raised something", () => {
+    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 0 }))).toBe("unread");
+    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 0, doneSeq: 3 }))).toBe("new");
+    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: 0, headSeq: 0 }))).toBe("quiet");
+  });
+
+  it("keeps a running turn busy over a done or an update", () => {
+    expect(rowStatus(thread({ attention: "working", lastViewedSeq: 1, doneSeq: 9 }))).toBe("busy");
+    expect(rowStatus(thread({ attention: "background", lastViewedSeq: 1, updateSeq: 9 }))).toBe("busy");
+  });
+
+  it("says it needs you over any work still running", () => {
+    for (const attention of ["working", "background"] as const) {
+      expect(rowStatus(thread({ attention, lastViewedSeq: 1, askSeq: 9 }))).toBe("new");
+      expect(rowStatus(thread({ attention, lastViewedSeq: 1, failSeq: 9 }))).toBe("new");
+    }
+  });
+
+  it("shows a done raised past background work from before the request", () => {
+    expect(rowStatus(thread({ attention: "background", lastViewedSeq: 1, doneSeq: 9 }))).toBe("new");
+    expect(rowStatus(thread({ attention: "background", lastViewedSeq: 9, doneSeq: 9 }))).toBe("busy");
   });
 
   it("reports a failed workspace over everything else", () => {
-    expect(rowStatus(thread({ attention: "failed", lastViewedSeq: 1 }))).toBe("failed");
+    expect(rowStatus(thread({ attention: "failed", lastViewedSeq: 1, doneSeq: 9 }))).toBe("failed");
   });
 
   it("reads all as read when the server sends no read cursor", () => {
-    expect(rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: undefined }))).toBe(
-      "quiet",
-    );
+    expect(
+      rowStatus(thread({ attention: "needs_prompt", lastViewedSeq: undefined, doneSeq: 9, updateSeq: 9 })),
+    ).toBe("quiet");
   });
 });
 
 describe("newCount", () => {
-  it("counts unread stopped threads, leaving out the one on screen", () => {
+  it("counts new threads, leaving out the one on screen and the merely unread", () => {
     const threads = [
-      thread({ id: "a", lastViewedSeq: 1 }),
-      thread({ id: "b", lastViewedSeq: 1 }),
-      thread({ id: "c", lastViewedSeq: 1, attention: "working" }),
-      thread({ id: "d" }),
+      thread({ id: "a", lastViewedSeq: 1, doneSeq: 5 }),
+      thread({ id: "b", lastViewedSeq: 1, askSeq: 5 }),
+      thread({ id: "c", lastViewedSeq: 1, doneSeq: 5, attention: "working" }),
+      thread({ id: "d", lastViewedSeq: 1, updateSeq: 5 }),
+      thread({ id: "e" }),
     ];
     expect(newCount(threads, "b")).toBe(1);
     expect(newCount(threads, null)).toBe(2);
