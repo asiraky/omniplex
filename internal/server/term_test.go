@@ -304,13 +304,22 @@ func TestTermSyncMarksOutputFromBeforeTheAttachAsHistory(t *testing.T) {
 	first.conn.Close(websocket.StatusNormalClosure, "")
 	sess := rig.session("history")
 	eventually(t, "the drop to detach", func() bool { return attachedCount(sess) == 0 })
-	sess.mu.Lock()
-	written := sess.ring.Total()
-	sess.mu.Unlock()
-
+	total := func() int64 {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.ring.Total()
+	}
+	// The shell is not done writing when "before" arrives: its prompt, the
+	// rest of the line, a terminal mode sequence can all follow at any time.
+	// So live is pinned between the totals on either side of the attach
+	// rather than to one of them.
+	earlier := total()
 	second := &termReader{conn: rig.dial(t, ctx, rig.client, "id=history&attach=1")}
-	if err := second.next(ctx); err != nil || second.live != written {
-		t.Fatalf("a reattach should mark the %d bytes already written as history, got live %d (%v)", written, second.live, err)
+	if err := second.next(ctx); err != nil {
+		t.Fatalf("a reattach should open with a sync frame: %v", err)
+	}
+	if later := total(); second.live < earlier || second.live > later {
+		t.Fatalf("a reattach should mark what was written before it as history: live %d, want %d..%d", second.live, earlier, later)
 	}
 	second.until(t, ctx, "before")
 	second.input(t, ctx, "echo af\"\"ter\n")
