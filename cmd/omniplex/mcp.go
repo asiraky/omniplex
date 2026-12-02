@@ -61,7 +61,7 @@ To hand work to another agent, use delegate_task: it starts a thread in this pro
 	if agent {
 		text += `
 
-You are an agent with a durable prompt. Only when the user asks you to remember a rule, change your job or update your prompt, call mcp__omniplex__` + promptEditTool + ` to propose the change; the user approves it on a card. Never call it on your own initiative.`
+You are an agent with a durable prompt. Call mcp__omniplex__` + promptEditTool + ` when the user asks you to remember a rule, change your job or update your prompt, or says yes when you offer to commit a rule they gave in chat; the user approves it on a card. Never call it without their yes.`
 	}
 	return text
 }
@@ -315,7 +315,7 @@ var baseTools = []agentTool{
 	{
 		name:        promptEditTool,
 		agentOnly:   true,
-		description: "Propose a change to your own system prompt or compaction instructions. Call it only when the user asks you to remember a rule, change your job or update your prompt; never on your own initiative. With find, the one place find occurs in the current text is replaced; without it, replace is appended as a new paragraph. On approval your system prompt changes when this turn ends. When compaction instructions apply depends on your harness: some read them at each compaction, some only when they start, so your thread restarts onto them when this turn ends, and some not at all; the result says which. If the user declines, nothing is saved." + writeNote,
+		description: "Propose a change to your own system prompt or compaction instructions. Call it when the user asks you to remember a rule, change your job or update your prompt, or says yes when you offer to commit one; never without their yes. With find, the one place find occurs in the current text is replaced; without it, replace is appended as a new paragraph. On approval your system prompt changes when this turn ends. When compaction instructions apply depends on your harness: some read them at each compaction, some only when they start, so your thread restarts onto them when this turn ends, and some not at all; the result says which. If the user declines, nothing is saved." + writeNote,
 		properties: map[string]any{
 			"kind":    strEnum("prompt: your system prompt, your durable brief. compact: the instructions your context is compacted with.", "prompt", "compact"),
 			"find":    str("Text in the current version to replace, long enough to occur exactly once. Omit to append."),
