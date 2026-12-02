@@ -70,8 +70,8 @@ func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
 	only := project.NewFolder("fd", c)
 	only.Git = true
 	solo := project.Project{ID: "p2", Name: "Solo", Defaults: p.Defaults, Folders: []project.Folder{only}, CreatedAt: now, UpdatedAt: now}
-	for _, p := range []project.Project{p, solo} {
-		if err := putProject(ctx, mgr.store, p); err != nil {
+	for _, each := range []project.Project{p, solo} {
+		if err := putProject(ctx, mgr.store, each); err != nil {
 			t.Fatal(err)
 		}
 	}
