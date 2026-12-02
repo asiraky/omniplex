@@ -43,9 +43,12 @@ func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
 	mgr, projects := projectsIn(t)
 	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
+	// Git reports a checkout by its resolved path, so the folders are named
+	// that way too: a symlinked TMPDIR (macOS /var) would otherwise differ.
 	a, worktree, _ := gitRepo(t)
 	b, _, _ := gitRepo(t)
-	plain := t.TempDir()
+	a, b, worktree = resolve(a), resolve(b), resolve(worktree)
+	plain := resolve(t.TempDir())
 	folders := []project.Folder{project.NewFolder("fa", a), project.NewFolder("fb", b), project.NewFolder("fc", plain)}
 	folders[0].Git, folders[1].Git = true, true
 	now := proto.NowMillis()
