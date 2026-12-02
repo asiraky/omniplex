@@ -288,9 +288,9 @@ and stays responsive while that happens. If all threads are stuck waiting for
 memory for about ten seconds, Omniplex kills the largest process itself, if
 there is one big enough to matter. With the all-threads cap on, it also tells
 systemd-oomd to leave the threads and the server alone, because oomd ends a
-whole thread at once. Without
-`Delegate=yes` the caps are off or get undone when systemd reloads; without
-`OOMPolicy=continue` systemd answers that one kill by stopping the whole server.
+whole thread at once. Without `Delegate=yes` the caps are off or get undone when
+systemd reloads; without `OOMPolicy=continue` systemd answers that one kill by
+stopping the whole server.
 
 Do not set `MemoryHigh=` on the unit. It slows every process in the service,
 the server included, and never kills anything: two type checks that together
