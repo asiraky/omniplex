@@ -299,7 +299,11 @@ func TestTermSyncMarksOutputFromBeforeTheAttachAsHistory(t *testing.T) {
 	if err := first.next(ctx); err != nil || first.live != 0 {
 		t.Fatalf("a shell this socket started has no history, got live %d (%v)", first.live, err)
 	}
-	first.input(t, ctx, "echo be\"\"fore\n")
+	// The snapshot below must be every byte the shell will write before the
+	// reattach. sh prints its prompt after the command's output, and under
+	// load that prompt lands after the snapshot, so it is emptied first:
+	// once "before" arrives the shell is silent until typed at.
+	first.input(t, ctx, "PS1=; echo be\"\"fore\n")
 	first.until(t, ctx, "before")
 	first.conn.Close(websocket.StatusNormalClosure, "")
 	sess := rig.session("history")
