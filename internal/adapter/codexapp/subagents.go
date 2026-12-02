@@ -537,6 +537,10 @@ func (s *session) childTurnCompleted(c *child, params json.RawMessage) {
 	}
 	s.mu.Unlock()
 
+	// What the child's turn left running carries on, as a job inside its
+	// own: before its finish, which would cancel the call otherwise.
+	s.backgroundCommands(c)
+
 	if summary != nil {
 		s.emit(proto.Emit(proto.MessageChunk, proto.MessageChunkPayload{
 			TurnID: c.spawnTurn, Role: "agent", Kind: "text", BlockID: summary.ID, Delta: summary.Text,
@@ -632,8 +636,12 @@ func (s *session) flushWake() {
 // descendants': interrupting a thread does not stop the subagents it spawned.
 // Its job finishes through the child's own turn/completed, as stopped, which
 // never wakes the session. A second stop while the first is in flight is
-// coalesced, as Cancel's is.
+// coalesced, as Cancel's is. A background command's job is stopped by
+// terminating its process (commands.go).
 func (s *session) StopJob(ctx context.Context, jobID string) error {
+	if handled, err := s.stopCommand(ctx, jobID); handled {
+		return err
+	}
 	s.mu.Lock()
 	c := s.children[jobID]
 	if c == nil {

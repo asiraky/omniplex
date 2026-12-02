@@ -1,8 +1,10 @@
 package claudecode
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
@@ -226,5 +228,68 @@ func TestForgedShellResultIsIgnored(t *testing.T) {
 	}))
 	if rows := drainJobs(t, s); len(rows) != 0 {
 		t.Fatalf("forged result produced job rows: %+v", rows)
+	}
+}
+
+// A Monitor's task arrives as local_bash, the same as a background Bash: the
+// spawning call's name is what makes it a monitor, and nothing later — not
+// even a result that reads like a background shell's — turns it back.
+func TestMonitorCallStartsAMonitorJob(t *testing.T) {
+	s := newTestSession()
+	s.handleSDKMessage(rawSDK(t, map[string]any{
+		"type": "assistant", "session_id": "conv",
+		"message": map[string]any{"id": "msg1", "role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "tuM", "name": "Monitor", "input": map[string]any{"command": "tail -f log"}},
+			map[string]any{"type": "tool_use", "id": "tuB", "name": "Bash", "input": map[string]any{"command": "sleep 60", "run_in_background": true}},
+		}},
+	}))
+	for _, task := range []struct{ id, call string }{{"m1", "tuM"}, {"b1", "tuB"}} {
+		s.handleSDKMessage(rawSDK(t, system(t, "task_started", map[string]any{
+			"task_id": task.id, "tool_use_id": task.call, "task_type": "local_bash", "description": task.id,
+		})))
+	}
+	s.handleSDKMessage(rawSDK(t, map[string]any{
+		"type": "user", "session_id": "conv",
+		"message": map[string]any{"content": []any{map[string]any{
+			"type": "tool_result", "tool_use_id": "tuM",
+			"content": "Command running in background with ID: m1. Output is being written to: /tmp/m1.output.",
+		}}},
+	}))
+	s.handleSDKMessage(rawSDK(t, system(t, "task_notification", map[string]any{
+		"task_id": "m1", "tool_use_id": "tuM", "status": "failed", "summary": `Monitor "tail" script failed (exit 144)`,
+	})))
+
+	state := projection.New("t")
+	var seq int64
+	for {
+		select {
+		case e := <-s.events:
+			seq++
+			b, err := json.Marshal(e.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Apply(proto.Event{Seq: seq, Timestamp: seq * 1000, Type: e.Type, Payload: b})
+			if p, ok := e.Payload.(proto.JobPayload); ok && p.JobID == "m1" && p.Kind == proto.JobShell {
+				t.Fatalf("a monitor's row called it a shell: %s %+v", e.Type, p)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	kinds := map[string]string{}
+	var exit *int
+	for _, j := range state.Jobs {
+		kinds[j.ID] = j.Kind
+		if j.ID == "m1" {
+			exit = j.ExitCode
+		}
+	}
+	if kinds["m1"] != proto.JobMonitor || kinds["b1"] != proto.JobShell {
+		t.Fatalf("job kinds = %v", kinds)
+	}
+	if exit == nil || *exit != 144 {
+		t.Fatalf("monitor exit code = %v", exit)
 	}
 }
