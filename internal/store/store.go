@@ -193,7 +193,14 @@ type ThreadMeta struct {
 	// Private is a thread that is never written to disk: its rows live in the
 	// store's in-memory database and are gone when the server stops. Read off
 	// the id, not stored, so it cannot disagree with where the rows are.
-	Private           bool            `json:"private,omitempty"`
+	Private bool `json:"private,omitempty"`
+	// Deleting is a thread whose teardown ends in its delete, set as the
+	// delete starts and kept through cleanup_failed. Closing and deleting
+	// share the cleaning phase, so this is what tells them apart: news of a
+	// thread on its way out wakes nobody, and a restart finishes the delete.
+	// DeleteWorktree is the delete's answer to removing the checkout.
+	Deleting          bool            `json:"-"`
+	DeleteWorktree    bool            `json:"-"`
 	ProvisionScript   string          `json:"-"`
 	DeprovisionScript string          `json:"-"`
 	ProvisionResult   json.RawMessage `json:"-"`
@@ -293,6 +300,8 @@ func migrate(db *sql.DB) (*Store, error) {
 		`ALTER TABLE threads ADD COLUMN notify_text TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE threads ADD COLUMN fail_seq INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE threads ADD COLUMN update_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN delete_worktree INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(migration); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate schema: %w", err)
@@ -657,6 +666,20 @@ func (s *Store) SetPhase(ctx context.Context, threadID, phase string) error {
 	return err
 }
 
+// SetCleaning starts a thread's teardown: phase cleaning, and whether it
+// ends in a delete, removing the checkout or not. A close clears what an
+// earlier delete that failed left.
+func (s *Store) SetCleaning(ctx context.Context, threadID string, deleting, deleteWorktree bool) error {
+	if p := s.private(threadID); p != nil {
+		return p.SetCleaning(ctx, threadID, deleting, deleteWorktree)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.ExecContext(ctx, `UPDATE threads SET phase = 'cleaning', deleting = ?, delete_worktree = ?, updated_at = ? WHERE id = ?`,
+		deleting, deleting && deleteWorktree, proto.NowMillis(), threadID)
+	return err
+}
+
 // SetProviderInstance moves a thread to another account of its harness.
 func (s *Store) SetProviderInstance(ctx context.Context, threadID, instance string) error {
 	if p := s.private(threadID); p != nil {
@@ -810,8 +833,8 @@ func (s *Store) Thread(ctx context.Context, id string) (ThreadMeta, error) {
 	var m ThreadMeta
 	var provisionResult []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
-		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, deleting, delete_worktree, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
+		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.Deleting, &m.DeleteWorktree, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
 	m.ProvisionResult = json.RawMessage(provisionResult)
 	m.Private = ephemeral.Is(m.ID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -855,7 +878,7 @@ func (s *Store) ListThreads(ctx context.Context) ([]ThreadMeta, error) {
 
 func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, notify_text, fail_seq, update_seq, deleting, delete_worktree
 		 FROM threads ORDER BY position ASC, created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -865,7 +888,7 @@ func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	out := []ThreadMeta{}
 	for rows.Next() {
 		var m ThreadMeta
-		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq); err != nil {
+		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.NotifyText, &m.FailSeq, &m.UpdateSeq, &m.Deleting, &m.DeleteWorktree); err != nil {
 			return nil, err
 		}
 		m.Private = ephemeral.Is(m.ID)

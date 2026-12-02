@@ -11,6 +11,7 @@ import (
 	"github.com/asiraky/omniplex/internal/jsonrpc"
 	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
+	"github.com/asiraky/omniplex/internal/store"
 )
 
 // ErrNothingToContinue is returned when a continue arrives for a thread whose
@@ -397,7 +398,7 @@ func (m *Manager) recoverActor(a *Actor) {
 }
 
 // recoverAll resumes every thread that was mid-turn, or waiting on background
-// work, when the server stopped.
+// work, when the server stopped, and finishes every delete it caught midway.
 //
 // Resume is otherwise lazy — idle threads come back when a command needs the
 // harness, while read-only presenter attachment restores only their projection.
@@ -411,6 +412,10 @@ func (m *Manager) recoverAll(ctx context.Context) {
 		return
 	}
 	for _, meta := range metas {
+		if meta.Deleting {
+			m.resumeDelete(meta)
+			continue
+		}
 		if !interruptedPhase(meta.Phase) {
 			continue
 		}
@@ -433,6 +438,24 @@ func (m *Manager) recoverAll(ctx context.Context) {
 			continue
 		}
 		m.logf("thread %s had work in flight when the server stopped; resumed it", id)
+	}
+}
+
+// resumeDelete takes up a delete the last process did not finish. One still
+// cleaning is carried on by restoring it. One whose teardown failed is tried
+// again, once a start: the user asked for the thread to go, and a teardown
+// a stopping server cut short fails the same way a broken hook does.
+func (m *Manager) resumeDelete(meta store.ThreadMeta) {
+	var err error
+	switch meta.Phase {
+	case "cleaning":
+		_, err = m.View(m.recoverCtx, meta.ID)
+	case "cleanup_failed":
+		m.logf("deleting thread %s failed before the server stopped; trying again", meta.ID)
+		err = m.Delete(m.recoverCtx, meta.ID, meta.DeleteWorktree)
+	}
+	if err != nil {
+		m.logf("resume deleting %s: %v", meta.ID, err)
 	}
 }
 

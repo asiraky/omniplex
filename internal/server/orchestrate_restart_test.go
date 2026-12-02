@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -577,4 +578,197 @@ func TestAFailedWaitOwesNothingAfterARestart(t *testing.T) {
 	if w := r.wakes(parent); len(w) != 0 || r.srv.orch.busy(parent) {
 		t.Fatalf("parent woken with %q after a failed wait and a restart, want nothing owed", w)
 	}
+}
+
+// teardownHook is a deprovision hook for a delegateRepo's folder that a test
+// holds: each run is counted, then fails while failing, or else waits for
+// release.
+type teardownHook struct {
+	t                *testing.T
+	log, gate, fails string
+}
+
+func newTeardownHook(d delegateRepo) teardownHook {
+	d.t.Helper()
+	dir := d.t.TempDir()
+	h := teardownHook{t: d.t, log: filepath.Join(dir, "starts"), gate: filepath.Join(dir, "release"), fails: filepath.Join(dir, "fail")}
+	d.hook("deprovision", "deprovision.sh", "#!/bin/sh\necho x >> '"+h.log+"'\n[ -f '"+h.fails+"' ] && exit 1\nwhile [ ! -f '"+h.gate+"' ]; do sleep 0.05; done\n")
+	// A run a test never let go of ends with it.
+	d.t.Cleanup(func() { _ = os.WriteFile(h.gate, nil, 0o600) })
+	return h
+}
+
+func (h teardownHook) starts() int {
+	b, _ := os.ReadFile(h.log)
+	return strings.Count(string(b), "x")
+}
+
+func (h teardownHook) release() {
+	h.t.Helper()
+	if err := os.WriteFile(h.gate, nil, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h teardownHook) failing(on bool) {
+	h.t.Helper()
+	var err error
+	if on {
+		err = os.WriteFile(h.fails, nil, 0o600)
+	} else {
+		err = os.Remove(h.fails)
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// finishedChild delegates a worktree child to d's parent that finishes at
+// once, and waits for its news to wait in the parent's wake.
+func finishedChild(t *testing.T, d delegateRepo) store.ThreadMeta {
+	t.Helper()
+	child, _ := d.worktree(map[string]any{"branch": "issue/9-x"})
+	eventually(t, "the child's news waits for the parent's wake", func() bool {
+		ws, err := d.st.PendingWakes(context.Background())
+		return err == nil && slices.ContainsFunc(ws, func(w store.PendingWake) bool {
+			return w.Parent == d.parent && slices.ContainsFunc(w.Entries, func(e store.WakeEntry) bool { return e.ID == child.ID })
+		})
+	})
+	return child
+}
+
+// deletingChild is a finishedChild being deleted, worktree and all, its
+// teardown held by h.
+func deletingChild(t *testing.T, d delegateRepo, h teardownHook) store.ThreadMeta {
+	t.Helper()
+	child := finishedChild(t, d)
+	if err := d.mgr.Delete(context.Background(), child.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child's teardown runs", func() bool { return h.starts() == 1 })
+	return child
+}
+
+func (r *restartRig) wakesSettled() {
+	r.t.Helper()
+	eventually(r.t, "the wakes are settled", func() bool {
+		ws, err := r.st.PendingWakes(context.Background())
+		return err == nil && len(ws) == 0
+	})
+}
+
+func (r *restartRig) deleted(id string) {
+	r.t.Helper()
+	eventually(r.t, "the thread is deleted", func() bool {
+		_, err := r.st.Thread(context.Background(), id)
+		return errors.Is(err, store.ErrNotFound)
+	})
+}
+
+// A child deleted inside its parent's wake window, whose teardown outlasts
+// the window, does not wake the parent: the row is still there, but on its
+// way out.
+func TestAWakeForAChildStillBeingDeletedIsNotSent(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	d := newDelegateRepoOn(t, r.orchRig)
+	h := newTeardownHook(d)
+	child := deletingChild(t, d, h)
+
+	r.srv.orch.flush(d.parent) // the window ends mid-teardown
+	if _, err := r.st.Thread(context.Background(), child.ID); err != nil {
+		t.Fatalf("the child's row went before its teardown ended: %v", err)
+	}
+	r.wakesSettled()
+	h.release()
+	r.deleted(child.ID)
+	time.Sleep(300 * time.Millisecond)
+	if w := r.wakes(d.parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q for a child being deleted, want nothing", w)
+	}
+	if r.srv.orch.busy(d.parent) {
+		t.Fatal("parent still collecting news of a deleted child")
+	}
+}
+
+// A server killed in the middle of a child's delete leaves the row cleaning.
+// The next start does not wake the parent for it, and finishes the delete
+// rather than leaving it in cleanup_failed.
+func TestARestartMidDeleteFinishesItAndWakesNobody(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	d := newDelegateRepoOn(t, r.orchRig)
+	h := newTeardownHook(d)
+	child := deletingChild(t, d, h)
+
+	r.down()
+	// A stop kills the hook, and the delete fails; a kill leaves it as it
+	// was, which a stop that lost the race to write its failure does too.
+	st, err := store.Open(r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCleaning(context.Background(), child.ID, true, true); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	wakeWindow = 100 * time.Millisecond
+	r.up(t)
+	eventually(t, "the delete is taken up again", func() bool { return h.starts() == 2 })
+	if p := d.phase(child.ID); p != "cleaning" {
+		t.Fatalf("child is %s mid-teardown after the restart, want cleaning", p)
+	}
+	r.wakesSettled()
+	h.release()
+	r.deleted(child.ID)
+	time.Sleep(3 * wakeWindow)
+	if w := r.wakes(d.parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q for a deleted child, want nothing", w)
+	}
+}
+
+// A child whose delete failed, as one a stopping server cut short does, is
+// not news for its parent; the next start tries the delete again.
+func TestARestartRetriesAFailedDelete(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	d := newDelegateRepoOn(t, r.orchRig)
+	h := newTeardownHook(d)
+	h.failing(true)
+	child := deletingChild(t, d, h)
+	eventually(t, "the delete fails", func() bool { return d.phase(child.ID) == "cleanup_failed" })
+
+	r.srv.orch.flush(d.parent)
+	r.wakesSettled()
+	h.failing(false)
+	h.release()
+	wakeWindow = 100 * time.Millisecond
+	r.restart()
+	r.deleted(child.ID)
+	if h.starts() != 2 {
+		t.Fatalf("hook ran %d times, want once more after the restart", h.starts())
+	}
+	time.Sleep(3 * wakeWindow)
+	if w := r.wakes(d.parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q for a deleted child, want nothing", w)
+	}
+}
+
+// Closing a child inside its parent's wake window is not deleting it: the
+// parent is still woken with what it did, however long the teardown takes.
+func TestAWakeForAChildBeingClosedIsSent(t *testing.T) {
+	r := newRestartRigWindow(t, time.Hour)
+	d := newDelegateRepoOn(t, r.orchRig)
+	h := newTeardownHook(d)
+	child := finishedChild(t, d)
+	if err := r.mgr.Cleanup(context.Background(), child.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child's teardown runs", func() bool { return h.starts() == 1 })
+
+	r.srv.orch.flush(d.parent)
+	wakeWindow = 100 * time.Millisecond // how long wokenOnce waits for a second
+	w := r.wokenOnce(d.parent)
+	if !strings.Contains(w, "done: go") {
+		t.Fatalf("wake = %q, want the closed child's result", w)
+	}
+	h.release()
+	eventually(t, "the child is closed", func() bool { return d.phase(child.ID) == "closed" })
 }

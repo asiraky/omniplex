@@ -667,11 +667,13 @@ func (m *Manager) cleanup(meta store.ThreadMeta, f project.Folder, a *Actor, pur
 		// free whatever the failed provision got as far as making.
 		ownWorktree := canonicalPath(meta.Cwd) != canonicalPath(f.Path)
 		done.Removed = ownWorktree
+		// Stopped by a shutdown, they fail, and a delete is taken up again
+		// at the next start.
 		if meta.DeprovisionScript != "" {
-			err = m.runDeprovisionHook(ctx, meta, f, a)
+			err = m.runDeprovisionHook(m.teardownCtx, meta, f, a)
 		} else if ownWorktree {
 			stage = "worktree-remove"
-			err = m.removeWorktree(ctx, meta, f, a)
+			err = m.removeWorktree(m.teardownCtx, meta, f, a)
 		}
 	}
 	if err != nil {

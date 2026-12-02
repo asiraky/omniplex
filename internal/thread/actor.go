@@ -68,6 +68,13 @@ type Actor struct {
 	// after its harness exited is not a restart, and the manager clears it
 	// (adopt). Guarded by mu.
 	restored bool
+	// teardown is an actor made to narrate a workspace cleanup, which ends
+	// it with Close. Disposed before then — the server stopping mid-teardown
+	// — it leaves the row's phase as the cleanup set it, even before its
+	// first event says so: cleaning is what lets the next start find the
+	// teardown it did not finish. Set before the loop starts and never
+	// changed.
+	teardown bool
 	// startCtx is the manager's start context (adopt): cancelled when the
 	// server shuts down, it ends a harness start still waiting on its
 	// process. onStart hears each start begin and end, so a shutdown that
@@ -589,11 +596,20 @@ func RestoreClosed(ctx context.Context, st *store.Store, meta store.ThreadMeta, 
 }
 
 func RestorePending(ctx context.Context, st *store.Store, ad adapter.Adapter, meta store.ThreadMeta, env map[string]string, logf func(string, ...any)) (*Actor, error) {
+	return restorePending(ctx, st, ad, meta, env, logf, false)
+}
+
+// restoreTeardown is RestorePending for an actor that narrates a cleanup.
+func restoreTeardown(ctx context.Context, st *store.Store, ad adapter.Adapter, meta store.ThreadMeta, env map[string]string, logf func(string, ...any)) (*Actor, error) {
+	return restorePending(ctx, st, ad, meta, env, logf, true)
+}
+
+func restorePending(ctx context.Context, st *store.Store, ad adapter.Adapter, meta store.ThreadMeta, env map[string]string, logf func(string, ...any), teardown bool) (*Actor, error) {
 	state, _, err := loadState(ctx, st, meta.ID)
 	if err != nil {
 		return nil, err
 	}
-	a := &Actor{ID: meta.ID, Harness: meta.Harness, Cwd: meta.Cwd, store: st, adapter: ad, env: env, inbox: make(chan command, 64), quit: make(chan struct{}), state: state, head: state.Seq, pendingPerm: map[string]chan adapter.PermissionOutcome{}, pendingElicit: map[string]chan adapter.ElicitationResult{}, subs: map[string]*Subscriber{}, logf: logf, restored: true}
+	a := &Actor{ID: meta.ID, Harness: meta.Harness, Cwd: meta.Cwd, store: st, adapter: ad, env: env, inbox: make(chan command, 64), quit: make(chan struct{}), state: state, head: state.Seq, pendingPerm: map[string]chan adapter.PermissionOutcome{}, pendingElicit: map[string]chan adapter.ElicitationResult{}, subs: map[string]*Subscriber{}, logf: logf, restored: true, teardown: teardown}
 	a.wg.Add(1)
 	go a.run()
 	return a, nil
@@ -2053,8 +2069,17 @@ func (a *Actor) shutdown(hard bool) {
 			phase = owed
 		}
 	}
-	_ = a.store.SetPhase(ctx, a.ID, phase)
+	if phase == "closed" || !a.teardown && !tearingDown(a.state.Phase) {
+		_ = a.store.SetPhase(ctx, a.ID, phase)
+	}
 	a.stop(phase == "closed")
+}
+
+// tearingDown is a phase a workspace cleanup owns: a disposed actor leaves it
+// on the row, where recording idle would bring back to life a thread whose
+// workspace is half gone, and a delete with it.
+func tearingDown(phase string) bool {
+	return phase == "cleaning" || phase == "cleanup_failed"
 }
 
 // stop ends the actor without touching the stored phase: it releases whatever

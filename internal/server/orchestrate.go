@@ -1971,7 +1971,12 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			}
 			continue
 		}
-		if parent, ok := byID[c.parent]; !ok || parent.Attention == projection.AttentionClosed {
+		if meta.Deleting {
+			// On its way out: owed nothing, however long the teardown takes.
+			o.delivered(c.child)
+			continue
+		}
+		if parent, ok := byID[c.parent]; !ok || parent.Attention == projection.AttentionClosed || parent.Deleting {
 			o.delivered(c.child)
 			continue
 		}
@@ -2198,17 +2203,19 @@ func (o *orchestrator) flush(parent string) {
 }
 
 // dropDeleted marks gone the news of threads deleted since it was
-// collected, and reports whether there was any. A thread's news leaves owed
-// for a batch once it finishes, and a delete stops it first: the scan that
-// sees the row gone finds nothing owed to drop, so the batch is checked as
-// it goes out — after a restart too, which reads it back as it was.
+// collected, or still being deleted, and reports whether there was any. A
+// thread's news leaves owed for a batch once it finishes, and a delete stops
+// it first: the scan that sees it going finds nothing owed to drop, so the
+// batch is checked as it goes out — after a restart too, which reads it back
+// as it was. A delete's teardown can outlast the window, so a row still there
+// but marked for deletion counts as gone.
 func (o *orchestrator) dropDeleted(ctx context.Context, entries []wakeEntry) bool {
 	dropped := false
 	for _, e := range entries {
 		if e.gone {
 			continue
 		}
-		if _, err := o.s.store.Thread(ctx, e.id); errors.Is(err, store.ErrNotFound) {
+		if meta, err := o.s.store.Thread(ctx, e.id); errors.Is(err, store.ErrNotFound) || (err == nil && meta.Deleting) {
 			o.delivered(e.id)
 			dropped = true
 		}
@@ -2216,11 +2223,11 @@ func (o *orchestrator) dropDeleted(ctx context.Context, entries []wakeEntry) boo
 	return dropped
 }
 
-// reach is the parent a wake goes to, with its harness up. One closed or
-// gone, or that will not start, has its wake forgotten.
+// reach is the parent a wake goes to, with its harness up. One closed,
+// gone or being deleted, or that will not start, has its wake forgotten.
 func (o *orchestrator) reach(ctx context.Context, parent string, b *wakeBatch) (*thread.Actor, bool) {
 	meta, err := o.s.store.Thread(ctx, parent)
-	if err != nil || meta.Phase == "closed" {
+	if err != nil || meta.Phase == "closed" || meta.Deleting {
 		o.forget(parent, b)
 		return nil, false
 	}

@@ -193,7 +193,13 @@ type Manager struct {
 	// guarded by mu.
 	startCtx   context.Context
 	stopStarts context.CancelCauseFunc
-	starting   map[string]int
+	// teardownCtx runs the commands of a workspace cleanup: its hook and its
+	// git worktree removal. Shutdown cancels it, so a teardown stops with the
+	// server rather than running on, unowned, beside the one the next start
+	// takes up again.
+	teardownCtx   context.Context
+	stopTeardowns context.CancelFunc
+	starting      map[string]int
 	// shutdownWait bounds Shutdown; see shutdownWait.
 	shutdownWait time.Duration
 	shutdownOnce sync.Once
@@ -298,6 +304,7 @@ func NewManager(st *store.Store, logf func(string, ...any), ads ...adapter.Adapt
 	m.recoverCtx, m.recoverStop = context.WithCancel(context.Background())
 	m.background, m.stopBackground = context.WithCancel(context.Background())
 	m.startCtx, m.stopStarts = context.WithCancelCause(context.Background())
+	m.teardownCtx, m.stopTeardowns = context.WithCancel(context.Background())
 	for _, ad := range ads {
 		m.drivers[ad.ID()] = ad
 		m.driverOrder = append(m.driverOrder, ad.ID())
@@ -1515,9 +1522,10 @@ func (m *Manager) startCleanup(ctx context.Context, id string) (<-chan teardownR
 	if live, ok := m.Peek(id); ok {
 		live.Dispose("cleaning workspace")
 	}
-	_ = m.store.SetPhase(ctx, id, "cleaning")
+	// A close, even one retrying a delete that failed: it ends closed.
+	_ = m.store.SetCleaning(ctx, id, false, false)
 	ad, env := m.cleanupAdapter(meta)
-	a, err := RestorePending(ctx, m.store, ad, meta, env, m.logf)
+	a, err := restoreTeardown(ctx, m.store, ad, meta, env, m.logf)
 	if err != nil {
 		return nil, err
 	}
@@ -1584,6 +1592,7 @@ func (m *Manager) get(ctx context.Context, id string, activate bool) (*Actor, er
 	}
 	m.mu.Unlock()
 
+	var resume func()
 	if meta.Phase == "closed" {
 		a, err = RestoreClosed(ctx, m.store, meta, m.logf)
 	} else if meta.Phase == "creating" || meta.Phase == "provisioning" || meta.Phase == "provision_failed" || meta.Phase == "cleaning" || meta.Phase == "cleanup_failed" {
@@ -1591,12 +1600,29 @@ func (m *Manager) get(ctx context.Context, id string, activate bool) (*Actor, er
 		// cleanable) even if its instance has gone from the config. Activation
 		// is where a missing adapter is refused.
 		ad, env := m.cleanupAdapter(meta)
-		a, err = RestorePending(ctx, m.store, ad, meta, env, m.logf)
+		if meta.Phase == "cleaning" && meta.Deleting {
+			a, err = restoreTeardown(ctx, m.store, ad, meta, env, m.logf)
+		} else {
+			a, err = RestorePending(ctx, m.store, ad, meta, env, m.logf)
+		}
 		if err == nil && (meta.Phase == "creating" || meta.Phase == "provisioning") {
 			_ = m.store.SetPhase(ctx, meta.ID, "provision_failed")
 			_ = a.Emit(ctx, proto.Emit(proto.WorkspaceFailed, proto.WorkspaceFailedPayload{Hook: "provision", Error: "server restarted while provisioning; retry is safe"}))
 		}
-		if err == nil && meta.Phase == "cleaning" {
+		if err == nil && meta.Phase == "cleaning" && meta.Deleting {
+			// A delete the last process did not finish is carried on, not
+			// left for the user to find in cleanup_failed: they asked for the
+			// thread to go. It starts once the actor is adopted.
+			if f, ferr := m.threadFolder(ctx, meta); ferr == nil {
+				resume = func() {
+					m.logf("thread %s was being deleted when the server stopped; finishing the delete", meta.ID)
+					go m.cleanup(meta, f, a, true, meta.DeleteWorktree)
+				}
+			} else {
+				m.logf("resume deleting %s: %v", meta.ID, ferr)
+			}
+		}
+		if err == nil && meta.Phase == "cleaning" && resume == nil {
 			_ = m.store.SetPhase(ctx, meta.ID, "cleanup_failed")
 			_ = a.Emit(ctx, proto.Emit(proto.WorkspaceCleanupFailed, proto.WorkspaceFailedPayload{Hook: "deprovision", Error: "server restarted while cleaning up; retry is safe"}))
 		}
@@ -1627,6 +1653,9 @@ func (m *Manager) get(ctx context.Context, id string, activate bool) (*Actor, er
 		return nil, err
 	}
 	m.adopt(a)
+	if resume != nil {
+		resume()
+	}
 	release()
 	return m.finishGet(ctx, a, meta, activate)
 }
@@ -1896,11 +1925,13 @@ func (m *Manager) Delete(ctx context.Context, id string, removeWorktree bool) er
 	// Disposing keeps the snapshots, because a disposed thread is normally
 	// resumed. This one is not coming back.
 	purgeCheckpoints(ctx, meta.Cwd, id, m.logf)
-	if err := m.store.SetPhase(ctx, id, "cleaning"); err != nil {
+	// Recorded on the row before the teardown starts: news of this thread
+	// wakes nobody from here, and a restart finishes the delete.
+	if err := m.store.SetCleaning(ctx, id, true, removeWorktree); err != nil {
 		return err
 	}
 	ad, env := m.cleanupAdapter(meta)
-	a, err := RestorePending(ctx, m.store, ad, meta, env, m.logf)
+	a, err := restoreTeardown(ctx, m.store, ad, meta, env, m.logf)
 	if err != nil {
 		return err
 	}
@@ -2057,6 +2088,7 @@ func (m *Manager) Shutdown() {
 // the threads still starting a harness, sorted.
 func (m *Manager) shutdown() (starting []string, gaveUp bool) {
 	m.StopStarts()
+	m.stopTeardowns()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
