@@ -60,7 +60,7 @@ import { threadPath, threadUrl } from "./lib/threadLinks";
 import { toast } from "./lib/toast";
 import { cn } from "./lib/utils";
 import { useGuardFileDrops } from "./useFileDrop";
-import { useIsDesktop } from "./useMediaQuery";
+import { useDocksPanel, useIsDesktop } from "./useMediaQuery";
 import type { Agent, ThreadState } from "./protocol";
 import { useModHeld } from "./useShortcuts";
 
@@ -119,9 +119,13 @@ export function App() {
     onOpenLink: openedLink,
   });
   const { activeId, select } = nav;
-  // The open thread is not what is on screen: a phone's drawer or a
-  // full-page screen is over it.
-  const covered = screens.covering || nav.covering;
+  // The panel hides the thread as a phone's full-width sheet, or docked and
+  // expanded to the full content width.
+  const docksPanel = useDocksPanel();
+  const panelCovers = panel.open && (!docksPanel || panel.expanded);
+  // The open thread is not what is on screen: a phone's drawer, the panel or
+  // a full-page screen is over it.
+  const covered = screens.covering || nav.covering || panelCovers;
   const pageVisible = usePageVisible();
   usePresence(clientRef, activeId, covered, pageVisible);
   usePruneScrollMemory(scroll, threads);
@@ -136,7 +140,7 @@ export function App() {
     sendWhenUploaded: commands.sendWhenUploaded,
   });
   const compare = useCompareThreads({ wire, store, select });
-  const setThreadUnread = useReadState(wire, activeId, !covered && pageVisible);
+  const { setThreadUnread, seen } = useReadState(wire, activeId, !covered && pageVisible);
   const projectActions = useProjectActions(wire);
   const auth = useProviderAuth(wire);
   const copy = useTranscriptCopy(wire);
@@ -255,6 +259,8 @@ export function App() {
       return;
     }
     screens.leaveAll();
+    // Asked for the thread already open, the panel over it steps aside.
+    if (id === activeId && panelCovers) panel.close();
     select(id);
   };
   const openAgent = useCallback(
@@ -615,6 +621,7 @@ export function App() {
             backDismiss={!!activeId || !!nav.creating || pageOpen}
             agents={agents}
             activeAgentId={activeAgentId}
+            seen={seen}
             pageOpen={pageOpen}
             onOpenAgentRow={openAgentRow}
             onOpenAgent={openAgent}

@@ -42,7 +42,7 @@ export const AgentRow = memo(function AgentRow({
   agent: Agent;
   /** The agent's live thread, as the list has it; absent with none. */
   thread: ThreadMeta | undefined;
-  /** The agent is on screen: its page, its thread, or what that thread delegated. */
+  /** The agent is open: its page, its thread, or what that thread delegated. */
   active: boolean;
   /** Active and in front of the user, not behind a phone's drawer: nothing
       here is news. */

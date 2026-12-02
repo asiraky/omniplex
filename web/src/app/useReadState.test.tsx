@@ -58,6 +58,17 @@ describe("useReadState: read on open", () => {
     expect(viewed()).toEqual([["mark_thread_viewed", { threadId: "a", seq: 8 }]]);
   });
 
+  it("tells the sidebar how far it has seen as it reports, and forgets on mark unread", async () => {
+    const { hook, threadStore, flush } = setup(false, state("turn", 3));
+    act(() => threadStore.set(state("idle", 7)));
+    expect(hook.result.current.seen).toBeNull();
+    hook.rerender({ onScreen: true });
+    expect(hook.result.current.seen).toEqual({ threadId: "a", seq: 7 });
+    act(() => hook.result.current.setThreadUnread("a", true));
+    await flush();
+    expect(hook.result.current.seen).toBeNull();
+  });
+
   it("stops reporting once the thread goes off screen again", async () => {
     const { hook, threadStore, flush, viewed } = setup(true, state("idle", 2));
     await flush();

@@ -755,6 +755,28 @@ describe("presence", () => {
     expect(sidebarShowing()).toBe(true);
     expect(last()).toEqual([true, ""]);
   });
+
+  it("reports no thread while the phone's panel sheet covers it", async () => {
+    viewport("phone");
+    render(<App />);
+    await act(async () => {
+      events.onProjects([project]);
+      events.onHarnesses([harness]);
+      events.onThreads([thread("a")]);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Thread a"));
+      events.onState("a", state("a", "default"));
+    });
+    expect(last()).toEqual([true, "a"]);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More thread actions" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open panel" }));
+    expect(last()).toEqual([true, ""]);
+  });
 });
 
 describe("the empty content column", () => {

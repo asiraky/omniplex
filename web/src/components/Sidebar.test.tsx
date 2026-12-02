@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { loadDeleteThreadDialog } from "./loadDeleteThreadDialog";
 import { Sidebar } from "./Sidebar";
 import { readKeyContext } from "~/app/useKeybindings";
+import type { Seen } from "~/app/useReadState";
 import { useProjectView } from "~/app/useProjectView";
 import { render, viewport } from "~/test/harness";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
@@ -90,6 +91,7 @@ function renderSidebar(over: Partial<Props> = {}) {
     backDismiss: false,
     agents: [] as Agent[],
     activeAgentId: null as string | null,
+    seen: null as Seen | null,
     pageOpen: false,
     onOpenAgentRow: vi.fn(),
     onOpenAgent: vi.fn(),
@@ -142,6 +144,7 @@ function renderLive(threads: ThreadMeta[], over: Partial<Props> = {}) {
     backDismiss: false,
     agents: [] as Agent[],
     activeAgentId: null as string | null,
+    seen: null as Seen | null,
     pageOpen: false,
     onOpenAgentRow: vi.fn(),
     onOpenAgent: vi.fn(),
@@ -1183,6 +1186,19 @@ describe("the open thread's row", () => {
     renderSidebar({ threads: [thread("a", doneUnread), thread("b")], activeId: "a" });
     expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
     expect(within(row()).getByText("Thread a").className).toContain("font-semibold");
+  });
+
+  it("stays quiet in a phone's drawer when the user saw the turn end before opening it", () => {
+    // The read is still on its way: the server's cursor lags what was seen.
+    viewport("phone");
+    renderSidebar({ threads: [thread("a", doneUnread), thread("b")], activeId: "a", seen: { threadId: "a", seq: 9 } });
+    expect(within(row()).queryByLabelText("New since you last looked")).toBeNull();
+  });
+
+  it("announces what landed after the user last saw the thread", () => {
+    viewport("phone");
+    renderSidebar({ threads: [thread("a", doneUnread), thread("b")], activeId: "a", seen: { threadId: "a", seq: 7 } });
+    expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
   });
 
   it("stays quiet on a desktop, where the thread is on screen", () => {
