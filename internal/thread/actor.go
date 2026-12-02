@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -749,7 +750,21 @@ func (a *Actor) WireState(ctx context.Context, maxTop int) (*projection.State, e
 	if err != nil {
 		return nil, err
 	}
-	return v.(*projection.State), nil
+	out := v.(*projection.State)
+	outputActivity(out.Jobs)
+	return out, nil
+}
+
+// outputActivity moves each live job's LastActivityAt up to its output
+// file's last write: a shell's output reaches only its file, so a busy one
+// would otherwise read as quiet. It stats files, so it runs on a copy, off
+// the loop.
+func outputActivity(jobs []projection.Job) {
+	for i, j := range jobs {
+		if !proto.JobDone(j.Status) {
+			jobs[i].LastActivityAt = projection.OutputActivity(j)
+		}
+	}
 }
 
 // workCursors reads the thread's read and ack cursors off its row.
@@ -819,13 +834,7 @@ func (a *Actor) WorkNow(ctx context.Context) (WorkPayload, error) {
 	if out.Jobs == nil {
 		out.Jobs = []projection.Job{}
 	}
-	// A shell's output reaches only its file, so its activity is the
-	// file's; stat it here, off the loop.
-	for i, j := range out.Jobs {
-		if !proto.JobDone(j.Status) {
-			out.Jobs[i].LastActivityAt = projection.OutputActivity(j)
-		}
-	}
+	outputActivity(out.Jobs)
 	return out, nil
 }
 
@@ -1167,9 +1176,12 @@ type JobOutput struct {
 	Replace bool `json:"replace,omitempty"`
 }
 
-// JobOutput reads the job's output file from offset. A job with no output
-// file answers with its tool call's text in one piece (see Replace); one
-// with neither is refused.
+// JobOutput reads the job's output file from offset, or with a negative
+// offset its last -offset bytes (from the start of the file if it is
+// shorter), so a reader can show how a job ended without reading it all.
+// Either way Offset is where the read stopped, ready for the next poll. A
+// job with no output file answers with its tool call's text in one piece
+// (see Replace); one with neither is refused.
 func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobOutput, error) {
 	// Only the job, and the text of its call when it has no file, are
 	// copied out: a poll must not clone a thread of thousands of jobs.
@@ -1209,15 +1221,12 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobO
 		out.Text, out.Replace, out.Done = hit.text, true, proto.JobDone(job.Status)
 		return out, nil
 	}
-	if offset < 0 {
-		offset = 0
-	}
 	f, err := os.Open(job.OutputFile)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// The harness names the file before it writes it; an absent file
 			// is an empty one, not an error.
-			out.Offset, out.Done = offset, proto.JobDone(job.Status)
+			out.Offset, out.Done = max(offset, 0), proto.JobDone(job.Status)
 			return out, nil
 		}
 		return JobOutput{}, err
@@ -1231,6 +1240,10 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobO
 		return JobOutput{}, fmt.Errorf("job %q output is not a regular file", jobID)
 	}
 	out.LastActivityAt = max(out.LastActivityAt, info.ModTime().UnixMilli())
+	tail := offset < 0
+	if tail {
+		offset = max(info.Size()+offset, 0)
+	}
 	if offset > info.Size() {
 		offset = info.Size()
 	}
@@ -1239,7 +1252,14 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobO
 	if err != nil && err != io.EOF {
 		return JobOutput{}, err
 	}
-	out.Text, out.Offset = string(buf[:n]), offset+int64(n)
+	text := buf[:n]
+	if tail {
+		// A tail can start inside a character: drop its broken front.
+		for k := 0; k < utf8.UTFMax-1 && len(text) > 0 && !utf8.RuneStart(text[0]); k++ {
+			text = text[1:]
+		}
+	}
+	out.Text, out.Offset = string(text), offset+int64(n)
 	out.Done = proto.JobDone(job.Status) && out.Offset >= info.Size()
 	return out, nil
 }

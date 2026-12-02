@@ -259,7 +259,7 @@ type Item struct {
 	// still has it whole.
 	Truncated bool `json:"truncated,omitempty"`
 	// ChildrenBefore is how many of this item's child items a wire copy left
-	// out (see WireCopy). Zero on the actor's own state.
+	// out (see WireCopyWindow). Zero on the actor's own state.
 	ChildrenBefore int `json:"childrenBefore,omitempty"`
 
 	// notice
@@ -607,16 +607,13 @@ type State struct {
 
 	Items []Item `json:"items"`
 	// ItemsBefore is how many items were trimmed from the front of Items when
-	// this state was windowed for the wire (see WireCopy). Zero on the actor's
-	// own state and on stored snapshots: only copies sent to a client carry a
-	// window, and the count doubles as the client's cursor for paging older
-	// items back in.
+	// this state was windowed for the wire (see WireCopyWindow). Zero on the
+	// actor's own state and on stored snapshots: only copies sent to a client
+	// carry a window, and the count doubles as the client's cursor for paging
+	// older items back in.
 	ItemsBefore int    `json:"itemsBefore,omitempty"`
 	Turns       []Turn `json:"turns"`
 	Jobs        []Job  `json:"jobs"`
-	// JobsBefore is how many jobs a wire copy left out of Jobs (see
-	// WireCopy). Zero on the actor's own state and on stored snapshots.
-	JobsBefore int `json:"jobsBefore,omitempty"`
 	// HistoryCount is how many finished jobs a windowed wire copy left out of
 	// Jobs (see WireCopyWindow): what the work history pages through. Zero
 	// on the actor's own state and on stored snapshots.
@@ -2270,7 +2267,7 @@ func copyItem(it Item) Item {
 }
 
 // cloneRest deep-copies everything but Items and Jobs, which Clone copies
-// whole and WireCopy windows.
+// whole and WireCopyWindow windows.
 func (s *State) cloneRest() *State {
 	out := *s
 	out.itemIndex = nil

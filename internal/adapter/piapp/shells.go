@@ -12,7 +12,8 @@ import (
 // Pi has no background shells: its bash tool holds the turn until the
 // command exits. A long one is still work worth watching, so a shell call
 // running past shellAfter becomes a shell job on its own call, fed by the
-// tool's streamed output and finished by its result. Pi settles a run only
+// tool's streamed output and finished by its result — completed whatever the
+// exit code, since the agent has already consumed it. Pi settles a run only
 // after its tools end, so the result always comes; a call the turn or the
 // process leaves behind finishes interrupted.
 const shellAfter = 10 * time.Second
@@ -155,8 +156,11 @@ var (
 	piAborted = regexp.MustCompile(`Command aborted\s*$`)
 )
 
-// shellOutcome reads a shell call's result: success is exit 0, a failure
-// carries its code when pi gave one, and an abort is a stop.
+// shellOutcome reads a shell call's result. The command ran in the
+// foreground and the agent has already read how it ended, so a non-zero
+// exit or a timeout is not a failure for anyone to dismiss: the job
+// completes, carrying the exit code when pi gave one (0 for success). An
+// abort is a stop.
 func shellOutcome(isError bool, text string) (string, *int) {
 	if !isError {
 		zero := 0
@@ -164,11 +168,11 @@ func shellOutcome(isError bool, text string) (string, *int) {
 	}
 	if m := piExit.FindStringSubmatch(text); m != nil {
 		if n, err := strconv.Atoi(m[1]); err == nil {
-			return proto.JobFailed, &n
+			return proto.JobCompleted, &n
 		}
 	}
 	if piAborted.MatchString(text) {
 		return proto.JobStopped, nil
 	}
-	return proto.JobFailed, nil
+	return proto.JobCompleted, nil
 }

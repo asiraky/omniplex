@@ -9,40 +9,9 @@ import (
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
-const (
-	// WireFinishedJobs is how many finished jobs a wire copy keeps beyond the
-	// running ones and those the windowed items spawned.
-	WireFinishedJobs = 30
-	// WireChildTail is how many of a still-running parent's child items a
-	// wire copy keeps. A settled parent's children are left out entirely.
-	WireChildTail = 20
-)
-
-// WireCopy returns a copy of s for a client: Items windowed to maxTop
-// top-level items (see windowStart), child items trimmed (see WireChildTail),
-// Jobs windowed, tool Input capped, and each turn's HarnessRef swapped for
-// Rewindable. Only what is kept is copied. maxTop <= 0 keeps every top-level
-// item; the other trims still apply.
-//
-// The jobs kept are the live ones, the last WireFinishedJobs finished, those
-// a kept item spawned — a spawn card in the transcript finds its job by tool
-// call id — and every ancestor of a kept job, so the roster can nest it.
-func (s *State) WireCopy(maxTop int) *State {
-	out := s.wireBase(maxTop)
-	keep := s.jobsSpawnedBy(out.Items)
-	finished := WireFinishedJobs
-	for i := len(s.Jobs) - 1; i >= 0; i-- {
-		if !proto.JobDone(s.Jobs[i].Status) {
-			keep[i] = true
-		} else if finished > 0 {
-			keep[i] = true
-			finished--
-		}
-	}
-	out.Jobs = s.keptJobs(keep)
-	out.JobsBefore = len(s.Jobs) - len(out.Jobs)
-	return out
-}
+// WireChildTail is how many of a still-running parent's child items a wire
+// copy keeps. A settled parent's children are left out entirely.
+const WireChildTail = 20
 
 // wireBase is a wire copy of everything but Jobs: Items windowed to maxTop
 // top-level items, and what is kept for the server alone stripped.
@@ -71,7 +40,7 @@ func (s *State) wireBase(maxTop int) *State {
 }
 
 // WirePage returns the page of at most maxTop top-level items ending before
-// index `before`, child-trimmed and Input-capped like WireCopy, the index the
+// index `before`, child-trimmed and Input-capped like WireCopyWindow, the index the
 // page starts at, and the jobs the page's items spawned (with ancestors).
 // maxTop <= 0 pages in everything before `before`.
 func (s *State) WirePage(before, maxTop int) ([]Item, int, []Job) {

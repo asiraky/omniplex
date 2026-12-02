@@ -141,7 +141,9 @@ func TestQuickShellCallIsNoJob(t *testing.T) {
 
 // A shell call still running at ten seconds becomes a running shell job on
 // that call. Its streamed output moves the job's last activity, and its
-// result finishes it with the exit code pi reports.
+// result finishes it with the exit code pi reports. A failing command is
+// not a failed job: the agent already read the result, so there is nothing
+// for the user to dismiss.
 func TestLongShellCallIsAShellJob(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -151,9 +153,9 @@ func TestLongShellCallIsAShellJob(t *testing.T) {
 		exit   *int
 	}{
 		{"success", false, "tick 1\ntick 2\n", proto.JobCompleted, intp(0)},
-		{"non-zero exit", true, "tick 1\ntick 2\n\n\nCommand exited with code 3", proto.JobFailed, intp(3)},
+		{"non-zero exit", true, "tick 1\ntick 2\n\n\nCommand exited with code 3", proto.JobCompleted, intp(3)},
 		{"aborted", true, "tick 1\n\n\nCommand aborted", proto.JobStopped, nil},
-		{"timed out", true, "tick 1\n\n\nCommand timed out after 30 seconds", proto.JobFailed, nil},
+		{"timed out", true, "tick 1\n\n\nCommand timed out after 30 seconds", proto.JobCompleted, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

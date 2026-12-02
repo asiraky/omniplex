@@ -370,6 +370,65 @@ func TestOwnWork(t *testing.T) {
 	check(0, 0, 0, 0, 0)
 }
 
+// A job the harness hides, and its own housekeeping, are never listed in
+// the work view, so they are never counted either: no running count, no
+// failure to dismiss, nothing in the window, the history or its count.
+func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start proto.JobPayload
+	}{
+		{"hidden", proto.JobPayload{JobID: "x", TaskType: "local_bash", Status: proto.JobRunning, Hidden: true}},
+		{"inert", proto.JobPayload{JobID: "x", TaskType: "plan", Status: proto.JobRunning}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			th := newThread(t)
+			th.apply(proto.JobStarted, tc.start)
+			th.startJob("y", "", "local_agent")
+			th.finishJob("y", proto.JobCompleted)
+			if a, sh, m, f := th.s.OwnWork(0); a+sh+m+f != 0 {
+				t.Fatalf("live: OwnWork = %d,%d,%d,%d, want nothing", a, sh, m, f)
+			}
+			if jobs, _ := th.s.WorkJobs(0, 0); !reflect.DeepEqual(jobIDs(jobs), []string{"y"}) {
+				t.Fatalf("live: WorkJobs = %v, want y alone", jobIDs(jobs))
+			}
+
+			th.finishJob("x", proto.JobFailed)
+			for _, s := range []*State{th.s, roundTrip(t, th.s)} {
+				if a, sh, m, f := s.OwnWork(0); a+sh+m+f != 0 {
+					t.Fatalf("failed: OwnWork = %d,%d,%d,%d, want nothing", a, sh, m, f)
+				}
+				jobs, history := s.WorkJobs(0, 0)
+				if !reflect.DeepEqual(jobIDs(jobs), []string{"y"}) || history != 0 {
+					t.Fatalf("failed: WorkJobs = %v history %d, want y and 0", jobIDs(jobs), history)
+				}
+				if _, history := s.WorkJobs(th.seq, th.seq); history != 1 {
+					t.Fatalf("failed, viewed: history = %d, want 1 (y)", history)
+				}
+				if w := s.WireCopyWindow(0, WireWindow{LastViewedSeq: th.seq, WorkAckSeq: 0}); len(w.Jobs) != 0 || w.HistoryCount != 1 {
+					t.Fatalf("failed: window = %v history %d, want none and 1", jobIDs(w.Jobs), w.HistoryCount)
+				}
+				turns, _ := s.WorkHistory(0, 0)
+				if len(turns) != 1 || !reflect.DeepEqual(jobIDs(turns[0].Jobs), []string{"y"}) {
+					t.Fatalf("failed: history = %+v, want y alone", turns)
+				}
+			}
+		})
+	}
+
+	// Hidden on a later row takes back a failure already counted.
+	th := newThread(t)
+	th.startJob("x", "", "local_bash")
+	th.finishJob("x", proto.JobFailed)
+	if _, _, _, f := th.s.OwnWork(0); f != 1 {
+		t.Fatalf("failed = %d, want 1", f)
+	}
+	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "x", Hidden: true})
+	if _, _, _, f := th.s.OwnWork(0); f != 0 {
+		t.Fatalf("failed after hidden = %d, want 0", f)
+	}
+}
+
 // The snapshot's work window holds live jobs, failures not yet dismissed,
 // the newest jobs finished since the thread was last viewed, the jobs the
 // transcript window spawned, and their ancestors. Everything else finished
@@ -412,8 +471,8 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 	if w.HistoryCount != 3 {
 		t.Fatalf("historyCount = %d, want 3 (old, old-shell, old-fail)", w.HistoryCount)
 	}
-	if w.JobsBefore != 0 || w.SnapshotVersion != 0 {
-		t.Fatalf("jobsBefore = %d, snapshotVersion = %d, want both unset", w.JobsBefore, w.SnapshotVersion)
+	if w.SnapshotVersion != 0 {
+		t.Fatalf("snapshotVersion = %d, want unset", w.SnapshotVersion)
 	}
 
 	// GET …/work has no transcript window: only the work rules and the

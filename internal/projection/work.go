@@ -33,8 +33,15 @@ func (s *State) indexJobs() {
 	}
 }
 
-// trackJob files the job at position i in the live set and the failed list
-// as its status now says. Idempotent; the indexes must be built.
+// listed: the job belongs in the thread's work — its counts, its window and
+// its history. A job the harness hides, or its own housekeeping (a plan, a
+// dream), is never listed, so it is never counted either. Mirrored in
+// web/src/lib/work.ts.
+func listed(j *Job) bool { return !j.Hidden && j.Kind != proto.JobInert }
+
+// trackJob files the job at position i in the live set and, if it is listed,
+// the failed list, as its status now says. Idempotent; the indexes must be
+// built.
 func (s *State) trackJob(i int) {
 	j := &s.Jobs[i]
 	if proto.JobDone(j.Status) {
@@ -43,7 +50,7 @@ func (s *State) trackJob(i int) {
 		s.liveJobs[i] = struct{}{}
 	}
 	var want int64
-	if j.Status == proto.JobFailed {
+	if j.Status == proto.JobFailed && listed(j) {
 		want = j.FinishedSeq
 	}
 	had, filed := s.failedAt[i]
@@ -147,13 +154,28 @@ func (s *State) askingJob(call string) string {
 
 // OwnWork is the thread's own running work by kind — never its children's —
 // and how many of its jobs failed after workAckSeq, the failures the user has
-// not dismissed. Interrupted and stopped jobs are not failures. It reads the
-// live set and the failed list, never the roster, so it is cheap on every
-// event of a thread with thousands of jobs.
+// not dismissed. Interrupted and stopped jobs are not failures. Only listed
+// jobs count: what is counted is what the work view shows. It reads the live
+// set and the failed list, never the roster, so it is cheap on every event of
+// a thread with thousands of jobs.
 func (s *State) OwnWork(workAckSeq int64) (agents, shells, monitors, failed int) {
-	c := s.LiveJobs()
+	s.indexJobs()
+	for i := range s.liveJobs {
+		j := &s.Jobs[i]
+		if !listed(j) {
+			continue
+		}
+		switch j.Kind {
+		case proto.JobAgent:
+			agents++
+		case proto.JobShell:
+			shells++
+		case proto.JobMonitor:
+			monitors++
+		}
+	}
 	k := sort.Search(len(s.failedJobs), func(k int) bool { return s.failedJobs[k].seq > workAckSeq })
-	return c.Agents, c.Shells, c.Monitors, len(s.failedJobs) - k
+	return agents, shells, monitors, len(s.failedJobs) - k
 }
 
 // WireWindow is what a client's view of the thread's work is measured
@@ -164,12 +186,18 @@ type WireWindow struct {
 	WorkAckSeq    int64
 }
 
-// WireCopyWindow is WireCopy with the work window in place of the last
-// WireFinishedJobs finished jobs: Jobs holds the live jobs, the failures
+// WireCopyWindow returns a copy of s for a client: Items windowed to maxTop
+// top-level items (see windowStart), child items trimmed (see WireChildTail),
+// tool Input capped, and each turn's HarnessRef swapped for Rewindable. Only
+// what is kept is copied. maxTop <= 0 keeps every top-level item; the other
+// trims still apply.
+//
+// Jobs is the work window: the live jobs, the failures
 // after w.WorkAckSeq, the newest WorkSinceViewed others finished after
 // w.LastViewedSeq, the jobs a kept item spawned, and every ancestor of
-// those. A finished shell is never sent otherwise. HistoryCount is how many
-// finished jobs were left out; JobsBefore is not set.
+// those. A finished shell is never sent otherwise. Only listed jobs count
+// toward the window; HistoryCount is how many listed finished jobs were left
+// out.
 func (s *State) WireCopyWindow(maxTop int, w WireWindow) *State {
 	out := s.wireBase(maxTop)
 	keep := s.jobsSpawnedBy(out.Items)
@@ -189,12 +217,14 @@ func (s *State) WorkJobs(lastViewedSeq, workAckSeq int64) (jobs []Job, historyCo
 	return jobs, s.leftOut(keep)
 }
 
-// markWork marks, by position, the jobs a work window holds (see
+// markWork marks, by position, the listed jobs a work window holds (see
 // WireCopyWindow).
 func (s *State) markWork(keep []bool, w WireWindow) {
 	s.indexJobs()
 	for i := range s.liveJobs {
-		keep[i] = true
+		if listed(&s.Jobs[i]) {
+			keep[i] = true
+		}
 	}
 	k := sort.Search(len(s.failedJobs), func(k int) bool { return s.failedJobs[k].seq > w.WorkAckSeq })
 	for _, f := range s.failedJobs[k:] {
@@ -203,7 +233,7 @@ func (s *State) markWork(keep []bool, w WireWindow) {
 	var since []int
 	for i := range s.Jobs {
 		j := &s.Jobs[i]
-		if proto.JobDone(j.Status) && j.FinishedSeq > w.LastViewedSeq &&
+		if listed(j) && proto.JobDone(j.Status) && j.FinishedSeq > w.LastViewedSeq &&
 			!(j.Status == proto.JobFailed && j.FinishedSeq > w.WorkAckSeq) {
 			since = append(since, i)
 		}
@@ -217,11 +247,11 @@ func (s *State) markWork(keep []bool, w WireWindow) {
 	}
 }
 
-// leftOut counts the finished jobs keep does not mark.
+// leftOut counts the listed finished jobs keep does not mark.
 func (s *State) leftOut(keep []bool) int {
 	n := 0
 	for i := range s.Jobs {
-		if !keep[i] && proto.JobDone(s.Jobs[i].Status) {
+		if !keep[i] && listed(&s.Jobs[i]) && proto.JobDone(s.Jobs[i].Status) {
 			n++
 		}
 	}
@@ -237,7 +267,7 @@ type WorkTurn struct {
 	Jobs    []Job  `json:"jobs"`
 }
 
-// WorkHistory pages back through the thread's finished jobs, newest finish
+// WorkHistory pages back through the thread's listed finished jobs, newest finish
 // first: at most limit (WorkHistoryPage if limit <= 0) of those finished
 // before seq `before` (0 for the newest), grouped by the turn that started
 // them in order of each turn's newest job. nextBefore is the cursor for the
@@ -250,7 +280,7 @@ func (s *State) WorkHistory(before int64, limit int) (turns []WorkTurn, nextBefo
 	var done []int
 	for i := range s.Jobs {
 		j := &s.Jobs[i]
-		if proto.JobDone(j.Status) && j.FinishedSeq > 0 && (before <= 0 || j.FinishedSeq < before) {
+		if listed(j) && proto.JobDone(j.Status) && j.FinishedSeq > 0 && (before <= 0 || j.FinishedSeq < before) {
 			done = append(done, i)
 		}
 	}
