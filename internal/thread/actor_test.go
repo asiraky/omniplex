@@ -188,6 +188,7 @@ func TestCancelProcesslessInterruptedTurn(t *testing.T) {
 }
 
 func TestHarnessActivationDoesNotBlockUnrelatedView(t *testing.T) {
+	failIfHung(t, 30*time.Second)
 	st, err := store.Open(filepath.Join(t.TempDir(), "activation-lock.db"))
 	if err != nil {
 		t.Fatal(err)

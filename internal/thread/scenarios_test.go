@@ -307,7 +307,8 @@ func TestAttachingToACheckoutBeingCleanedUpIsRefused(t *testing.T) {
 // A message sent while the agent is starting waits for it, then runs. The
 // start holds the thread's actor, so the prompt cannot be answered until the
 // agent is up; it must not be lost or left behind once it is. The message
-// sent while the workspace itself is still being prepared is queued instead:
+// sent before the start begins is queued instead and runs once the agent is
+// up: TestFirstMessageRunsWhenProvisioningFinishes and
 // TestFirstTurnRunsInAProvisionedWorkspace.
 func TestAMessageSentWhileTheAgentStartsRunsOnceItHas(t *testing.T) {
 	failIfHung(t, 30*time.Second)
