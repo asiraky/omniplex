@@ -85,4 +85,43 @@ describe("the agents card", () => {
       vi.useRealTimers();
     }
   });
+
+  const rows = () => screen.getAllByRole("listitem").map((li) => li.textContent);
+
+  it("is one line an agent once the turn goes on without them, live or ended", () => {
+    const now = Date.now();
+    const state: ThreadState = {
+      ...emptyState("s1"),
+      jobs: [
+        job({ id: "j1", toolCallId: "a", name: "Live", activity: "Reading rows.ts", startedAt: now }),
+        job({ id: "j2", toolCallId: "b", name: "Done", status: "completed", startedAt: now - 130_000, finishedAt: now }),
+        job({ id: "j3", toolCallId: "c", name: "Broke", status: "failed", error: "rate limited\nat x" }),
+        job({ id: "j4", toolCallId: "d", name: "Cut", status: "stopped" }),
+      ],
+    };
+    const done = { status: "completed" as const };
+    mount(state, <JobsCard items={[spawn("a", done), spawn("b", done), spawn("c", done), spawn("d", done)]} />);
+    expect(rows()).toEqual(["Liverunning", "Donedone · 2m 10s", "Brokefailed · rate limited", "Cutstopped"]);
+  });
+
+  it("is one line for an agent sent to the background whose call has not returned", () => {
+    const state: ThreadState = {
+      ...emptyState("s1"),
+      jobs: [job({ id: "j1", toolCallId: "a", name: "Away", backgrounded: true, activity: "Reading" })],
+    };
+    mount(state, <JobsCard items={[spawn("a")]} />);
+    expect(rows()).toEqual(["Awayrunning"]);
+  });
+
+  it("stays a card while the turn waits on one, and settles to lines when its call returns", () => {
+    const state: ThreadState = {
+      ...emptyState("s1"),
+      jobs: [job({ id: "j1", toolCallId: "a", name: "Explore", activity: "Reading rows.ts" })],
+    };
+    const view = mount(state, <JobsCard items={[spawn("a"), spawn("b", { status: "completed" })]} />);
+    expect(screen.getByText("Reading rows.ts")).toBeTruthy();
+    view.unmount();
+    mount(state, <JobsCard items={[spawn("a", { status: "completed" }), spawn("b", { status: "completed" })]} />);
+    expect(screen.queryByText("Reading rows.ts")).toBeNull();
+  });
 });

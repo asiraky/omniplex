@@ -1,11 +1,14 @@
-// What a transcript work row says: a background shell or monitor, or a thread
-// the turn delegated, as a name, a line under it and a dot. Live, the line is
-// what the work is doing; ended, it settles to how it went ("failed · exit 1 ·
-// 2m 10s", "passed · 18s", "done"), which is what the transcript keeps for
-// good. Pure, so the copy and the ordering are tested without rendering.
+// What a transcript work row says: a subagent, a background shell or monitor,
+// or a thread the turn delegated, as a name, a state and a dot. Live, the state
+// is a word that does not tick: what the work is doing and for how long is the
+// strip's and the Work panel's to say. Ended, it settles to how it went
+// ("failed · exit 1 · 2m 10s", "passed · 18s", "done"), which is what the
+// transcript keeps for good. Pure, so the copy and the ordering are tested
+// without rendering.
 
 import { createContext } from "react";
 
+import { jobDone, jobLabel } from "~/lib/jobs";
 import { jobState } from "~/lib/work";
 import type { Item, Job, ThreadMeta } from "~/protocol";
 import { formatDuration } from "~/rows";
@@ -17,23 +20,17 @@ import { descendants, needsYou, type ThreadTree } from "~/threadTree";
 export type WorkDot = "running" | "watching" | "quiet" | "waiting" | "failed" | "done" | "stopped";
 
 export interface WorkLine {
-  /** Line one: the command, the monitor, the thread's title. */
+  /** The task, the command, the monitor, the thread's title. */
   name: string;
-  /** Line two: what it is doing, or how it ended. */
+  /** Its state, or how it ended. */
   detail: string;
   dot: WorkDot;
-  /** When it started, for a clock that runs while it does. */
-  since?: number;
-  /** How long it ran, once it ended and both ends are known. */
-  ranFor?: number;
 }
 
 /** The thread list as a tree, for the delegate card to find the threads its
     calls started. Absent where nothing provides it: the rows then say what
     the calls alone know. */
 export const ThreadTreeContext = createContext<ThreadTree | null>(null);
-
-const NO_PENDING: ReadonlySet<string> = new Set();
 
 function inputField(item: Item, key: string): string | undefined {
   const v = (item.input as Record<string, unknown> | undefined)?.[key];
@@ -78,43 +75,91 @@ export function shortDuration(ms: number): string {
   return `${Math.floor(m / 60)}h`;
 }
 
+function took(job: Job): string {
+  return job.startedAt !== undefined && job.finishedAt !== undefined && job.finishedAt >= job.startedAt
+    ? ` · ${formatDuration(job.finishedAt - job.startedAt)}`
+    : "";
+}
+
+/** What a job says of itself, once the thread holds it. */
+function jobLine(
+  job: Job,
+  now: number,
+  pending: ReadonlySet<string>,
+  say: { running: string; live: WorkDot; done: string; failed: string },
+): Pick<WorkLine, "detail" | "dot"> {
+  switch (jobState(job, now, pending)) {
+    case "running":
+      return { detail: say.running, dot: say.live };
+    case "quiet":
+      return { detail: `quiet ${shortDuration(now - (job.lastActivityAt ?? job.startedAt ?? now))}`, dot: "quiet" };
+    case "waiting":
+      return { detail: "waiting on you", dot: "waiting" };
+    case "done":
+      return { detail: `${say.done}${took(job)}`, dot: "done" };
+    case "failed":
+      return { detail: say.failed, dot: "failed" };
+    case "stopped":
+      return { detail: `stopped${took(job)}`, dot: "stopped" };
+    case "interrupted":
+      return { detail: "interrupted by restart", dot: "stopped" };
+  }
+}
+
 /**
  * A background shell or monitor at `now` (unix ms), from its job when the
- * thread holds it, else from the call that started it.
+ * thread holds it, else from the call that started it. `pending`: the jobs
+ * with a request waiting.
  */
-export function shellLine(item: Item, job: Job | undefined, kind: "shell" | "monitor", now: number): WorkLine {
+export function shellLine(
+  item: Item,
+  job: Job | undefined,
+  kind: "shell" | "monitor",
+  now: number,
+  pending: ReadonlySet<string>,
+): WorkLine {
   const name =
     kind === "shell"
       ? item.title || job?.name || "shell"
       : job?.name || inputField(item, "description") || inputField(item, "command") || "monitor";
   if (!job) return { name, ...callOnly(item) };
-  const ranFor =
-    job.startedAt !== undefined && job.finishedAt !== undefined && job.finishedAt >= job.startedAt
-      ? job.finishedAt - job.startedAt
-      : undefined;
-  const took = ranFor !== undefined ? ` · ${formatDuration(ranFor)}` : "";
-  const line = (detail: string, dot: WorkDot): WorkLine => ({ name, detail, dot, ranFor });
-  switch (jobState(job, now, NO_PENDING)) {
-    case "running":
-      return { name, detail: job.activity || (kind === "monitor" ? "watching" : "running"), dot: "watching", since: job.startedAt };
-    case "quiet":
-      return {
-        name,
-        detail: `quiet ${shortDuration(now - (job.lastActivityAt ?? job.startedAt ?? now))}`,
-        dot: "quiet",
-        since: job.startedAt,
-      };
-    case "waiting":
-      return { name, detail: "waiting on you", dot: "waiting", since: job.startedAt };
-    case "done":
-      return line(`${kind === "shell" ? "passed" : "done"}${took}`, "done");
-    case "failed":
-      return line(`failed${job.exitCode !== undefined ? ` · exit ${job.exitCode}` : ""}${took}`, "failed");
-    case "stopped":
-      return line(`stopped${took}`, "stopped");
-    case "interrupted":
-      return line("interrupted by restart", "stopped");
+  return {
+    name,
+    ...jobLine(job, now, pending, {
+      running: kind === "monitor" ? "watching" : "running",
+      live: "watching",
+      done: kind === "shell" ? "passed" : "done",
+      failed: `failed${job.exitCode !== undefined ? ` · exit ${job.exitCode}` : ""}${took(job)}`,
+    }),
+  };
+}
+
+/** A subagent, the same way. Its spawn can outlive or predate its job: with
+    none, the call's own status is all there is. */
+export function agentLine(item: Item, job: Job | undefined, now: number, pending: ReadonlySet<string>): WorkLine {
+  if (!job) {
+    const name = item.title || "agent";
+    return { name, ...(item.status === "completed" ? { detail: "done", dot: "done" } : callOnly(item)) };
   }
+  const why = firstLine(job.error ?? "");
+  return {
+    name: jobLabel(job),
+    ...jobLine(job, now, pending, {
+      running: "running",
+      live: "running",
+      done: "done",
+      failed: `failed${why ? ` · ${why}` : took(job)}`,
+    }),
+  };
+}
+
+/**
+ * Whether the turn is stopped on this subagent: its call has not returned, and
+ * nothing says it went on in the background.
+ */
+export function blocksTurn(item: Item, job: Job | undefined): boolean {
+  if (item.status !== "in_progress" && item.status !== "pending") return false;
+  return !job || (!job.backgrounded && !jobDone(job.status));
 }
 
 /** The thread a delegate_task call started, read off its result: "Started
@@ -144,22 +189,20 @@ export function delegateLine(item: Item, tree: ThreadTree | null): DelegateLine 
   return { name, threadId, ...childState(t, tree!) };
 }
 
-function childState(t: ThreadMeta, tree: ThreadTree): Pick<WorkLine, "detail" | "dot" | "since"> {
+function childState(t: ThreadMeta, tree: ThreadTree): Pick<WorkLine, "detail" | "dot"> {
   if (waitsOnUser(t))
     return {
       detail: t.attention === "needs_permission" ? "needs approval" : "needs an answer",
       dot: "waiting",
-      since: t.createdAt,
     };
   if (needsYou(t)) return { detail: t.attention === "failed" ? "workspace failed" : "failed", dot: "failed" };
   if (t.attention === "closed") return { detail: "closed", dot: "stopped" };
-  if (busy(t) || (t.work?.a ?? 0) > 0) return { detail: "working", dot: "running", since: t.createdAt };
+  if (busy(t) || (t.work?.a ?? 0) > 0) return { detail: "working", dot: "running" };
   const under = descendants(tree, t.id).filter(({ thread }) => busy(thread) || (thread.work?.a ?? 0) > 0).length;
   if (under > 0 || (t.awaiting ?? 0) > 0)
     return {
       detail: `waiting on ${plural(Math.max(under, t.awaiting ?? 0), "thread", "threads")}`,
       dot: "running",
-      since: t.createdAt,
     };
   return { detail: "done", dot: "done" };
 }

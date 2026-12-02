@@ -9,6 +9,7 @@ import type { Item, Job, ThreadMeta, ThreadState } from "~/protocol";
 import { render } from "~/test/harness";
 import { threadTree } from "~/threadTree";
 
+import { FindRevealProvider } from "./findReveal";
 import { WorkCard } from "./WorkCard";
 import { ThreadTreeContext } from "./workLine";
 
@@ -36,7 +37,9 @@ describe("a background shell's card", () => {
       </ThreadStoreContext.Provider>,
     );
     expect(screen.getByText("cmd a")).toBeTruthy();
-    expect(screen.getByText("ok pkg/a")).toBeTruthy();
+    expect(screen.getByText("running")).toBeTruthy();
+    // What it is doing ticks in the strip, not here.
+    expect(screen.queryByText("ok pkg/a")).toBeNull();
 
     act(() =>
       store.set(
@@ -53,7 +56,21 @@ describe("a background shell's card", () => {
       ),
     );
     expect(screen.getByText("failed · exit 1 · 2m 10s")).toBeTruthy();
-    expect(screen.queryByText("ok pkg/a")).toBeNull();
+    expect(screen.queryByText("running")).toBeNull();
+  });
+
+  it("says a shell with a request waiting waits on you", () => {
+    render(
+      <ThreadStoreContext.Provider
+        value={createThreadStore({
+          ...state([job({ id: "j1", toolCallId: "a", startedAt: Date.now() })]),
+          pendingPermissions: [{ requestId: "r1", jobId: "j1" } as ThreadState["pendingPermissions"][number]],
+        })}
+      >
+        <WorkCard work="shell" items={[shellCall("a")]} />
+      </ThreadStoreContext.Provider>,
+    );
+    expect(screen.getByText("waiting on you")).toBeTruthy();
   });
 
   it("reads a passed shell as passed, with how long it took", () => {
@@ -154,6 +171,20 @@ describe("the delegated threads card", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "+2 more · 1 running, 1 done" }));
     expect(names()).toEqual(["#d, needs approval", "#c, failed", "#b, working", "#e, working", "#a, done"]);
+  });
+
+  it("opens the fold when a jump lands on a row in it", () => {
+    const ids = ["a", "b", "c", "d"];
+    render(
+      <ThreadStoreContext.Provider value={createThreadStore(state([]))}>
+        <FindRevealProvider value={{ id: "d" }}>
+          <ThreadTreeContext.Provider value={threadTree(ids.map((id) => child(id)))}>
+            <WorkCard work="delegate" items={ids.map((id) => delegateCall(id, id))} />
+          </ThreadTreeContext.Provider>
+        </FindRevealProvider>
+      </ThreadStoreContext.Provider>,
+    );
+    expect(document.querySelector('[data-item-id="d"]')).toBeTruthy();
   });
 
   it("opens the child thread a row stands for", () => {

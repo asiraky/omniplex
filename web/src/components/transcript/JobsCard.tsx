@@ -11,11 +11,15 @@ import { PROVIDER_LOGOS } from "~/lib/providerLogos";
 import { cn } from "~/lib/utils";
 import type { Item, Job, ThreadState } from "~/protocol";
 
-// A batch of subagents, as one card that stays in the transcript: unlike a
-// tool call, a spawned agent keeps running after the turn that started it, so
-// the card reads from the live job rather than the tool item where it can.
-// Each agent is its own row and its own tap target: it opens the jobs panel on
-// that agent.
+import { agentLine, blocksTurn } from "./workLine";
+import { useLiveNow, usePendingJobs, WorkRowLine, WorkRows } from "./WorkRows";
+
+// A batch of subagents. While the turn is stopped on one of them, a card: it is
+// what the turn is doing, and the transcript has nothing under it yet. Otherwise
+// one line each, as all background work is: a spawned agent keeps running after
+// the turn that started it, so the line reads from the live job rather than the
+// tool item where it can. Each agent is its own tap target: it opens the Work
+// panel on that agent.
 //
 // It selects its own agents' jobs from the store, one per item, rather than
 // being handed the thread's: jobs tick far more often than anything else in
@@ -35,6 +39,23 @@ export function JobsCard({
   );
   const jobs = useThread(useThreadStore(), jobsOf, shallow);
   const harness = useThread(useThreadStore(), harnessOf);
+  const pending = usePendingJobs();
+  const now = useLiveNow(jobs.some((j) => j && !jobDone(j.status)));
+  if (!items.some((item, i) => blocksTurn(item, jobs[i]))) {
+    return (
+      <WorkRows>
+        {items.map((item, i) => (
+          <WorkRowLine
+            key={item.id}
+            item={item}
+            line={agentLine(item, jobs[i], now, pending)}
+            kind="agent"
+            onOpen={onOpen && (() => onOpen(jobs[i]?.id))}
+          />
+        ))}
+      </WorkRows>
+    );
+  }
   const rows = items.map((item, i) => ({
     item,
     job: jobs[i],
@@ -181,7 +202,7 @@ const AgentRow = memo(function AgentRow({
   const since =
     job && (!jobDone(job.status) || job.finishedAt) ? job.startedAt : undefined;
   return (
-    <li>
+    <li data-item-id={item.id}>
       <button
         type="button"
         onClick={() => onOpen?.(job?.id)}
