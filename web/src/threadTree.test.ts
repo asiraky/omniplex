@@ -95,6 +95,13 @@ describe("rowMarks", () => {
     expect([...rowMarks(seen, null).childNeedsYou]).toEqual([]);
   });
 
+  it("marks a row whose delegated thread asked for the user, even while it works, until that is read", () => {
+    const asking = { parentId: "p", attention: "working" as const, askSeq: 5, lastViewedSeq: 2 };
+    expect([...rowMarks(threadTree([t("p"), t("c", asking)]), null).childNeedsYou]).toEqual(["p"]);
+    const seen = threadTree([t("p"), t("c", { ...asking, lastViewedSeq: 5 })]);
+    expect([...rowMarks(seen, null).childNeedsYou]).toEqual([]);
+  });
+
   it("marks a row whose delegated thread still works; one waiting on the user is not working", () => {
     expect([...rowMarks(tree, null).childBusy]).toEqual(["q"]);
     const both = threadTree([t("p"), t("c", { parentId: "p", attention: "working" }), t("d", { parentId: "p", attention: "needs_answer" })]);

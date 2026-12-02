@@ -85,15 +85,17 @@ export function descendants(tree: ThreadTree, id: string): Descendant[] {
 }
 
 /**
- * The thread is waiting on a person: a permission request, a question, or a
- * failure (its last turn, or its workspace). A busy thread whose last turn
- * failed has already moved on from it, a closed one is a transcript that
- * nobody can answer, and a failure counts once, until someone reads it
+ * The thread is waiting on a person: a permission request, a question, an
+ * explicit `notify` (`askSeq`) until someone reads it, or a failure (its last
+ * turn, or its workspace). A busy thread whose last turn failed has already
+ * moved on from it, a closed one is a transcript that nobody can answer, and
+ * a failure counts once, until someone reads it
  * (`failSeq`), not on every turn of the same episode.
  */
 export function needsYou(t: ThreadMeta): boolean {
   if (waitsOnUser(t)) return true;
   if (t.attention === "failed") return true;
+  if (signalUnread(t, t.askSeq)) return true;
   return (
     !!t.turnFailed && !busy(t) && t.attention !== "closed" && signalUnread(t, t.failSeq)
   );
