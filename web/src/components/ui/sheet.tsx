@@ -4,6 +4,7 @@ import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { useBackDismiss } from "~/lib/history"
 import { escapeUnlessComposing } from "~/lib/ime"
+import { keepOpenForToasts } from "~/lib/toastLayer"
 import { cn } from "~/lib/utils"
 
 function Sheet({
@@ -57,6 +58,7 @@ function SheetContent({
   side = "right",
   showCloseButton = true,
   onEscapeKeyDown,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
@@ -81,6 +83,7 @@ function SheetContent({
         )}
         {...props}
         onEscapeKeyDown={escapeUnlessComposing(onEscapeKeyDown)}
+        onInteractOutside={keepOpenForToasts(onInteractOutside)}
       >
         {children}
         {showCloseButton && (
