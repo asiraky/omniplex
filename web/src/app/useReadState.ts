@@ -32,11 +32,19 @@ export function caughtUp(seen: Seen | null, threadId: string, headSeq: number) {
  */
 export function useReadState(wire: Wire, activeId: string | null, onScreen: boolean) {
   const { clientRef, threadStore, threads } = wire;
+  const online = wire.status === "online";
   // Read-on-open. The report carries the seq this page holds, not the
   // server's head: events landing mid-report stay unread. Gated on the phase:
   // while a turn streams, every event bumps seq, and re-reporting each one
   // would chatter on exactly the connections we care about. The turn
   // finishing flips the phase and sends one report for the whole turn.
+  //
+  // A report counts as sent from the moment it goes out, so a slow ack never
+  // doubles it. One that fails is forgotten again and goes out on the next
+  // chance: the socket coming back, a frame, or the thread coming on screen.
+  // The client already resends in-flight commands across a reconnect, so a
+  // failure here means it gave up on one (the socket stayed dead past its
+  // deadline) or the server refused it.
   const viewedReported = useRef<Record<string, number>>({});
   const [seen, setSeen] = useState<Seen | null>(null);
   // One chain of read-state commands per thread. The server runs each
@@ -47,9 +55,11 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
   const readStateQueue = useRef<Record<string, Promise<unknown>>>({});
   const sendReadState = useCallback(
     (threadId: string, command: string, args: object) => {
-      const next = (readStateQueue.current[threadId] ?? Promise.resolve()).then(() =>
-        clientRef.current?.command(command, args),
-      );
+      const next = (readStateQueue.current[threadId] ?? Promise.resolve()).then(() => {
+        const client = clientRef.current;
+        if (!client) throw new Error("Not connected.");
+        return client.command(command, args);
+      });
       // Swallowed here so the chain survives a failure; callers hang their own
       // error handling off the returned promise.
       readStateQueue.current[threadId] = next.catch(() => {});
@@ -67,19 +77,22 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
       if (!state || state.threadId !== activeId) return;
       if (state.phase === "turn" || state.phase === "provisioning" || state.phase === "cleaning")
         return;
-      if (state.seq <= (viewedReported.current[state.threadId] ?? 0)) return;
-      viewedReported.current[state.threadId] = state.seq;
-      setSeen({ threadId: state.threadId, seq: state.seq });
-      sendReadState(state.threadId, "mark_thread_viewed", {
-        threadId: state.threadId,
-        seq: state.seq,
-      }).catch(() => {
-        // Nothing to tell the user: the dot clears next time this succeeds.
+      const { threadId, seq } = state;
+      if (seq <= (viewedReported.current[threadId] ?? 0)) return;
+      viewedReported.current[threadId] = seq;
+      setSeen({ threadId, seq });
+      sendReadState(threadId, "mark_thread_viewed", { threadId, seq }).catch(() => {
+        // Nothing to tell the user: the dot clears when the retry lands. Only
+        // this report is forgotten: a later one already covers it, and a mark
+        // unread since has cleared the slot itself.
+        if (viewedReported.current[threadId] === seq) delete viewedReported.current[threadId];
       });
     };
     report();
     return threadStore.subscribe(report);
-  }, [activeId, onScreen, threadStore, sendReadState]);
+    // `online` is here for the rerun alone: a report that failed while the
+    // socket was down goes out again as soon as it is back.
+  }, [activeId, onScreen, online, threadStore, sendReadState]);
 
   // The explicit flag back the other way, from the row's context menu.
   // Fire-and-forget like the label mutations: the threads broadcast is the
