@@ -159,9 +159,20 @@ func TestStallWatchRetriesAFailedKill(t *testing.T) {
 	}
 }
 
+// needCgroups skips a test where the machine does not let it make cgroups.
+func needCgroups(t *testing.T) {
+	t.Helper()
+	g, ok := attachCgroup(exec.Command("true"), "probe")
+	if !ok {
+		t.Skip("cgroup v2 not writable here")
+	}
+	_ = os.Remove(g.(*cgroupGroup).dir)
+}
+
 // The kernel would take the small process here: like one of Chrome's helpers,
 // it has volunteered to be killed first. The one holding the memory must go.
 func TestKillLargestGoesByMemoryNotOOMScore(t *testing.T) {
+	needCgroups(t)
 	small, smallDir := startHog(t, 20)
 	big, bigDir := startHog(t, 120)
 	adj := filepath.Join("/proc", strconv.Itoa(small.Process.Pid), "oom_score_adj")
@@ -222,7 +233,8 @@ func TestAttachHidesTreesFromOomd(t *testing.T) {
 // A process that holds next to nothing is left alone, however stalled things
 // are: killing it frees nothing, and it may be a harness.
 func TestKillLargestLeavesSmallProcessesAlone(t *testing.T) {
-	const limit = 4 << 30 // worthKilling of it is about 20 MiB
+	needCgroups(t)
+	const limit = 1 << 30 // worthKilling of it is about 20 MiB
 	for _, c := range []struct {
 		mb   int
 		kill bool

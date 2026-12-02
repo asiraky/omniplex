@@ -280,7 +280,7 @@ func startHog(t *testing.T, mb int) (*exec.Cmd, string) {
 	}
 	g, ok := attachCgroup(cmd, "hog")
 	if !ok {
-		t.Skip("cgroup v2 not writable here")
+		t.Fatal("attach failed")
 	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

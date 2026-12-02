@@ -30,10 +30,10 @@ const (
 	// 10s, so this gets two or three kills in before it acts.
 	stallTicks = 2
 	// worthKilling is the part of the cap, as 1/worthKilling, a process must
-	// hold to be killed. Less frees too little to end a stall: with the pool
-	// full of shared or file memory, the largest process can be an idle
-	// harness of a few megabytes.
-	worthKilling = 200
+	// hold to be killed. Less frees too little to end a stall, and is the size
+	// of a harness: they hold 150 to 225 MiB, and 1/50 of a 43 GiB pool is
+	// 880. A pool full of nothing but small processes is left to the kernel.
+	worthKilling = 50
 )
 
 type stallWatch struct {
