@@ -44,7 +44,7 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
   // chance: the socket coming back, a frame, or the thread coming on screen.
   // The client already resends in-flight commands across a reconnect, so a
   // failure here means it gave up on one (the socket stayed dead past its
-  // deadline) or the server refused it.
+  // deadline), the server refused it, or there was no client to send it.
   const viewedReported = useRef<Record<string, number>>({});
   // Threads whose last report failed and has not gone out again.
   const lost = useRef(new Set<string>());
@@ -69,9 +69,6 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
     },
     [clientRef],
   );
-  // It watches every frame, seq included, so it subscribes to the store rather
-  // than selecting from it: a selection that changes with every frame would
-  // rerender the app for each one, only to run this.
   const report = useCallback(() => {
     const state = threadStore.get();
     if (!state || state.threadId !== activeId) return;
@@ -91,6 +88,9 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
       lost.current.add(threadId);
     });
   }, [activeId, threadStore, sendReadState]);
+  // It watches every frame, seq included, so it subscribes to the store rather
+  // than selecting from it: a selection that changes with every frame would
+  // rerender the app for each one, only to run this.
   useEffect(() => {
     if (!onScreen) return;
     report();
@@ -112,7 +112,7 @@ export function useReadState(wire: Wire, activeId: string | null, onScreen: bool
   const setThreadUnread = useCallback(
     (threadId: string, unread: boolean) => {
       if (unread) {
-        // Forget what this page reported, or the effect above would treat the
+        // Forget what this page reported, or `report` would treat the
         // current head as already-sent and never re-mark it read.
         delete viewedReported.current[threadId];
         lost.current.delete(threadId);

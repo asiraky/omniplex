@@ -19,8 +19,7 @@ type Command = (command: string, args: object) => Promise<unknown>;
 function setup(onScreen: boolean, initial: ThreadState, command: Command = () => Promise.resolve()) {
   const client = { command: vi.fn(command) };
   const threadStore = createThreadStore(initial);
-  // One ref for the page's life, as useWire keeps it; it holds no client
-  // until the socket's effect has made one.
+  // One ref for the page's life, as useWire keeps it.
   const clientRef: { current: typeof client | null } = { current: client };
   const wireFor = (status: ConnectionStatus) =>
     ({ clientRef, threadStore, threads: [], status }) as unknown as Wire;
@@ -50,7 +49,7 @@ function setup(onScreen: boolean, initial: ThreadState, command: Command = () =>
   return { hook, threadStore, show, flush, reconnect, setConnected, viewed };
 }
 
-/** A command that times out the first time and is acknowledged after. */
+/** A command that fails the first time and is acknowledged after. */
 const failsOnce = () =>
   vi.fn<Command>().mockRejectedValueOnce(new Error("timed out")).mockResolvedValue(undefined);
 
