@@ -1,6 +1,7 @@
 import { useCallback, useContext, useMemo } from "react";
 
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
+import { jobDone } from "~/lib/jobs";
 import { threadRollup, type WorkRollup } from "~/lib/work";
 import { OpenThreadContext } from "~/lib/threadMentions";
 import { cn } from "~/lib/utils";
@@ -56,7 +57,7 @@ function ShellRows({
   );
   const jobs = useThread(useThreadStore(), jobsOf, shallow);
   const pending = usePendingJobs();
-  const now = useLiveNow(jobs.some((j) => j && (j.status === "running" || j.status === "paused")));
+  const now = useLiveNow(jobs.some((j) => j && !jobDone(j.status)));
   return (
     <WorkRows>
       {items.map((item, i) => (

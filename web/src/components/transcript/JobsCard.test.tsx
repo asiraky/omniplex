@@ -30,7 +30,7 @@ function mount(state: ThreadState, ui: React.ReactElement) {
   return render(<ThreadStoreContext.Provider value={createThreadStore(state)}>{ui}</ThreadStoreContext.Provider>);
 }
 
-describe("the agents card", () => {
+describe("a batch of subagents", () => {
   it("opens the panel on the agent tapped, or on the roster when it has no job yet", () => {
     const onOpen = vi.fn();
     const state: ThreadState = {
@@ -42,53 +42,13 @@ describe("the agents card", () => {
     fireEvent.click(screen.getByRole("button", { name: /Explore, running/ }));
     expect(onOpen).toHaveBeenLastCalledWith("j1");
 
-    fireEvent.click(screen.getByRole("button", { name: /spawn b, queued/ }));
+    fireEvent.click(screen.getByRole("button", { name: /spawn b, starting/ }));
     expect(onOpen).toHaveBeenLastCalledWith(undefined);
-  });
-
-  it("shows what a running agent is doing, and why a failed one failed", () => {
-    const state: ThreadState = {
-      ...emptyState("s1"),
-      jobs: [
-        job({ id: "j1", toolCallId: "a", name: "Explore", activity: "Reading rows.ts" }),
-        job({ id: "j2", toolCallId: "b", name: "Fix", status: "failed", error: "rate limited" }),
-      ],
-    };
-    mount(state, <JobsCard items={[spawn("a"), spawn("b")]} />);
-    expect(screen.getByText("Reading rows.ts")).toBeTruthy();
-    expect(screen.getByText("rate limited")).toBeTruthy();
-    expect(screen.getByText("2 agents")).toBeTruthy();
-  });
-
-  it("ticks a running agent's time and freezes a finished one's", () => {
-    vi.useFakeTimers();
-    try {
-      const now = Date.now();
-      const state: ThreadState = {
-        ...emptyState("s1"),
-        jobs: [
-          job({ id: "j1", toolCallId: "a", name: "Live", startedAt: now - 5_000 }),
-          job({ id: "j2", toolCallId: "b", name: "Done", status: "completed", startedAt: now - 90_000, finishedAt: now - 30_000 }),
-          // Settled but never stamped: no clock rather than one that runs forever.
-          job({ id: "j3", toolCallId: "c", name: "Old", status: "completed", startedAt: now - 10_000 }),
-        ],
-      };
-      mount(state, <JobsCard items={[spawn("a"), spawn("b"), spawn("c")]} />);
-      const time = (name: RegExp) => screen.getByRole("button", { name }).textContent;
-      expect(time(/Live/)).toContain("5s");
-      expect(time(/Done/)).toContain("1m 0s");
-      vi.advanceTimersByTime(3_000);
-      expect(time(/Live/)).toContain("8s");
-      expect(time(/Done/)).toContain("1m 0s");
-      expect(time(/Old/)).not.toMatch(/\d+s/);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   const rows = () => screen.getAllByRole("listitem").map((li) => li.textContent);
 
-  it("is one line an agent once the turn goes on without them, live or ended", () => {
+  it("is one line an agent, live or ended", () => {
     const now = Date.now();
     const state: ThreadState = {
       ...emptyState("s1"),
@@ -99,29 +59,22 @@ describe("the agents card", () => {
         job({ id: "j4", toolCallId: "d", name: "Cut", status: "stopped" }),
       ],
     };
-    const done = { status: "completed" as const };
-    mount(state, <JobsCard items={[spawn("a", done), spawn("b", done), spawn("c", done), spawn("d", done)]} />);
+    mount(state, <JobsCard items={[spawn("a"), spawn("b"), spawn("c"), spawn("d")]} />);
     expect(rows()).toEqual(["Liverunning", "Donedone · 2m 10s", "Brokefailed · rate limited", "Cutstopped"]);
   });
 
-  it("is one line for an agent sent to the background whose call has not returned", () => {
-    const state: ThreadState = {
-      ...emptyState("s1"),
-      jobs: [job({ id: "j1", toolCallId: "a", name: "Away", backgrounded: true, activity: "Reading" })],
-    };
-    mount(state, <JobsCard items={[spawn("a")]} />);
-    expect(rows()).toEqual(["Awayrunning"]);
+  it("goes by the call when no job is held for it", () => {
+    mount(emptyState("s1"), <JobsCard items={[spawn("a", { status: "completed" }), spawn("b", { status: "cancelled" })]} />);
+    expect(rows()).toEqual(["spawn adone", "spawn bcancelled"]);
   });
 
-  it("stays a card while the turn waits on one, and settles to lines when its call returns", () => {
+  it("says an agent with a request waiting waits on you", () => {
     const state: ThreadState = {
       ...emptyState("s1"),
-      jobs: [job({ id: "j1", toolCallId: "a", name: "Explore", activity: "Reading rows.ts" })],
+      jobs: [job({ id: "j1", toolCallId: "a", name: "Explore" })],
+      pendingPermissions: [{ requestId: "r1", jobId: "j1" } as ThreadState["pendingPermissions"][number]],
     };
-    const view = mount(state, <JobsCard items={[spawn("a"), spawn("b", { status: "completed" })]} />);
-    expect(screen.getByText("Reading rows.ts")).toBeTruthy();
-    view.unmount();
-    mount(state, <JobsCard items={[spawn("a", { status: "completed" }), spawn("b", { status: "completed" })]} />);
-    expect(screen.queryByText("Reading rows.ts")).toBeNull();
+    mount(state, <JobsCard items={[spawn("a")]} />);
+    expect(rows()).toEqual(["Explorewaiting on you"]);
   });
 });

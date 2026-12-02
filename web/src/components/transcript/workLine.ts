@@ -8,7 +8,7 @@
 
 import { createContext } from "react";
 
-import { jobDone, jobLabel } from "~/lib/jobs";
+import { jobLabel } from "~/lib/jobs";
 import { jobState } from "~/lib/work";
 import type { Item, Job, ThreadMeta } from "~/protocol";
 import { formatDuration } from "~/rows";
@@ -151,15 +151,6 @@ export function agentLine(item: Item, job: Job | undefined, now: number, pending
       failed: `failed${why ? ` · ${why}` : took(job)}`,
     }),
   };
-}
-
-/**
- * Whether the turn is stopped on this subagent: its call has not returned, and
- * nothing says it went on in the background.
- */
-export function blocksTurn(item: Item, job: Job | undefined): boolean {
-  if (item.status !== "in_progress" && item.status !== "pending") return false;
-  return !job || (!job.backgrounded && !jobDone(job.status));
 }
 
 /** The thread a delegate_task call started, read off its result: "Started
