@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -40,15 +41,27 @@ func TestSkillRootsNameTheProject(t *testing.T) {
 }
 
 func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
+	// Every folder sits behind a symlink, as macOS's temp dir does (/var is
+	// /private/var), and a repo is offered by its resolved path whichever
+	// way it is reached.
+	target, err := os.MkdirTemp("", "skillroots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(target) })
+	link := target + "-link"
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(link) })
+	t.Setenv("TMPDIR", link)
+
 	mgr, projects := projectsIn(t)
 	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
-	// Git reports a checkout by its resolved path, so the folders are named
-	// that way too: a symlinked TMPDIR (macOS /var) would otherwise differ.
 	a, worktree, _ := gitRepo(t)
 	b, _, _ := gitRepo(t)
-	a, b, worktree = resolve(a), resolve(b), resolve(worktree)
-	plain := resolve(t.TempDir())
+	plain := t.TempDir()
 	folders := []project.Folder{project.NewFolder("fa", a), project.NewFolder("fb", b), project.NewFolder("fc", plain)}
 	folders[0].Git, folders[1].Git = true, true
 	now := proto.NowMillis()
@@ -64,7 +77,7 @@ func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
 		}
 		return id
 	}
-	both := []skills.Repo{{Dir: a, Name: filepath.Base(a), Main: true}, {Dir: b, Name: filepath.Base(b), Main: true}}
+	both := []skills.Repo{{Dir: resolve(a), Name: filepath.Base(a), Main: true}, {Dir: resolve(b), Name: filepath.Base(b), Main: true}}
 	tests := []struct {
 		name              string
 		threadID, project string
@@ -73,9 +86,9 @@ func TestSkillRootsOfferTheProjectsFolders(t *testing.T) {
 		{name: "the project", project: p.ID, repos: both},
 		{name: "a thread on the whole project", threadID: thread("whole", "", plain), repos: both},
 		{name: "a thread in a folder's main checkout", threadID: thread("main", "fa", a),
-			repos: []skills.Repo{{Dir: a, Name: filepath.Base(a), Main: true}}},
+			repos: []skills.Repo{{Dir: resolve(a), Name: filepath.Base(a), Main: true}}},
 		{name: "a thread in a worktree", threadID: thread("side", "fa", worktree),
-			repos: []skills.Repo{{Dir: worktree, Name: filepath.Base(a)}}},
+			repos: []skills.Repo{{Dir: resolve(worktree), Name: filepath.Base(a)}}},
 		{name: "a thread in a plain folder", threadID: thread("plain", "fc", plain)},
 	}
 	for _, tt := range tests {

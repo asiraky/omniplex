@@ -105,12 +105,14 @@ func (m *Manager) skillHome(ctx context.Context, projectID string) string {
 }
 
 // gitRepos is every folder of the project that is a repository, each in its
-// main checkout.
+// main checkout. A checkout is named by its resolved path, as git names a
+// thread's (macOS /var is /private/var), so a repo is spelt the same from a
+// project as from any of its threads.
 func gitRepos(p project.Project) []skills.Repo {
 	var out []skills.Repo
 	for _, f := range p.Folders {
 		if f.Git {
-			out = append(out, skills.Repo{Dir: f.Path, Name: filepath.Base(f.Path), Main: true})
+			out = append(out, skills.Repo{Dir: canonicalPath(f.Path), Name: filepath.Base(f.Path), Main: true})
 		}
 	}
 	return out
