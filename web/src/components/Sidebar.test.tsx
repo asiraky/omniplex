@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { loadDeleteThreadDialog } from "./loadDeleteThreadDialog";
 import { Sidebar } from "./Sidebar";
 import { readKeyContext } from "~/app/useKeybindings";
+import type { Seen } from "~/app/useReadState";
 import { useProjectView } from "~/app/useProjectView";
 import { render, viewport } from "~/test/harness";
 import type { Agent, Project, ThreadMeta } from "~/protocol";
@@ -90,6 +91,8 @@ function renderSidebar(over: Partial<Props> = {}) {
     backDismiss: false,
     agents: [] as Agent[],
     activeAgentId: null as string | null,
+    covered: false,
+    seen: null as Seen | null,
     pageOpen: false,
     onOpenAgentRow: vi.fn(),
     onOpenAgent: vi.fn(),
@@ -142,6 +145,8 @@ function renderLive(threads: ThreadMeta[], over: Partial<Props> = {}) {
     backDismiss: false,
     agents: [] as Agent[],
     activeAgentId: null as string | null,
+    covered: false,
+    seen: null as Seen | null,
     pageOpen: false,
     onOpenAgentRow: vi.fn(),
     onOpenAgent: vi.fn(),
@@ -1169,6 +1174,48 @@ describe("delegated threads", () => {
     const row = screen.getByRole("button", { name: /^Thread a/ });
     expect(row.textContent).toContain("needs you");
     expect(within(row).getByText("Thread a").className).toContain("font-semibold");
+  });
+});
+
+// Covered (by a phone's drawer, Settings or the panel) the open thread is not
+// being read, so a turn that ends there is news; uncovered, it is on screen.
+describe("the open thread's row", () => {
+  const doneUnread = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 4, doneSeq: 9 };
+  const threads = [thread("a", doneUnread), thread("b")];
+  const row = () => screen.getByRole("button", { name: /^Thread a/ });
+  const badged = () => within(row()).queryByLabelText("New since you last looked") !== null;
+
+  it("announces a done nobody has read while the thread is covered", () => {
+    viewport("phone");
+    renderSidebar({ threads, activeId: "a", covered: true });
+    expect(badged()).toBe(true);
+    expect(within(row()).getByText("Thread a").className).toContain("font-semibold");
+  });
+
+  it("announces it beside a desktop's Settings or full-width panel too", () => {
+    viewport("desktop");
+    renderSidebar({ threads, activeId: "a", covered: true });
+    expect(badged()).toBe(true);
+  });
+
+  it("stays quiet when the user saw the turn end before it was covered", () => {
+    // The read is still on its way: the server's cursor lags what was seen.
+    viewport("phone");
+    renderSidebar({ threads, activeId: "a", covered: true, seen: { threadId: "a", seq: 9 } });
+    expect(badged()).toBe(false);
+  });
+
+  it("announces what landed after the user last saw the thread", () => {
+    viewport("phone");
+    renderSidebar({ threads, activeId: "a", covered: true, seen: { threadId: "a", seq: 7 } });
+    expect(badged()).toBe(true);
+  });
+
+  it("stays quiet while the thread is on screen", () => {
+    viewport("desktop");
+    renderSidebar({ threads, activeId: "a", covered: false });
+    expect(badged()).toBe(false);
+    expect(within(row()).getByText("Thread a").className).not.toContain("font-semibold");
   });
 });
 

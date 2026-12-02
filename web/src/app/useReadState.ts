@@ -1,15 +1,36 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { toast } from "~/lib/toast";
 import { useLatest } from "~/useLatest";
 
 import type { Wire } from "./useWire";
 
+/** How far into a thread this page has looked, as reported. */
+export interface Seen {
+  threadId: string;
+  seq: number;
+}
+
+/** The thread's log holds nothing past what this page has looked at. */
+export function caughtUp(seen: Seen | null, threadId: string, headSeq: number) {
+  return seen?.threadId === threadId && headSeq <= seen.seq;
+}
+
 /**
  * Read and unread, reported to the server so paired devices agree: read on
  * open, and the explicit flag either way from a row's context menu.
+ *
+ * `onScreen` is whether the open thread is actually in front of the user. A
+ * thread behind a phone's open drawer, the panel or a full-page screen, or in
+ * a background tab, is open but unread: a turn ending there earns the same
+ * marker as anywhere else, and the read goes out once it comes into view.
+ *
+ * `seen` is the last read this page reported. The sidebar trusts it over the
+ * server's cursor for the open thread: a turn the user watched end is not news
+ * in the drawer opened straight after, while the report is still on its way
+ * over a slow connection.
  */
-export function useReadState(wire: Wire, activeId: string | null) {
+export function useReadState(wire: Wire, activeId: string | null, onScreen: boolean) {
   const { clientRef, threadStore, threads } = wire;
   // Read-on-open. The report carries the seq this page holds, not the
   // server's head: events landing mid-report stay unread. Gated on the phase:
@@ -17,6 +38,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
   // would chatter on exactly the connections we care about. The turn
   // finishing flips the phase and sends one report for the whole turn.
   const viewedReported = useRef<Record<string, number>>({});
+  const [seen, setSeen] = useState<Seen | null>(null);
   // One chain of read-state commands per thread. The server runs each
   // connection's commands in independent goroutines, so two frames sent
   // back-to-back can execute in either order, and "mark unread" losing to an
@@ -39,6 +61,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
   // than selecting from it: a selection that changes with every frame would
   // rerender the app for each one, only to run this.
   useEffect(() => {
+    if (!onScreen) return;
     const report = () => {
       const state = threadStore.get();
       if (!state || state.threadId !== activeId) return;
@@ -46,6 +69,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
         return;
       if (state.seq <= (viewedReported.current[state.threadId] ?? 0)) return;
       viewedReported.current[state.threadId] = state.seq;
+      setSeen({ threadId: state.threadId, seq: state.seq });
       sendReadState(state.threadId, "mark_thread_viewed", {
         threadId: state.threadId,
         seq: state.seq,
@@ -55,7 +79,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
     };
     report();
     return threadStore.subscribe(report);
-  }, [activeId, threadStore, sendReadState]);
+  }, [activeId, onScreen, threadStore, sendReadState]);
 
   // The explicit flag back the other way, from the row's context menu.
   // Fire-and-forget like the label mutations: the threads broadcast is the
@@ -69,6 +93,7 @@ export function useReadState(wire: Wire, activeId: string | null) {
         // Forget what this page reported, or the effect above would treat the
         // current head as already-sent and never re-mark it read.
         delete viewedReported.current[threadId];
+        setSeen((s) => (s?.threadId === threadId ? null : s));
         sendReadState(threadId, "mark_thread_unread", { threadId }).catch((e) => {
           toast.error("Could not mark that thread unread", { description: e.message });
         });
@@ -82,5 +107,5 @@ export function useReadState(wire: Wire, activeId: string | null) {
     [threadsRef, sendReadState],
   );
 
-  return setThreadUnread;
+  return { setThreadUnread, seen };
 }

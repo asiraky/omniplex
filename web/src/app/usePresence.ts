@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 
 import type { Client } from "~/client";
 
@@ -13,15 +13,9 @@ export function usePresence(
   clientRef: RefObject<Client | null>,
   activeId: string | null,
   covered: boolean,
+  visible: boolean,
 ) {
   const threadId = covered ? "" : (activeId ?? "");
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
-  useEffect(() => {
-    const onChange = () => setVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", onChange);
-    return () => document.removeEventListener("visibilitychange", onChange);
-  }, []);
-
   useEffect(() => {
     clientRef.current?.setPresence(visible, threadId);
   }, [clientRef, visible, threadId]);

@@ -15,6 +15,7 @@ import { usePaletteActions } from "./app/usePaletteActions";
 import { usePanel } from "./app/usePanel";
 import { usePinAgent } from "./app/usePinAgent";
 import { usePinThread } from "./app/usePinThread";
+import { usePageVisible } from "./app/usePageVisible";
 import { usePresence } from "./app/usePresence";
 import { useProjectActions } from "./app/useProjectActions";
 import { useProjectView } from "./app/useProjectView";
@@ -59,7 +60,7 @@ import { threadPath, threadUrl } from "./lib/threadLinks";
 import { toast } from "./lib/toast";
 import { cn } from "./lib/utils";
 import { useGuardFileDrops } from "./useFileDrop";
-import { useIsDesktop } from "./useMediaQuery";
+import { useDocksPanel, useIsDesktop } from "./useMediaQuery";
 import type { Agent, ThreadState } from "./protocol";
 import { useModHeld } from "./useShortcuts";
 
@@ -118,7 +119,18 @@ export function App() {
     onOpenLink: openedLink,
   });
   const { activeId, select } = nav;
-  usePresence(clientRef, activeId, screens.covering || nav.covering);
+  // The panel hides the thread as a phone's full-width sheet, or docked and
+  // expanded to the full content width.
+  const docksPanel = useDocksPanel();
+  const panelCovers = panel.open && (!docksPanel || panel.expanded);
+  // Something is over the main pane, whatever it shows: a phone's drawer,
+  // Settings, or the panel.
+  const mainCovered = nav.covering || panelCovers || !!screens.settings;
+  // The open thread is not what is on screen: that, or a full-page screen has
+  // its place.
+  const covered = mainCovered || screens.covering;
+  const pageVisible = usePageVisible();
+  usePresence(clientRef, activeId, covered, pageVisible);
   usePruneScrollMemory(scroll, threads);
   const store = useComposerDrafts(threads);
   const schedule = useScheduleEditor(wire, store);
@@ -131,7 +143,7 @@ export function App() {
     sendWhenUploaded: commands.sendWhenUploaded,
   });
   const compare = useCompareThreads({ wire, store, select });
-  const setThreadUnread = useReadState(wire, activeId);
+  const { setThreadUnread, seen } = useReadState(wire, activeId, !covered && pageVisible);
   const projectActions = useProjectActions(wire);
   const auth = useProviderAuth(wire);
   const copy = useTranscriptCopy(wire);
@@ -250,6 +262,8 @@ export function App() {
       return;
     }
     screens.leaveAll();
+    // Asked for the thread already open, the panel over it steps aside.
+    if (id === activeId && panelCovers) panel.close();
     select(id);
   };
   const openAgent = useCallback(
@@ -315,7 +329,7 @@ export function App() {
     threads: wire.threads,
     loaded: wire.threadsLoaded,
     activeId,
-    covered: screens.covering || nav.covering,
+    covered,
     open: openThread,
   });
   // The box terminal. Opened from anywhere, a phone's sheet steps aside for
@@ -610,6 +624,8 @@ export function App() {
             backDismiss={!!activeId || !!nav.creating || pageOpen}
             agents={agents}
             activeAgentId={activeAgentId}
+            covered={mainCovered}
+            seen={seen}
             pageOpen={pageOpen}
             onOpenAgentRow={openAgentRow}
             onOpenAgent={openAgent}

@@ -24,6 +24,7 @@ import {
 
 import { KEYBINDINGS_PASS } from "~/app/useKeybindings";
 import type { ProjectView } from "~/app/useProjectView";
+import { caughtUp, type Seen } from "~/app/useReadState";
 import type { ConnectionStatus } from "~/client";
 import {
   DeleteThreadDialog,
@@ -173,6 +174,12 @@ interface SidebarProps {
   agents: Agent[];
   /** The agent whose page or live thread is on screen: its row is the active one. */
   activeAgentId: string | null;
+  /** Something is over the main pane — a phone's drawer (this list), Settings,
+      or the thread's panel — so the open thread is not being read. */
+  covered: boolean;
+  /** The last read this page reported, ahead of the server's cursor while the
+      report is in flight. */
+  seen: Seen | null;
   /** An agent's page has the main pane: no thread's row is the active one. */
   pageOpen: boolean;
   /** A tap on an agent: its live thread, or its page when it has none. */
@@ -286,8 +293,12 @@ function ThreadList({
   onReorderAgent,
   reordering,
   showJumpHints,
+  covered,
+  seen,
 }: Pick<
   SidebarProps,
+  | "covered"
+  | "seen"
   | "showJumpHints"
   | "activeId"
   | "onSelect"
@@ -326,6 +337,13 @@ function ThreadList({
   // working, among the threads they delegated: worked out once here.
   const tree = useMemo(() => threadTree(rows), [rows]);
   const marks = useMemo(() => rowMarks(tree, activeId), [tree, activeId]);
+  // The thread being read, which has nothing new to announce. Covered, that
+  // is only so up to what the user last saw of it: a turn ending behind the
+  // drawer is news, one they watched end before opening it is not.
+  const activeThread = activeId ? tree.byId.get(activeId) : undefined;
+  const reading =
+    !!activeThread && (!covered || caughtUp(seen, activeThread.id, activeThread.headSeq));
+  const readingId = reading ? activeId : null;
   // The threads with rows of their own: not a delegate under a listed
   // parent, and not an agent's, which is listed through the agent.
   const listed = useMemo(() => sidebarThreads(rows, tree).filter((t) => !t.agentId), [rows, tree]);
@@ -380,6 +398,7 @@ function ThreadList({
       s={s}
       showProject={showProject}
       active={s.id === activeId}
+      reading={s.id === readingId}
       childActive={marks.childActive.has(s.id)}
       childNeedsYou={marks.childNeedsYou.has(s.id)}
       childBusy={marks.childBusy.has(s.id)}
@@ -410,13 +429,16 @@ function ThreadList({
     </SortableRows>
   );
 
+  const agentActive = (a: Agent) =>
+    a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId));
   const agentRow = (a: Agent, drag: RowDrag | undefined) => (
     <AgentRow
       key={a.id}
       agent={a}
       thread={a.threadId ? tree.byId.get(a.threadId) : undefined}
       // Delegated threads have no rows, so the agent's stands for them.
-      active={a.id === activeAgentId || (!!a.threadId && marks.childActive.has(a.threadId))}
+      active={agentActive(a)}
+      reading={agentActive(a) && (!covered || reading)}
       childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
       childBusy={!!a.threadId && marks.childBusy.has(a.threadId)}
       reordering={reordering}
@@ -483,7 +505,7 @@ function ThreadList({
         name={name}
         count={threads.length + agentCount}
         noun={flatAgents ? "agent" : agentCount > 0 ? "item" : "thread"}
-        newCount={newCount(threads, activeId)}
+        newCount={newCount(threads, readingId)}
         folded={projectView.collapsed.has(key)}
         // The last thread in a group is taking the group with it. Without
         // this the row folds away and the header snaps out from under it a
@@ -696,6 +718,8 @@ function SidebarPanel({
             activeId={props.terminalOpen || props.pageOpen ? null : props.activeId}
             agents={props.agents}
             activeAgentId={props.terminalOpen ? null : props.activeAgentId}
+            covered={props.covered}
+            seen={props.seen}
             onOpenAgentRow={props.onOpenAgentRow}
             onOpenAgent={props.onOpenAgent}
             onAgentAction={props.onAgentAction}
