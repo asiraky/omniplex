@@ -18,7 +18,8 @@ const KEEP_MS = 60_000;
 export function useDrawnAge(key: string | null, drawing: boolean): number {
   const [age] = useState(() => {
     const at = key ? firstDrawn.get(key) : undefined;
-    return at === undefined ? 0 : performance.now() - at;
+    const since = at === undefined ? 0 : performance.now() - at;
+    return since > KEEP_MS ? 0 : since;
   });
   useEffect(() => {
     if (!key) return;
@@ -33,7 +34,7 @@ export function useDrawnAge(key: string | null, drawing: boolean): number {
   return age;
 }
 
-/** An animation that starts `delayMs` after the send was first drawn, picked
-    up where it would be by now. */
-export const sinceDrawn = (age: number, delayMs = 0): CSSProperties | undefined =>
-  age > 0 ? { animationDelay: `${delayMs - age}ms` } : undefined;
+/** The style that picks a node's animation up where it is `age` after it
+    started, for a node taking over a send another view drew first. */
+export const sinceDrawn = (age: number): CSSProperties | undefined =>
+  age > 0 ? { animationDelay: `${-age}ms` } : undefined;

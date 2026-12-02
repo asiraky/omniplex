@@ -43,11 +43,13 @@ describe("useDrawnAge", () => {
     expect(draw("cmd:d").result.current).toBe(0);
   });
 
-  it("drops a send that never landed once it is older than any hand-over", () => {
+  it("starts afresh a send drawn longer ago than any hand-over, as a retry is", () => {
     draw("cmd:e").unmount();
     now += 61_000;
-    draw("cmd:f");
     expect(draw("cmd:e").result.current).toBe(0);
+    now += 300;
+    // And is measured from there on.
+    expect(draw("cmd:e").result.current).toBe(300);
   });
 
   it("keeps nothing for a node with no send to key it by", () => {
@@ -58,14 +60,8 @@ describe("useDrawnAge", () => {
 });
 
 describe("sinceDrawn", () => {
-  it("leaves a first drawing to its own animation", () => {
+  it("leaves a first drawing to its own animation, and picks a later one up where it is", () => {
     expect(sinceDrawn(0)).toBeUndefined();
-    expect(sinceDrawn(0, 800)).toBeUndefined();
-  });
-
-  it("picks an animation up where it is after the send's age", () => {
     expect(sinceDrawn(300)).toEqual({ animationDelay: "-300ms" });
-    // A delayed one still waits out what is left of its delay.
-    expect(sinceDrawn(300, 800)).toEqual({ animationDelay: "500ms" });
   });
 });

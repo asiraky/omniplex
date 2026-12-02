@@ -167,6 +167,8 @@ export function UserMessage({
   );
 }
 
+const SENDING_WAIT_MS = 800;
+
 // In the footer's place, at its height, so the server's copy swapping the
 // real footer in moves nothing. Only shows once a send is slow enough to
 // wonder about: on a quick link the footer is in before it would. Once the
@@ -175,7 +177,7 @@ export function UserMessage({
 export function Sending({ acked = false, age = 0 }: { acked?: boolean; age?: number }) {
   return (
     <div className="text-muted-foreground flex items-center gap-1.5 text-[13px]">
-      <span className="px-1 py-0.5 [animation:fadeIn_0.18s_ease-out_0.8s_both]" style={sinceDrawn(age, 800)}>
+      <span className="px-1 py-0.5" style={{ animation: `fadeIn 0.18s ease-out ${SENDING_WAIT_MS - age}ms both` }}>
         {acked ? "Sent" : "Sending…"}
       </span>
     </div>

@@ -57,7 +57,8 @@ describe("UserMessage taking a send over from another view", () => {
     now += 300;
     draw();
     expect(bubble().style.animationDelay).toBe("-300ms");
-    expect(label().style.animationDelay).toBe("500ms");
+    // What is left of its wait.
+    expect(label().getAttribute("style")).toContain("ease-out 500ms both");
     clock.mockRestore();
   });
 });
