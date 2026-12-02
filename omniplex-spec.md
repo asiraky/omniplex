@@ -462,7 +462,7 @@ Given that, a UI is a thin renderer over `SessionState` plus whatever is idiomat
 | Presenter too slow to drain | Queue dropped, `resync` sent, client reattaches. Server memory flat. |
 | Two presenters answer one permission | First wins; second gets `already_resolved`. |
 | Prompt sent, connection dies before ack | Retry with same `commandId`; stored result returned. |
-| Harness subprocess crashes | `turn.finished{stopReason:"error"}` appended; session returns to idle; transcript intact. |
+| Harness subprocess crashes | `turn.finished{stopReason:"error"}` appended; session returns to idle; transcript intact. Attached presenters get `resync` and reattach, so the next turn reaches them. |
 | Harness exits without closing stdout | Read deadline fires; process reaped; session errored, not hung. |
 | Server restarts mid-turn | Interrupted turn closed with `stopReason:"error"`; log intact to last committed event. The session is resumed at startup without waiting for a presenter, and a recovery turn asks the agent to check the real state and continue. Capped at three consecutive recoveries. |
 | Second process opens same session | Lease fencing; loser aborts before appending. |
