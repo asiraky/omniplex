@@ -498,7 +498,7 @@ export function JobsSurface({ threadId, command, loadAllJobs, focus, threads, on
   // Every running job is in the snapshot, so what is missing is finished work:
   // worth a quiet row at the foot of the roster, not a claim of the count —
   // most of it can be shells the roster would not show anyway.
-  const missing = (state.jobsBefore ?? 0) > 0;
+  const missing = (state.historyCount ?? 0) > 0;
 
   if (tree.length === 0 && delegated.length === 0 && !(missing && loadAllJobs)) {
     return (
@@ -547,6 +547,6 @@ function surfaceFields(state: ThreadState | null) {
   return {
     jobs: state?.jobs ?? NO_JOBS,
     items: state?.items ?? NO_ITEMS,
-    jobsBefore: state?.jobsBefore,
+    historyCount: state?.historyCount,
   };
 }

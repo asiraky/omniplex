@@ -18,6 +18,7 @@ import type {
   TurnDiff,
   TurnSettings,
 } from "./protocol";
+import { askingJob, deriveJob, deriveOnCall, exitCodeFromSummary } from "./lib/jobDerive";
 import { classifyJob, jobDone } from "./lib/jobs";
 import { isTodoPlan, planItemId } from "./lib/plans";
 import { appendTail } from "./lib/tail";
@@ -239,9 +240,10 @@ function applyArtefact(s: ThreadState, ts: number, seq: number, p: ArtefactShown
 
 // revivesUnheldJob says whether ev brings back to life a job the snapshot left
 // out: a Codex subagent reopened long after it finished. applyJob drops the
-// row like any straggler, so the caller fetches the whole list, which the
-// server has already folded the row into; otherwise the running agent would be
-// missing from the roster, and its Stop with it, until the next attach.
+// row like any straggler, so the caller fetches the thread's live work, which
+// the server has already folded the row into; otherwise the running agent
+// would be missing from the roster, and its Stop with it, until the next
+// attach.
 export function revivesUnheldJob(s: ThreadState, ev: Event): boolean {
   if (ev.type !== "job.updated" || !dropsJobRow(s, ev)) return false;
   const p = (ev.payload ?? {}) as JobPayload;
@@ -249,10 +251,10 @@ export function revivesUnheldJob(s: ThreadState, ev: Event): boolean {
 }
 
 // dropsJobRow says whether applyJob drops ev as a straggler for a job s left
-// out. A row dropped while the list is being fetched may postdate the
+// out. A row dropped while the live work is being fetched may postdate the
 // server's read of it, so the caller holds it for applyJobRow.
 export function dropsJobRow(s: ThreadState, ev: Event): boolean {
-  if (!ev.type.startsWith("job.") || ev.type === "job.started" || !(s.jobsBefore ?? 0)) return false;
+  if (!ev.type.startsWith("job.") || ev.type === "job.started" || !(s.historyCount ?? 0)) return false;
   const p = (ev.payload ?? {}) as JobPayload;
   return !!p.jobId && !s.jobs.some((j) => j.id === p.jobId);
 }
@@ -262,7 +264,7 @@ export function dropsJobRow(s: ThreadState, ev: Event): boolean {
 // list. Never a start, which is never dropped.
 export function applyJobRow(s: ThreadState, ev: Event): ThreadState {
   const row = ev.type === "job.finished" ? "finished" : "updated";
-  return applyJob(s, ev.timestamp, (ev.payload ?? {}) as JobPayload, row);
+  return applyJob(s, ev, (ev.payload ?? {}) as JobPayload, row);
 }
 
 // applyExtensionStatus sets one key's status line, updating it in place so a
@@ -278,16 +280,18 @@ function applyExtensionStatus(list: ExtensionStatus[], key: string, text: string
 // applyJob folds one job.* row. Every row carries the linkage bundle, so a
 // job whose start was never seen is created from whatever arrives first.
 // Mirrors State.applyJob in internal/projection/state.go.
-function applyJob(s: ThreadState, ts: number, p: JobPayload, row: "started" | "updated" | "finished"): ThreadState {
+function applyJob(s: ThreadState, ev: Event, p: JobPayload, row: "started" | "updated" | "finished"): ThreadState {
   if (!p.jobId) return s;
+  const ts = ev.timestamp;
   const jobs = [...s.jobs];
   let i = jobs.findIndex((j) => j.id === p.jobId);
-  // A straggler for a job the snapshot left out — a finished one that was not
-  // among the latest. Creating it from this row would put a stub with no name
-  // or start in the roster, and fetching the full list would then hold the
-  // real one beside it. The server has folded this row, so the list fetch
-  // delivers it; here only the cursor moves. A start is always new work.
-  if (i < 0 && row !== "started" && (s.jobsBefore ?? 0) > 0) return s;
+  // A straggler for a job the snapshot left out — a finished one in the
+  // history. Creating it from this row would put a stub with no name or
+  // start in the roster beside the real one. The server has folded this row;
+  // here only the cursor moves, and one that brings the job back to life has
+  // the caller fetch the live work (revivesUnheldJob). A start is always new
+  // work.
+  if (i < 0 && row !== "started" && (s.historyCount ?? 0) > 0) return s;
   if (i < 0) {
     const turnId = s.turns.reduce<string | undefined>((acc, t) => (t.done ? acc : t.id), undefined);
     jobs.push({
@@ -309,7 +313,10 @@ function applyJob(s: ThreadState, ts: number, p: JobPayload, row: "started" | "u
     const parent = jobs.find((x) => x.id === p.parentJobId);
     if (parent) j.depth = parent.depth + 1;
   }
-  if (p.kind) j.kind = p.kind;
+  // A monitor stays one: Claude reports its Monitor tasks as local_bash, and a
+  // later row (the Bash-result link) saying shell must not undo what the
+  // spawning tool's name settled.
+  if (p.kind && j.kind !== "monitor") j.kind = p.kind;
   if (p.taskType) j.taskType = p.taskType;
   if (p.name) j.name = p.name;
   if (p.role) j.role = p.role;
@@ -326,16 +333,24 @@ function applyJob(s: ThreadState, ts: number, p: JobPayload, row: "started" | "u
   if (p.outputFile) j.outputFile = p.outputFile;
   if (p.backgrounded !== undefined) j.backgrounded = p.backgrounded;
   if (p.hidden) j.hidden = true;
+  if (p.exitCode !== undefined && p.exitCode !== null) j.exitCode = p.exitCode;
+  deriveJob(j, jobs, s.items);
+  j.lastActivityAt = Math.max(j.lastActivityAt ?? 0, ts);
   if (p.status) {
     // A finished job reported running again was reopened (a Codex subagent
-    // taking a new turn): its elapsed clock runs again.
-    if (row !== "finished" && !jobDone(p.status)) j.finishedAt = undefined;
+    // taking a new turn): its elapsed clock runs again, and it has no finish
+    // or exit status until it ends again.
+    if (row !== "finished" && !jobDone(p.status)) {
+      j.finishedAt = undefined;
+      j.finishedSeq = undefined;
+      j.exitCode = undefined;
+    }
     j.status = p.status;
   }
   let items = s.items;
   if (row === "finished") {
     if (!jobDone(j.status)) j.status = "completed";
-    j.finishedAt ??= ts;
+    finishJob(j, ev);
     // The spawning tool call, if still waiting on this job, is settled by it.
     // So is the job's own work left mid-flight (a stopped subagent's command):
     // its parent's turn finishing spared it for the job, and the job is over.
@@ -355,9 +370,45 @@ function applyJob(s: ThreadState, ts: number, p: JobPayload, row: "started" | "u
       });
     }
   } else if (jobDone(j.status)) {
-    j.finishedAt ??= ts;
+    finishJob(j, ev);
   }
   return { ...s, jobs, items };
+}
+
+// finishJob stamps a job that is done with when it finished — the first finish
+// only: a later terminal row (a notification after a kill) merges into the
+// record, it does not move it — and, for a command, the exit status Claude
+// states in its summary when the row carried none. Mirrors
+// internal/projection/state.go.
+function finishJob(j: Job, ev: Event) {
+  j.finishedAt ??= ev.timestamp;
+  j.finishedSeq ??= ev.seq;
+  if (j.exitCode === undefined && (j.kind === "shell" || j.kind === "monitor")) {
+    const code = exitCodeFromSummary(j.activity ?? "");
+    if (code !== undefined) j.exitCode = code;
+  }
+}
+
+const withJob = (jobId: string | undefined) => (jobId ? { jobId } : {});
+
+// How far apart two activity stamps from a job's own work (its subagent's
+// narration and tools) must be to be kept. The quiet state it feeds is
+// minutes long; stamping every streamed token would make a new jobs list,
+// and a render of everything reading it, per token.
+const ACTIVITY_GRAIN_MS = 10_000;
+
+// touchJobs records activity on the jobs standing for these spawn calls: an
+// event on the call itself, or on anything running inside it.
+function touchJobs(jobs: Job[], calls: (string | undefined)[], ts: number): Job[] {
+  let out = jobs;
+  for (const call of calls) {
+    if (!call) continue;
+    const i = out.findIndex((j) => j.toolCallId === call);
+    if (i < 0 || jobDone(out[i].status) || ts - (out[i].lastActivityAt ?? 0) < ACTIVITY_GRAIN_MS) continue;
+    if (out === jobs) out = [...jobs];
+    out[i] = { ...out[i], lastActivityAt: ts };
+  }
+  return out;
 }
 
 // applyEvent returns a new state. Events at or below the applied cursor are
@@ -766,6 +817,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
         // ended, and the job surfaces carry it. Mirrors
         // internal/projection/state.go.
         phase: s.phase === "idle" && !p.parentToolCallId ? "turn" : s.phase,
+        jobs: touchJobs(s.jobs, [p.parentToolCallId], ev.timestamp),
         items: upsert(s, p.blockId, (it) => {
           it.kind = "message";
           it.receivedAt ??= ev.timestamp;
@@ -777,12 +829,13 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
         }),
       };
 
-    case "tool_call.started":
-      return {
+    case "tool_call.started": {
+      const next: ThreadState = {
         ...s,
         // Same defence as message.chunk: a tool starting is a turn running,
         // unless it is a subagent's.
         phase: s.phase === "idle" && !p.parentToolCallId ? "turn" : s.phase,
+        jobs: touchJobs(s.jobs, [p.toolCallId, p.parentToolCallId], ev.timestamp),
         items: upsert(s, p.toolCallId, (it) => {
           it.kind = "tool";
           it.receivedAt ??= ev.timestamp;
@@ -797,8 +850,12 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
           if (p.parentToolCallId) it.parentId = p.parentToolCallId;
         }),
       };
+      // The job this call spawned, if its row came first, learns its parent
+      // and kind from it now. Mirrors toolTouched in internal/projection.
+      return { ...next, jobs: deriveOnCall(next.jobs, next.items, p.toolCallId) };
+    }
 
-    case "tool_call.updated":
+    case "tool_call.updated": {
       // A straggler for a call that was windowed out of the transcript — a
       // background tool finishing long after its turn scrolled away. Upserting
       // would append an orphan at the tail, and paging that history back in
@@ -815,7 +872,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
         const parent = p.parentToolCallId ? s.items.find((it) => it.id === p.parentToolCallId) : undefined;
         if ((parent?.childrenBefore ?? 0) > 0) return s;
       }
-      return {
+      const next: ThreadState = {
         ...s,
         // Same defence as message.chunk, but only for a tool going active: a
         // background tool's result straggling in after the turn ended must
@@ -823,6 +880,11 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
         // either. Mirrors internal/projection/state.go.
         phase:
           s.phase === "idle" && p.status === "in_progress" && !p.parentToolCallId ? "turn" : s.phase,
+        jobs: touchJobs(
+          s.jobs,
+          [p.toolCallId, p.parentToolCallId ?? s.items.find((it) => it.id === p.toolCallId)?.parentId],
+          ev.timestamp,
+        ),
         items: upsert(s, p.toolCallId, (it) => {
           it.kind = "tool";
           it.receivedAt ??= ev.timestamp;
@@ -840,15 +902,17 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
           else if (p.outputDelta) it.tail = appendTail(it.tail ?? "", p.outputDelta);
         }),
       };
+      return { ...next, jobs: deriveOnCall(next.jobs, next.items, p.toolCallId) };
+    }
 
     case "job.started":
-      return applyJob(s, ev.timestamp, p as JobPayload, "started");
+      return applyJob(s, ev, p as JobPayload, "started");
 
     case "job.updated":
-      return applyJob(s, ev.timestamp, p as JobPayload, "updated");
+      return applyJob(s, ev, p as JobPayload, "updated");
 
     case "job.finished":
-      return applyJob(s, ev.timestamp, p as JobPayload, "finished");
+      return applyJob(s, ev, p as JobPayload, "finished");
 
     case "plan.updated": {
       // A TodoWrite call is a list of its own, keyed by the call; a codex
@@ -1001,6 +1065,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
           input: p.rawInput,
           options: p.options ?? [],
           ...(p.turnId ? { turnId: p.turnId } : {}),
+          ...withJob(p.jobId ?? askingJob(s.jobs, s.items, p.toolCallId)),
         },
       ];
       // The record goes on the tool call the request names. One this window

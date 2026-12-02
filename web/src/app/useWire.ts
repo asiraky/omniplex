@@ -19,7 +19,7 @@ import { threadIdFromPath } from "~/lib/threadLinks";
 import { toast } from "~/lib/toast";
 import { loadResume } from "~/resume";
 
-import { reuseThreads } from "./reuseThreads";
+import { applyThreadsDelta, reuseThreads } from "./reuseThreads";
 import { LAST_THREAD } from "./threadKeys";
 import { createThreadStore, useThread } from "./threadStore";
 
@@ -118,11 +118,13 @@ export function useWire() {
     const client = new Client(wsURL(), {
       onStatus: setStatus,
       onThreads: (list) => {
-        // Each broadcast is the whole list as fresh JSON; the threads that
-        // did not change keep their objects, so their memoised rows skip it.
+        // The whole list as fresh JSON; the threads that did not change keep
+        // their objects, so their memoised rows skip it.
         setThreads((prev) => reuseThreads(prev, list));
         setThreadsLoaded(true);
       },
+      // Only the rows that changed, applied over the list the welcome sent.
+      onThreadsDelta: (ops) => setThreads((prev) => applyThreadsDelta(prev, ops)),
       onHarnesses: setHarnesses,
       onComposerItemsChanged: (id) => {
         if (id === activeRef.current) setComposerRevision((revision) => revision + 1);

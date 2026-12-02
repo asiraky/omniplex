@@ -403,6 +403,88 @@ describe("jobs", () => {
     expect(s.jobs[0].kind).toBe("shell");
     expect(s.jobs[1]).toMatchObject({ kind: "agent", depth: 1 });
   });
+
+  it("stamps the finishing seq once, and clears it with the exit status on reopen", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "job.started", { jobId: "j1", taskType: "local_bash" }));
+    expect(s.jobs[0].finishedSeq).toBeUndefined();
+    s = applyEvent(s, ev(2, "job.finished", { jobId: "j1", status: "failed", exitCode: 2 }));
+    expect(s.jobs[0]).toMatchObject({ finishedSeq: 2, exitCode: 2 });
+    // A later terminal row merges into the record without moving it.
+    s = applyEvent(s, ev(3, "job.finished", { jobId: "j1", status: "failed" }));
+    expect(s.jobs[0].finishedSeq).toBe(2);
+    s = applyEvent(s, ev(4, "job.updated", { jobId: "j1", status: "running" }));
+    expect(s.jobs[0]).toMatchObject({ status: "running", finishedSeq: undefined, exitCode: undefined });
+    s = applyEvent(s, ev(5, "job.updated", { jobId: "j1", status: "completed" }));
+    expect(s.jobs[0].finishedSeq).toBe(5);
+  });
+
+  it("reads a command's exit status off its summary when the row carries none", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "job.started", { jobId: "sh", taskType: "local_bash" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "ag", taskType: "subagent" }));
+    s = applyEvent(s, ev(3, "job.finished", { jobId: "sh", status: "failed", activity: 'Background command "go test" failed with exit code 144' }));
+    s = applyEvent(s, ev(4, "job.finished", { jobId: "ag", status: "completed", activity: "ran it (exit code 1)" }));
+    expect(s.jobs.map((j) => j.exitCode)).toEqual([144, undefined]);
+  });
+
+  it("dates a job's activity from its own rows and from its subagent's work", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "c1", kind: "agent", status: "in_progress", title: "Task" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "j1", toolCallId: "c1", taskType: "subagent" }));
+    expect(s.jobs[0].lastActivityAt).toBe(2000);
+    s = applyEvent(s, ev(30, "tool_call.started", { toolCallId: "sub", parentToolCallId: "c1", kind: "read", status: "in_progress", title: "Read" }));
+    expect(s.jobs[0].lastActivityAt).toBe(30_000);
+    s = applyEvent(s, ev(60, "message.chunk", { blockId: "b", role: "agent", kind: "text", delta: "hm", parentToolCallId: "c1" }));
+    expect(s.jobs[0].lastActivityAt).toBe(60_000);
+    // Inside the grain, streaming leaves the jobs list as it was.
+    const jobs = s.jobs;
+    s = applyEvent(s, ev(61, "message.chunk", { blockId: "b", role: "agent", kind: "text", delta: "m", parentToolCallId: "c1" }));
+    expect(s.jobs).toBe(jobs);
+  });
+
+  it("derives a subagent's parent job from its spawn call's parent", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "task", kind: "agent", status: "in_progress", title: "Task" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "agent", toolCallId: "task", taskType: "subagent" }));
+    s = applyEvent(s, ev(3, "tool_call.started", { toolCallId: "bash", parentToolCallId: "task", kind: "execute", status: "in_progress", title: "npm run dev" }));
+    s = applyEvent(s, ev(4, "job.started", { jobId: "shell", toolCallId: "bash", taskType: "local_bash" }));
+    expect(s.jobs[1]).toMatchObject({ parentJobId: "agent", depth: 1 });
+  });
+
+  it("derives a job's parent and kind when its call lands after its row", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "task", kind: "agent", status: "in_progress", title: "Task" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "agent", toolCallId: "task", taskType: "subagent" }));
+    s = applyEvent(s, ev(3, "job.started", { jobId: "m1", toolCallId: "mon", kind: "shell", taskType: "local_bash" }));
+    expect(s.jobs[1]).toMatchObject({ kind: "shell", depth: 0 });
+    const before = s.jobs;
+    // A call that spawned nothing leaves the jobs list alone.
+    s = applyEvent(s, ev(4, "tool_call.started", { toolCallId: "own", kind: "read", status: "in_progress", title: "Read" }));
+    expect(s.jobs).toBe(before);
+    s = applyEvent(s, ev(5, "tool_call.started", { toolCallId: "mon", parentToolCallId: "task", kind: "other", status: "in_progress", title: "Monitor" }));
+    expect(s.jobs[1]).toMatchObject({ kind: "monitor", parentJobId: "agent", depth: 1 });
+  });
+
+  it("keeps a Claude Monitor task a monitor, whatever later rows say", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "mon", kind: "other", status: "in_progress", title: "Monitor" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "m1", toolCallId: "mon", kind: "shell", taskType: "local_bash" }));
+    expect(s.jobs[0].kind).toBe("monitor");
+    s = applyEvent(s, ev(3, "job.updated", { jobId: "m1", kind: "shell" }));
+    expect(s.jobs[0].kind).toBe("monitor");
+  });
+
+  it("files a subagent's permission request under the job that asked", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "task", kind: "agent", status: "in_progress", title: "Task" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "agent", toolCallId: "task", taskType: "subagent" }));
+    s = applyEvent(s, ev(3, "tool_call.started", { toolCallId: "bash", parentToolCallId: "task", kind: "execute", status: "pending", title: "rm" }));
+    s = applyEvent(s, ev(4, "tool_call.started", { toolCallId: "own", kind: "execute", status: "pending", title: "ls" }));
+    s = applyEvent(s, ev(5, "permission.requested", { requestId: "r1", toolCallId: "bash", toolName: "Bash", title: "rm" }));
+    s = applyEvent(s, ev(6, "permission.requested", { requestId: "r2", toolCallId: "own", toolName: "Bash", title: "ls" }));
+    expect(s.pendingPermissions.map((p) => p.jobId)).toEqual(["agent", undefined]);
+  });
 });
 
 describe("queued prompts", () => {
@@ -1247,10 +1329,10 @@ describe("a payload the server capped", () => {
 });
 
 describe("stragglers for what the snapshot left out", () => {
-  const withJobs = (jobsBefore: number) => ({
+  const withJobs = (historyCount: number) => ({
     ...emptyState("s1"),
     jobs: [{ id: "j1", depth: 0, kind: "agent" as const, status: "running" as const, usage: {} }],
-    jobsBefore,
+    historyCount,
   });
 
   it("drops an update or finish for a job it does not hold, moving only the cursor", () => {

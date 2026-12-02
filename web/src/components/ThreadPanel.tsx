@@ -115,13 +115,6 @@ export function ThreadPanel({
     [clientRef, threadId],
   );
 
-  // The jobs a snapshot left out. The client merges and publishes them, so the
-  // roster picks them up through state like any other update.
-  const loadAllJobs = useCallback(
-    async () => (await clientRef.current?.loadAllJobs()) ?? null,
-    [clientRef],
-  );
-
   // A path a terminal printed. The terminal hands over one under the shell's
   // start directory, the checkout root, already relative to it; anything else
   // is absolute, or as printed when the shell could not say where it was. The
@@ -153,7 +146,6 @@ export function ThreadPanel({
         key={threadId}
         threadId={threadId}
         command={command}
-        loadAllJobs={loadAllJobs}
         open={panel.open}
         onClose={panel.close}
         expanded={panel.expanded}

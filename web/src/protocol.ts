@@ -378,6 +378,9 @@ export interface PendingPermission {
   options: PermissionOption[];
   /** The turn that asked, when the harness said; that turn's finish settles it. */
   turnId?: string;
+  /** The subagent job whose tool call asked; absent when the thread's own
+      turn did. Derived from the tool call's parent (see apply.ts). */
+  jobId?: string;
 }
 
 export interface PendingElicitation {
@@ -587,12 +590,13 @@ export interface ThreadState {
   /** The model and effort the latest turn started on, which the next turn
       is measured against to mark a switch. Absent until a turn has started. */
   ranWith?: TurnSettings;
-  /** Snapshots carry running jobs, the latest finished ones and those the
-      window's items spawned, not the whole history. */
+  /** Snapshots carry live jobs, failures not yet dismissed (finishedSeq past
+      the row's workAckSeq), jobs finished since the reader last looked (the
+      newest 20) and those the window's items spawned, not the whole history. */
   jobs: Job[];
-  /** How many jobs the snapshot left out of `jobs`; all of them are at
-      GET /api/threads/{id}/jobs. Zero or absent means the list is complete. */
-  jobsBefore?: number;
+  /** How many finished jobs the snapshot left out of `jobs`; they are paged
+      from GET /api/threads/{id}/work/history. Zero or absent means none. */
+  historyCount?: number;
   usage: Usage;
   pendingPermissions: PendingPermission[];
   pendingElicitations: PendingElicitation[];
@@ -682,6 +686,14 @@ export interface Job {
   turnId?: string;
   startedAt?: number;
   finishedAt?: number;
+  /** Seq of the event that finished it; cleared when it runs again. Compared
+      with the thread's lastViewedSeq ("since you last looked") and
+      workAckSeq (failures dismissed). */
+  finishedSeq?: number;
+  /** Unix ms of the job's latest event; the quiet state is measured from it. */
+  lastActivityAt?: number;
+  /** A finished shell's or monitor's exit status, when the harness says. */
+  exitCode?: number;
 }
 
 /** Wire payload of job.started / job.updated / job.finished. Every field but
@@ -702,7 +714,66 @@ export interface JobPayload {
   outputFile?: string;
   backgrounded?: boolean;
   hidden?: boolean;
+  exitCode?: number;
 }
+
+/** The ack of `thread_job_output {threadId, jobId, offset}`: the output past
+    `offset`, and where the job stands now. */
+export interface JobOutputResult {
+  text: string;
+  /** The offset to ask from next. */
+  offset: number;
+  /** The job has finished and every byte of its output has been read. */
+  done: boolean;
+  status?: JobStatus;
+  exitCode?: number;
+  finishedAt?: number;
+  lastActivityAt?: number;
+}
+
+/** GET /api/threads/{id}/work: what a thread's Work view shows without its
+    history. Same window as the snapshot's jobs. */
+export interface WorkPayload {
+  /** Live, failed-and-not-dismissed, and finished since lastViewedSeq (newest 20). */
+  jobs: Job[];
+  /** The thread's pending permissions, each with the job that asked. */
+  pending: PendingPermission[];
+  /** Finished jobs not in `jobs`. */
+  historyCount: number;
+  lastViewedSeq: number;
+  workAckSeq: number;
+}
+
+/** One turn's finished jobs in a history page. A turn can straddle a page
+    boundary: the client merges by turnId. */
+export interface WorkHistoryTurn {
+  /** Empty for jobs started outside any turn. */
+  turnId: string;
+  turnSeq?: number;
+  jobs: Job[];
+}
+
+/** GET /api/threads/{id}/work/history?before=&limit=: finished jobs, newest
+    first, grouped by turn. */
+export interface WorkHistoryPage {
+  turns: WorkHistoryTurn[];
+  /** The `before` for the next (older) page; absent on the last one. */
+  nextBefore?: number;
+}
+
+/** A thread's own running work, never its children's: running agents,
+    shells and monitors, requests waiting on the user, and failed jobs not
+    yet dismissed. Each count is absent when zero, the whole thing when all are. */
+export interface ThreadWork {
+  a?: number;
+  s?: number;
+  m?: number;
+  w?: number;
+  f?: number;
+}
+
+/** One change to the thread list, in a `threads_delta` frame. */
+export type ThreadDeltaOp = { op: "upsert"; thread: ThreadMeta } | { op: "remove"; id: string };
 
 export interface WorkspaceState {
   phase: string;
@@ -966,6 +1037,13 @@ export interface ThreadMeta {
   /** The agent this thread runs for. Agent threads are listed under their
       agent, never in the sidebar's thread list. */
   agentId?: string;
+  /** The thread's own running work (see ThreadWork); absent when there is none.
+      Its children's is summed on the client (lib/work.ts). */
+  work?: ThreadWork;
+  /** Delegated children that still owe this thread a result. */
+  awaiting?: number;
+  /** Failures with finishedSeq at or below this are dismissed, on every device. */
+  workAckSeq?: number;
 }
 
 /** Which of an agent's two versioned texts: its system prompt, or the
@@ -1544,6 +1622,7 @@ export interface ServerFrame {
   type:
     | "welcome"
     | "threads"
+    | "threads_delta"
     | "harnesses"
     | "projects"
     | "quotas"
@@ -1563,6 +1642,9 @@ export interface ServerFrame {
   /** Content hash of the server's UI bundle; a mismatch means we are stale. */
   build?: string;
   threads?: ThreadMeta[];
+  /** On a threads_delta frame: the rows that changed since the last list
+      frame, in order. The whole list comes only on welcome and a resync. */
+  ops?: ThreadDeltaOp[];
   harnesses?: HarnessMeta[];
   projects?: Project[];
   /** Every provider instance's cached usage limits; the whole list, always. */
