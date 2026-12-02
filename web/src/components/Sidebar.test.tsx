@@ -1172,6 +1172,27 @@ describe("delegated threads", () => {
   });
 });
 
+// A phone's drawer covers the open thread, so a turn that ends there is news
+// nobody has read; on a desktop the thread sits beside the list, being read.
+describe("the open thread's row", () => {
+  const doneUnread = { attention: "needs_prompt" as const, headSeq: 9, lastViewedSeq: 4, doneSeq: 9 };
+  const row = () => screen.getByRole("button", { name: /^Thread a/ });
+
+  it("announces a done nobody has read in a phone's drawer", () => {
+    viewport("phone");
+    renderSidebar({ threads: [thread("a", doneUnread), thread("b")], activeId: "a" });
+    expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
+    expect(within(row()).getByText("Thread a").className).toContain("font-semibold");
+  });
+
+  it("stays quiet on a desktop, where the thread is on screen", () => {
+    viewport("desktop");
+    renderSidebar({ threads: [thread("a", doneUnread), thread("b")], activeId: "a" });
+    expect(within(row()).queryByLabelText("New since you last looked")).toBeNull();
+    expect(within(row()).getByText("Thread a").className).not.toContain("font-semibold");
+  });
+});
+
 describe("Sidebar: agents", () => {
   const projects = [
     { id: "p1", name: "repo", folders: [], createdAt: 2 },
