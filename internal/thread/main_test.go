@@ -3,6 +3,8 @@ package thread
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -24,7 +26,23 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	// Every test folder is made under the system temp folder, and on a box
+	// other people and tests share, something sometimes leaves a .git right in
+	// it. Above a test's plain folder that makes it a repository: the folder
+	// reads as git and a thread meant to work in it gets a copy instead. Git
+	// and project.IsGit both stop short of a ceiling, so nothing above the
+	// temp folder can reach a test.
+	if err := os.Setenv("GIT_CEILING_DIRECTORIES", ceilings()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
+}
+
+// ceilings is GIT_CEILING_DIRECTORIES with the temp folder added.
+func ceilings() string {
+	list := append(filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")), os.TempDir())
+	return strings.Join(list, string(filepath.ListSeparator))
 }

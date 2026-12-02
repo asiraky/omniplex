@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -201,13 +202,44 @@ func ResolveHook(root, rel string) (string, error) {
 // IsGit reports whether dir is inside a git working tree, by looking for a
 // .git entry in it or any folder above it. A stat walk, not a git process,
 // because it runs for every folder whenever the project list is sent.
+//
+// The walk stops where git's own search does: it never climbs into a folder
+// named in GIT_CEILING_DIRECTORIES, so the two agree on what is a repository.
 func IsGit(dir string) bool {
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+	ceilings := ceilingDirs()
+	start := filepath.Clean(dir)
+	// Git checks ceilings against the folder's real path, so a walk that has
+	// to honour one walks that path too.
+	if len(ceilings) > 0 {
+		if resolved, err := filepath.EvalSymlinks(start); err == nil {
+			start = resolved
+		}
+	}
+	for d := start; ; {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
 			return true
 		}
-		if filepath.Dir(d) == d {
+		up := filepath.Dir(d)
+		if up == d || slices.Contains(ceilings, up) {
 			return false
 		}
+		d = up
 	}
+}
+
+// ceilingDirs is GIT_CEILING_DIRECTORIES as cleaned absolute paths, each also
+// under the name symlinks resolve it to, which is the name git compares. Git
+// ignores a relative entry, and so does this.
+func ceilingDirs() []string {
+	var out []string
+	for _, c := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
+		if !filepath.IsAbs(c) {
+			continue
+		}
+		out = append(out, filepath.Clean(c))
+		if resolved, err := filepath.EvalSymlinks(c); err == nil {
+			out = append(out, resolved)
+		}
+	}
+	return out
 }
