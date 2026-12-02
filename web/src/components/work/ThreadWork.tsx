@@ -5,16 +5,23 @@ import type { ChildPromptControls } from "~/app/useChildPrompts";
 import type { PanelControls } from "~/app/usePanel";
 import type { WorkAck } from "~/app/workAcks";
 import type { Client } from "~/client";
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "~/components/ui/sheet";
+import { chunk } from "~/lib/chunk";
 import { copyText } from "~/lib/clipboard";
 import { toast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 import type { ThreadTree } from "~/threadTree";
+import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
 
 import type { WorkActions } from "./actions";
 import { WorkNewsSource } from "./workNews";
-import { WorkSurface } from "./WorkSurface";
+
+// The Work view stays out of the first load: it shows only in the panel's Work
+// tab or the phone's sheet, never on first paint. It is fetched once the page
+// is idle, so a first open rarely waits.
+const workSurface = chunk(() => import("./WorkSurface").then((m) => m.WorkSurface));
 
 const failed = (what: string) => (e: unknown) =>
   toast.error(what, { description: e instanceof Error ? e.message : String(e) });
@@ -52,6 +59,8 @@ export function ThreadWork({
   const desktop = useIsDesktop();
   const { workSlot, workSheet, closeWorkSheet, workFocus, workFocusTaken } = panel;
   const [full, setFull] = useState(false);
+  useIdlePrefetch(workSurface);
+  const { loaded: WorkSurface, failed: surfaceFailed } = useChunk(workSurface, !!workSlot || workSheet);
 
   const actions = useMemo<WorkActions>(() => {
     const client = () => {
@@ -102,19 +111,22 @@ export function ThreadWork({
 
   const onFullScreen = useCallback((f: boolean) => setFull(f), []);
 
-  const surface = (phone: boolean, onClose?: () => void) => (
-    <WorkSurface
-      threadId={threadId}
-      tree={tree}
-      lastViewedSeq={lastViewedSeq}
-      actions={actions}
-      phone={phone}
-      focus={workFocus}
-      onFocusTaken={workFocusTaken}
-      onClose={onClose}
-      onFullScreen={phone ? onFullScreen : undefined}
-    />
-  );
+  const surface = (phone: boolean, onClose?: () => void) =>
+    WorkSurface ? (
+      <WorkSurface
+        threadId={threadId}
+        tree={tree}
+        lastViewedSeq={lastViewedSeq}
+        actions={actions}
+        phone={phone}
+        focus={workFocus}
+        onFocusTaken={workFocusTaken}
+        onClose={onClose}
+        onFullScreen={phone ? onFullScreen : undefined}
+      />
+    ) : (
+      <ChunkFallback failed={surfaceFailed} className="flex-1 text-sm" />
+    );
 
   return (
     <>
