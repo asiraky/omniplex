@@ -2201,7 +2201,7 @@ func (o *orchestrator) reach(ctx context.Context, parent string, b *wakeBatch) (
 		o.forget(parent, b)
 		return nil, false
 	}
-	actor, err := o.s.mgr.Get(o.ctx, parent)
+	actor, err := o.s.mgr.Get(o.ctx, parent) // o.ctx: close stops this wait
 	if err != nil {
 		o.s.logf("wake %s: %v", parent, err)
 		o.forget(parent, b)
