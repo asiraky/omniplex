@@ -44,9 +44,9 @@ export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert 
   if (now === "needs_permission" && was !== now) return { kind: "permission" };
   // A question tool waiting is what the person has to answer now, so it wins
   // over an ask in the same sighting (after a reconnect, an ask turns back),
-  // and none of the row's ask text is its.
+  // and none of the row's notify text is its.
   if (now === "needs_answer" && was !== now) return { kind: "question" };
-  if (moved("askSeq")) return { kind: "question", text: next.askText };
+  if (moved("askSeq")) return { kind: "question", text: next.notifyText };
   if ((now === "failed" && was !== now) || moved("failSeq")) return { kind: "failed" };
   if (moved("doneSeq")) {
     // A question or a failure nobody has read yet was said when it was
@@ -95,6 +95,6 @@ const content: Record<AlertKind, Pick<AlertToast, "variant" | "title" | "sound" 
  * underneath, as the thread it came from.
  */
 export function alertToast(alert: Alert, thread: ThreadMeta): AlertToast {
-  const t = content[alert.kind];
-  return { ...t, title: alert.text || t.title, description: thread.title?.trim() || "Untitled thread" };
+  const base = content[alert.kind];
+  return { ...base, title: alert.text || base.title, description: thread.title?.trim() || "Untitled thread" };
 }

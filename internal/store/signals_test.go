@@ -141,9 +141,8 @@ func (r *signalRig) row() ThreadMeta {
 }
 
 // The row keeps what the latest notify said, so a toast can say it: a later
-// notify replaces it, a prose question or a notify with nothing to say clears
-// it, the person sending anything clears it, a long one is clipped, and other
-// signals leave it be.
+// notify replaces it, the person sending anything clears it, a long one is
+// clipped, and other signals, a prose question among them, leave it be.
 func TestTheRowKeepsTheLatestNotifysText(t *testing.T) {
 	r := newSignalRig(t)
 	notify := func(text string) {
@@ -152,15 +151,15 @@ func TestTheRowKeepsTheLatestNotifysText(t *testing.T) {
 	}
 	want := func(step, text string) {
 		t.Helper()
-		if got := r.row().AskText; got != text {
-			t.Fatalf("%s: row ask text = %q, want %q", step, got, text)
+		if got := r.row().NotifyText; got != text {
+			t.Fatalf("%s: row notify text = %q, want %q", step, got, text)
 		}
 		list, err := r.s.ListThreads(context.Background())
 		if err != nil || len(list) != 1 {
 			t.Fatalf("%s: list: %v %+v", step, err, list)
 		}
-		if got := list[0].AskText; got != text {
-			t.Fatalf("%s: listed ask text = %q, want %q", step, got, text)
+		if got := list[0].NotifyText; got != text {
+			t.Fatalf("%s: listed notify text = %q, want %q", step, got, text)
 		}
 	}
 
@@ -175,23 +174,19 @@ func TestTheRowKeepsTheLatestNotifysText(t *testing.T) {
 	r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginScheduled})
 	want("a turn nobody asked for", "Which branch?")
 	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: "So, which one shall I take?"})
-	want("prose question", "")
-
-	notify("Which branch?")
+	want("prose question after it", "Which branch?")
 	r.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q1", TurnID: "t1", Origin: proto.OriginHuman})
 	want("the person answering", "")
+	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: "So, which one shall I take?"})
+	want("prose question on its own", "")
 
-	notify("Which branch?")
-	notify("")
-	want("empty notify", "")
-
-	notify(strings.Repeat("é", askTextLimit))
-	want("notify at the limit", strings.Repeat("é", askTextLimit))
-	notify(strings.Repeat("é", askTextLimit+1))
-	clipped := r.row().AskText
-	if n := utf8.RuneCountInString(clipped); n != askTextLimit || !strings.HasSuffix(clipped, "…") ||
-		!strings.HasPrefix(clipped, strings.Repeat("é", askTextLimit-1)) {
-		t.Fatalf("over-long notify kept %d runes: %q; want %d ending in an ellipsis", n, clipped, askTextLimit)
+	notify(strings.Repeat("é", notifyTextLimit))
+	want("notify at the limit", strings.Repeat("é", notifyTextLimit))
+	notify(strings.Repeat("é", notifyTextLimit+1))
+	clipped := r.row().NotifyText
+	if n := utf8.RuneCountInString(clipped); n != notifyTextLimit || !strings.HasSuffix(clipped, "…") ||
+		!strings.HasPrefix(clipped, strings.Repeat("é", notifyTextLimit-1)) {
+		t.Fatalf("over-long notify kept %d runes: %q; want %d ending in an ellipsis", n, clipped, notifyTextLimit)
 	}
 }
 

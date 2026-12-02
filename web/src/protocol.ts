@@ -925,12 +925,12 @@ export interface ThreadMeta {
    */
   askSeq?: number;
   /**
-   * What that ask said, when it was a `notify`: the message, clipped short by
-   * the server since every thread list carries it. Absent for a prose
-   * question, for a notify that said nothing, and once the person sends
-   * anything.
+   * What the latest `notify` said: the message, clipped short by the server
+   * since every thread list carries it. A prose question after it leaves it,
+   * as what the thread still wants. Absent until a notify, and once the
+   * person sends anything.
    */
-  askText?: string;
+  notifyText?: string;
   /**
    * The log seq at which the thread last started failing: once per episode,
    * which a successful turn ends. Raises the "failed" toast and `new`.

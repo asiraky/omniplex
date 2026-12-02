@@ -132,29 +132,29 @@ describe("alertToast", () => {
   });
 
   it("leads with what the thread said it needs, its name underneath", () => {
-    const prev = meta("needs_prompt", { askSeq: 3, askText: "Old question?" });
-    const next = meta("needs_prompt", { askSeq: 9, askText: "Approve the deploy plan?" });
+    const prev = meta("needs_prompt", { askSeq: 3, notifyText: "Old question?" });
+    const next = meta("needs_prompt", { askSeq: 9, notifyText: "Approve the deploy plan?" });
     const t = alertToast(alertFor(prev, next)!, next);
     expect(t.title).toBe("Approve the deploy plan?");
     expect(t.description).toBe("Fix the build");
   });
 
-  it("falls back to the kind of alert when the ask said nothing", () => {
+  it("falls back to the kind of alert when no notify said anything", () => {
     const next = meta("needs_prompt", { askSeq: 9 });
     expect(alertToast(alertFor(meta("working"), next)!, next).title).toBe("Question waiting");
   });
 
   it("does not put an older ask's words on a question tool waiting", () => {
-    // The row still carries the text of the ask at seq 3; this alert is the
+    // The row still carries the text of the notify at seq 3; this alert is the
     // pending question, which moved nothing.
-    const extra = { askSeq: 3, askText: "Old question?" };
+    const extra = { askSeq: 3, notifyText: "Old question?" };
     const next = meta("needs_answer", extra);
     expect(alertToast(alertFor(meta("working", extra), next)!, next).title).toBe("Question waiting");
   });
 
   it("lets a question tool waiting win over an ask in the same sighting", () => {
     // A reconnect spans an ask a turn ago and the question tool pending now.
-    const next = meta("needs_answer", { askSeq: 9, askText: "Which branch?" });
+    const next = meta("needs_answer", { askSeq: 9, notifyText: "Which branch?" });
     expect(alertToast(alertFor(meta("working", { askSeq: 3 }), next)!, next).title).toBe("Question waiting");
   });
 });
