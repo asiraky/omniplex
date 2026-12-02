@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkNode, WorkRollup, WorkState } from "~/lib/work";
 import type { Job, ThreadMeta } from "~/protocol";
 
-import { beyondItself, spentText } from "./format";
+import { beyondItself, nodeLine, spentText } from "./format";
 
 const rollup = (needsYou: number): WorkRollup => ({ running: 2, watching: 1, needsYou, failed: 1 });
 
@@ -56,5 +56,23 @@ describe("spentText", () => {
 
   it("floors a sub-cent cost", () => {
     expect(spentText([job({ cost: 0.004 })], false)).toBe("<$0.01");
+  });
+});
+
+describe("nodeLine for a delegated thread", () => {
+  const none: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
+
+  it("says a thread in its turn is working", () => {
+    const n = { ...thread("running"), thread: { ...thread("running").thread!, attention: "working" } as ThreadMeta };
+    expect(nodeLine(n, 0).text).toBe("working");
+  });
+
+  it("says what still runs under a thread whose turn ended", () => {
+    const n = { ...thread("done"), rollup: { ...none, watching: 1 } };
+    expect(nodeLine(n, 0).text).toBe("done · 1 still running");
+  });
+
+  it("says done when nothing runs under it", () => {
+    expect(nodeLine({ ...thread("done"), rollup: none }, 0).text).toBe("done");
   });
 });

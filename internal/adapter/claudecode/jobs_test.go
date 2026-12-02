@@ -1,10 +1,8 @@
 package claudecode
 
 import (
-	"encoding/json"
 	"testing"
 
-	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
@@ -259,37 +257,31 @@ func TestMonitorCallStartsAMonitorJob(t *testing.T) {
 		"task_id": "m1", "tool_use_id": "tuM", "status": "failed", "summary": `Monitor "tail" script failed (exit 144)`,
 	})))
 
-	state := projection.New("t")
-	var seq int64
-	for {
-		select {
-		case e := <-s.events:
-			seq++
-			b, err := json.Marshal(e.Payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			state.Apply(proto.Event{Seq: seq, Timestamp: seq * 1000, Type: e.Type, Payload: b})
-			if p, ok := e.Payload.(proto.JobPayload); ok && p.JobID == "m1" && p.Kind == proto.JobShell {
-				t.Fatalf("a monitor's row called it a shell: %s %+v", e.Type, p)
-			}
-			continue
-		default:
+	rows := drainJobs(t, s)
+	for _, r := range rows {
+		if r.JobID == "m1" && r.Kind == proto.JobShell {
+			t.Fatalf("a monitor's row called it a shell: %s %+v", r.Type, r.JobPayload)
 		}
-		break
 	}
+	// Kind is stamped once, on the start row. The finish carries the
+	// harness's summary, which is where a monitor's exit status is read from.
 	kinds := map[string]string{}
-	var exit *int
-	for _, j := range state.Jobs {
-		kinds[j.ID] = j.Kind
-		if j.ID == "m1" {
-			exit = j.ExitCode
+	var finish *proto.JobPayload
+	for _, r := range rows {
+		if r.Kind != "" {
+			kinds[r.JobID] = r.Kind
+		}
+		if r.JobID == "m1" && r.Type == proto.JobFinished {
+			finish = &r.JobPayload
 		}
 	}
 	if kinds["m1"] != proto.JobMonitor || kinds["b1"] != proto.JobShell {
 		t.Fatalf("job kinds = %v", kinds)
 	}
-	if exit == nil || *exit != 144 {
-		t.Fatalf("monitor exit code = %v", exit)
+	if finish == nil || finish.Status != proto.JobFailed {
+		t.Fatalf("monitor finish = %+v", finish)
+	}
+	if exit := proto.ExitCodeFromSummary(finish.Activity); exit == nil || *exit != 144 {
+		t.Fatalf("monitor exit code = %v from %q", exit, finish.Activity)
 	}
 }

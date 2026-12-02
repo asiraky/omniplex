@@ -23,8 +23,9 @@ export function nodeLine(n: WorkNode, now: number): { text: string; tone?: "warn
     const status = childStatus(t);
     if (n.state === "waiting") return { text: `needs you · ${status.toLowerCase()}`, tone: "warn" };
     if (n.state === "failed") return { text: "failed", tone: "fail" };
-    if (n.state === "running") return { text: [t.harness, t.model].filter(Boolean).join(" · ") || "working" };
-    return { text: status.toLowerCase() };
+    if (n.state === "running") return { text: "working" };
+    const live = n.rollup ? n.rollup.running + n.rollup.watching : 0;
+    return { text: live ? `${status.toLowerCase()} · ${live} still running` : status.toLowerCase() };
   }
   const j = n.job!;
   switch (n.state) {

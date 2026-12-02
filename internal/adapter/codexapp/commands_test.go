@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
@@ -33,44 +32,69 @@ func commandOutput(thread, turn, id, text string) string {
 
 func exitCode(n int) *int { return &n }
 
-// fold applies emissions to a projection in order, each a second apart.
-type fold struct {
-	state *projection.State
-	seq   int64
-}
-
-func newFold() *fold { return &fold{state: projection.New("t")} }
-
-func (f *fold) apply(t *testing.T, es []proto.Emission) {
+// jobOf is job id's rows from es laid over each other, later fields over
+// earlier: what the adapter has said about the job so far. Nothing derived.
+func jobOf(t *testing.T, es []proto.Emission, id string) proto.JobPayload {
 	t.Helper()
+	var j proto.JobPayload
 	for _, e := range es {
-		b, err := json.Marshal(e.Payload)
-		if err != nil {
-			t.Fatal(err)
+		p, ok := e.Payload.(proto.JobPayload)
+		if !ok || p.JobID != id {
+			continue
 		}
-		f.seq++
-		f.state.Apply(proto.Event{Seq: f.seq, Timestamp: f.seq * 1000, Type: e.Type, Payload: b})
+		j.JobID = id
+		if p.Kind != "" {
+			j.Kind = p.Kind
+		}
+		if p.ToolCallID != "" {
+			j.ToolCallID = p.ToolCallID
+		}
+		if p.ParentJobID != "" {
+			j.ParentJobID = p.ParentJobID
+		}
+		if p.Name != "" {
+			j.Name = p.Name
+		}
+		if p.Status != "" {
+			j.Status = p.Status
+		}
+		if p.ExitCode != nil {
+			j.ExitCode = p.ExitCode
+		}
 	}
+	if j.JobID == "" {
+		t.Fatalf("no job %s in %+v", id, es)
+	}
+	return j
 }
 
-func (f *fold) job(t *testing.T, id string) projection.Job {
-	t.Helper()
-	for _, j := range f.state.Jobs {
-		if j.ID == id {
-			return j
+// callStatus is the last status the adapter gave tool call id in es.
+func callStatus(es []proto.Emission, id string) string {
+	var status string
+	for _, e := range es {
+		switch p := e.Payload.(type) {
+		case proto.ToolCallStartedPayload:
+			if p.ToolCallID == id && p.Status != "" {
+				status = p.Status
+			}
+		case proto.ToolCallUpdatedPayload:
+			if p.ToolCallID == id && p.Status != "" {
+				status = p.Status
+			}
 		}
 	}
-	t.Fatalf("no job %s in %+v", id, f.state.Jobs)
-	return projection.Job{}
+	return status
 }
 
-func (f *fold) tool(t *testing.T, id string) projection.Item {
-	t.Helper()
-	it, ok := f.state.ItemByID(id)
-	if !ok {
-		t.Fatalf("no item %s", id)
+// outputOf is the output deltas the adapter streamed on tool call id in es.
+func outputOf(es []proto.Emission, id string) []string {
+	var out []string
+	for _, e := range es {
+		if p, ok := e.Payload.(proto.ToolCallUpdatedPayload); ok && p.ToolCallID == id && p.OutputDelta != "" {
+			out = append(out, p.OutputDelta)
+		}
 	}
-	return it
+	return out
 }
 
 // A command still running when its turn ends — an interrupted turn too: codex
@@ -84,8 +108,6 @@ func TestCommandOutlivingItsTurnIsAShellJob(t *testing.T) {
 			s := subagentSession(t)
 			s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "turn-a"}))
 			openTurn(s, "turn-a")
-			f := newFold()
-
 			notify(s, "item/started", commandItem("thread-1", "turn-a", "exec-quick", "inProgress", nil))
 			notify(s, "item/completed", commandItem("thread-1", "turn-a", "exec-quick", "completed", exitCode(0)))
 			notify(s, "item/started", commandItem("thread-1", "turn-a", "exec-bg", "inProgress", nil))
@@ -104,34 +126,39 @@ func TestCommandOutlivingItsTurnIsAShellJob(t *testing.T) {
 			if start < 0 || finish < 0 || start > finish {
 				t.Fatalf("job must start before the turn finishes: %+v", got)
 			}
-			f.apply(t, got)
-			if n := len(f.state.Jobs); n != 1 {
-				t.Fatalf("jobs = %+v, want only the background command", f.state.Jobs)
+			if started := jobs(got, proto.JobStarted); len(started) != 1 || started[0].JobID != "exec-bg" {
+				t.Fatalf("started = %+v, want only the background command", started)
 			}
-			j := f.job(t, "exec-bg")
+			j := jobOf(t, got, "exec-bg")
 			if j.Kind != proto.JobShell || j.ToolCallID != "exec-bg" || j.Status != proto.JobRunning ||
 				j.Name != "for i in 1 2 3; do echo tick $i; sleep 6; done; exit 3" {
 				t.Fatalf("job = %+v", j)
 			}
-			if it := f.tool(t, "exec-bg"); it.Status != proto.StatusInProgress {
-				t.Fatalf("the turn's end settled the background call: %+v", it)
+			if st := callStatus(got, "exec-bg"); st != proto.StatusInProgress {
+				t.Fatalf("the turn's end settled the background call: %s", st)
 			}
-			before := j.LastActivityAt
 
+			// Output after the turn is the job showing life: it reaches the
+			// call, which is what the job is keyed to.
 			notify(s, "item/commandExecution/outputDelta", commandOutput("thread-1", "turn-a", "exec-bg", "tick 2\n"))
-			f.apply(t, drain(s))
-			if j := f.job(t, "exec-bg"); j.LastActivityAt <= before {
-				t.Fatalf("output after the turn did not move the job's activity: %d <= %d", j.LastActivityAt, before)
+			after := drain(s)
+			if out := outputOf(after, "exec-bg"); fmt.Sprint(out) != fmt.Sprint([]string{"tick 2\n"}) {
+				t.Fatalf("output after the turn = %q, from %+v", out, after)
 			}
+			got = append(got, after...)
 
 			notify(s, "item/completed", commandItem("thread-1", "turn-a", "exec-bg", "failed", exitCode(3)))
-			f.apply(t, drain(s))
-			j = f.job(t, "exec-bg")
-			if j.Status != proto.JobFailed || j.ExitCode == nil || *j.ExitCode != 3 || j.FinishedSeq == 0 {
+			after = drain(s)
+			if fin := jobs(after, proto.JobFinished); len(fin) != 1 || fin[0].JobID != "exec-bg" {
+				t.Fatalf("finish = %+v", fin)
+			}
+			got = append(got, after...)
+			j = jobOf(t, got, "exec-bg")
+			if j.Status != proto.JobFailed || j.ExitCode == nil || *j.ExitCode != 3 {
 				t.Fatalf("finished job = %+v", j)
 			}
-			if it := f.tool(t, "exec-bg"); it.Status != proto.StatusFailed {
-				t.Fatalf("call = %+v", it)
+			if st := callStatus(got, "exec-bg"); st != proto.StatusFailed {
+				t.Fatalf("call status = %s", st)
 			}
 		})
 	}
@@ -147,9 +174,7 @@ func TestChildCommandOutlivingItsTurnIsAJobInsideTheChild(t *testing.T) {
 	childTurn(s, "child-a", "ct")
 	notify(s, "item/started", commandItem("child-a", "ct", "exec-c", "inProgress", nil))
 	childDone(s, "child-a", "ct", "completed")
-	f := newFold()
 	got := drain(s)
-	f.apply(t, got)
 
 	var order []string
 	for _, e := range got {
@@ -161,17 +186,17 @@ func TestChildCommandOutlivingItsTurnIsAJobInsideTheChild(t *testing.T) {
 	if fmt.Sprint(order) != fmt.Sprint(want) {
 		t.Fatalf("job rows = %v, want %v", order, want)
 	}
-	j := f.job(t, "exec-c")
-	if j.Kind != proto.JobShell || j.ParentJobID != "child-a" || j.Depth != f.job(t, "child-a").Depth+1 || j.Status != proto.JobRunning {
+	j := jobOf(t, got, "exec-c")
+	if j.Kind != proto.JobShell || j.ParentJobID != "child-a" || j.Status != proto.JobRunning {
 		t.Fatalf("child's command job = %+v", j)
 	}
-	if it := f.tool(t, "exec-c"); it.Status != proto.StatusInProgress {
-		t.Fatalf("the child's finish settled its background call: %+v", it)
+	if st := callStatus(got, "exec-c"); st != proto.StatusInProgress {
+		t.Fatalf("the child's finish settled its background call: %s", st)
 	}
 
 	notify(s, "item/completed", commandItem("child-a", "ct", "exec-c", "completed", exitCode(0)))
-	f.apply(t, drain(s))
-	if j := f.job(t, "exec-c"); j.Status != proto.JobCompleted || j.ExitCode == nil || *j.ExitCode != 0 {
+	got = append(got, drain(s)...)
+	if j := jobOf(t, got, "exec-c"); j.Status != proto.JobCompleted || j.ExitCode == nil || *j.ExitCode != 0 {
 		t.Fatalf("finished = %+v", j)
 	}
 }

@@ -1,13 +1,11 @@
 package piapp
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
@@ -69,39 +67,48 @@ func bashEnd(id string, isError bool, text string) string {
 	return fmt.Sprintf(`{"type":"tool_execution_end","toolCallId":%q,"toolName":"bash","isError":%t,"result":{"content":[{"type":"text","text":%q}]}}`, id, isError, text)
 }
 
-// fold applies emissions to a projection in order, a second apart.
-type fold struct {
-	state *projection.State
-	seq   int64
-}
-
-func newFold(t *testing.T) *fold {
-	f := &fold{state: projection.New("t")}
-	f.apply(t, []proto.Emission{proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1"})})
-	return f
-}
-
-func (f *fold) apply(t *testing.T, es []proto.Emission) {
+// jobOf is job id's rows from es laid over each other, later fields over
+// earlier: what the adapter has said about the job so far. Nothing derived.
+func jobOf(t *testing.T, es []proto.Emission, id string) proto.JobPayload {
 	t.Helper()
+	var j proto.JobPayload
 	for _, e := range es {
-		b, err := json.Marshal(e.Payload)
-		if err != nil {
-			t.Fatal(err)
+		p, ok := e.Payload.(proto.JobPayload)
+		if !ok || p.JobID != id {
+			continue
 		}
-		f.seq++
-		f.state.Apply(proto.Event{Seq: f.seq, Timestamp: f.seq * 1000, Type: e.Type, Payload: b})
+		j.JobID = id
+		if p.Kind != "" {
+			j.Kind = p.Kind
+		}
+		if p.ToolCallID != "" {
+			j.ToolCallID = p.ToolCallID
+		}
+		if p.Name != "" {
+			j.Name = p.Name
+		}
+		if p.Status != "" {
+			j.Status = p.Status
+		}
+		if p.ExitCode != nil {
+			j.ExitCode = p.ExitCode
+		}
 	}
+	if j.JobID == "" {
+		t.Fatalf("no job %s in %+v", id, es)
+	}
+	return j
 }
 
-func (f *fold) job(t *testing.T, id string) projection.Job {
-	t.Helper()
-	for _, j := range f.state.Jobs {
-		if j.ID == id {
-			return j
+// outputOf is the output deltas the adapter streamed on tool call id in es.
+func outputOf(es []proto.Emission, id string) []string {
+	var out []string
+	for _, e := range es {
+		if p, ok := e.Payload.(proto.ToolCallUpdatedPayload); ok && p.ToolCallID == id && p.OutputDelta != "" {
+			out = append(out, p.OutputDelta)
 		}
 	}
-	t.Fatalf("no job %s in %+v", id, f.state.Jobs)
-	return projection.Job{}
+	return out
 }
 
 func jobRows(es []proto.Emission, typ string) []proto.JobPayload {
@@ -160,43 +167,32 @@ func TestLongShellCallIsAShellJob(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s, ft := shellSession()
-			f := newFold(t)
-			f.apply(t, feed(t, s, bashStart("c1", "./watch.sh --long")))
+			all := feed(t, s, bashStart("c1", "./watch.sh --long"))
 			ft.elapse(9 * time.Second)
 			if rows := jobRows(pending(s), proto.JobStarted); len(rows) != 0 {
 				t.Fatalf("job before ten seconds: %+v", rows)
 			}
 			ft.elapse(shellAfter)
-			got := pending(s)
-			f.apply(t, got)
-			j := f.job(t, "t1:c1")
+			all = append(all, pending(s)...)
+			j := jobOf(t, all, "t1:c1")
 			if j.Kind != proto.JobShell || j.ToolCallID != "t1:c1" || j.Status != proto.JobRunning || j.Name != "./watch.sh --long" {
 				t.Fatalf("job = %+v", j)
 			}
 
-			before := j.LastActivityAt
-			got = feed(t, s, bashUpdate("c1", "tick 1\n"), bashUpdate("c1", "tick 1\ntick 2\n"))
-			var deltas []string
-			for _, e := range got {
-				if p, ok := e.Payload.(proto.ToolCallUpdatedPayload); ok {
-					deltas = append(deltas, p.OutputDelta)
-				}
+			// Output streams on the job's call, which is the job showing life.
+			got := feed(t, s, bashUpdate("c1", "tick 1\n"), bashUpdate("c1", "tick 1\ntick 2\n"))
+			if deltas := outputOf(got, j.ToolCallID); fmt.Sprint(deltas) != fmt.Sprint([]string{"tick 1\n", "tick 2\n"}) {
+				t.Fatalf("output deltas on %s = %q, from %+v", j.ToolCallID, deltas, got)
 			}
-			if fmt.Sprint(deltas) != fmt.Sprint([]string{"tick 1\n", "tick 2\n"}) {
-				t.Fatalf("output deltas = %q", deltas)
-			}
-			f.apply(t, got)
-			if j := f.job(t, "t1:c1"); j.LastActivityAt <= before {
-				t.Fatalf("output did not move the job's activity: %d <= %d", j.LastActivityAt, before)
-			}
+			all = append(all, got...)
 
 			got = feed(t, s, bashEnd("c1", c.err, c.result))
 			if len(got) != 2 || got[0].Type != proto.ToolCallUpdated || got[1].Type != proto.JobFinished {
 				t.Fatalf("end = %+v, want the call's update then the job's finish", got)
 			}
-			f.apply(t, got)
-			j = f.job(t, "t1:c1")
-			if j.Status != c.status || fmt.Sprint(deref(j.ExitCode)) != fmt.Sprint(deref(c.exit)) || j.FinishedSeq == 0 {
+			all = append(all, got...)
+			j = jobOf(t, all, "t1:c1")
+			if j.Status != c.status || fmt.Sprint(deref(j.ExitCode)) != fmt.Sprint(deref(c.exit)) {
 				t.Fatalf("finished job = %+v (exit %v), want %s exit %v", j, deref(j.ExitCode), c.status, deref(c.exit))
 			}
 		})
@@ -224,8 +220,7 @@ func TestShellOutputAfterTheSnapshotIsCutToItsTail(t *testing.T) {
 // timer that fires after cannot raise it again.
 func TestShellCallLeftAtTheTurnsEndIsInterrupted(t *testing.T) {
 	s, ft := shellSession()
-	f := newFold(t)
-	f.apply(t, feed(t, s, bashStart("c1", "sleep 600"), bashStart("c2", "sleep 1")))
+	feed(t, s, bashStart("c1", "sleep 600"), bashStart("c2", "sleep 1"))
 	ft.armed[0].stopped = true
 	ft.armed[0].f()
 	got := append(pending(s), feed(t, s, `{"type":"agent_settled"}`)...)
@@ -249,8 +244,7 @@ func TestShellCallLeftAtTheTurnsEndIsInterrupted(t *testing.T) {
 	if strings.Join(order, ", ") != strings.Join(want, ", ") {
 		t.Fatalf("order = %v, want %v", order, want)
 	}
-	f.apply(t, got)
-	if j := f.job(t, "t1:c1"); j.Status != proto.JobInterrupted {
+	if j := jobOf(t, got, "t1:c1"); j.Status != proto.JobInterrupted {
 		t.Fatalf("job = %+v", j)
 	}
 }
