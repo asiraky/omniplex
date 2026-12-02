@@ -143,16 +143,16 @@ func normalise(text string) string {
 	return strings.TrimRightFunc(strings.TrimLeftFunc(n, trim), trim)
 }
 
-// ShellHold is how long a background shell started for a request holds off
-// its done signal. A shell the harness will wake on settles well inside it; a
-// dev server or a watcher never ends, and must not keep the request open
-// forever.
+// ShellHold is how long a background shell or monitor started for a request
+// holds off its done signal. One the harness will wake on settles well inside
+// it; a dev server or a log watcher never ends, and must not keep the request
+// open forever.
 const ShellHold = 30 * time.Minute
 
 // JobHold reports whether jobs started for a request still hold off its done
 // signal. since is the request's RequestAt: jobs from before it belong to an
-// earlier request and never hold a later one. A live subagent or monitor
-// holds with no end (until 0). Live shells hold only until ShellHold after
+// earlier request and never hold a later one. A live subagent holds with no
+// end (until 0). Live shells and monitors hold only until ShellHold after
 // they started; when they are all that holds, until is the latest of those
 // deadlines, in ms, after which the request can settle with them still
 // running. now is passed in so the fold stays free of the wall clock.
@@ -162,9 +162,9 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 			continue
 		}
 		switch j.Kind {
-		case proto.JobAgent, proto.JobMonitor:
+		case proto.JobAgent:
 			return true, 0
-		case proto.JobShell:
+		case proto.JobShell, proto.JobMonitor:
 			if d := j.StartedAt + ShellHold.Milliseconds(); d > now && d > until {
 				until = d
 			}

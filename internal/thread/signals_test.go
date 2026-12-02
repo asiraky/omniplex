@@ -347,8 +347,8 @@ func TestSettleRequestRaisesDoneOncePerRequest(t *testing.T) {
 }
 
 // Work started for a request holds its done: a subagent for as long as it
-// runs, a shell until ShellHold after it started. Work from before the
-// request holds nothing.
+// runs, a shell or monitor until ShellHold after it started. Work from before
+// the request holds nothing.
 func TestRequestHoldReadsTheJobsARequestStarted(t *testing.T) {
 	_, a, _ := signalThread(t, &fakeAdapter{}, "")
 	ctx := context.Background()

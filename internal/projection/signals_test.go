@@ -206,7 +206,9 @@ func TestJobHold(t *testing.T) {
 	}{
 		{name: "nothing", now: since},
 		{name: "agent", jobs: []Job{running(proto.JobAgent, since)}, now: since + time.Hour.Milliseconds(), hold: true},
-		{name: "monitor", jobs: []Job{running(proto.JobMonitor, since+1)}, now: since, hold: true},
+		{name: "monitor within its cap", jobs: []Job{running(proto.JobMonitor, since+1)}, now: since, hold: true, wantUntil: since + 1 + shellCap},
+		{name: "monitor past its cap", jobs: []Job{running(proto.JobMonitor, since)}, now: since + shellCap},
+		{name: "monitor with an agent is open-ended", jobs: []Job{running(proto.JobMonitor, since), running(proto.JobAgent, since)}, now: since, hold: true},
 		{name: "agent from an earlier request", jobs: []Job{running(proto.JobAgent, since-1)}, now: since},
 		{name: "finished agent", jobs: []Job{{Kind: proto.JobAgent, Status: proto.JobCompleted, StartedAt: since}}, now: since},
 		{name: "inert", jobs: []Job{running(proto.JobInert, since)}, now: since},
