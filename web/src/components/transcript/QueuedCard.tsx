@@ -18,6 +18,10 @@ const EDITOR_MAX_PX = 240;
 const action =
   "hover:text-foreground focus-visible:ring-ring inline-flex items-center rounded-sm px-1 py-0.5 transition-colors outline-none focus-visible:ring-2 pointer-coarse:min-h-11";
 
+// A status the footer shows alone, boxed like an action so the footer keeps
+// its height when "Sending…" turns into "Sent".
+const status = "inline-flex items-center px-1 py-0.5 pointer-coarse:min-h-11";
+
 // QueuedCard is a prompt the running turn has not read yet. It sits where it
 // will land and looks like the user bubble it is about to become, dimmed, so
 // the reader can see what is coming. One the harness already holds is read at
@@ -109,7 +113,7 @@ export function QueuedCard({
       )}
       {sent ? (
         <div className="text-muted-foreground mt-1 flex items-center justify-end text-[12px]">
-          <span className="inline-flex items-center px-1 py-0.5 pointer-coarse:min-h-11">Sending…</span>
+          <span className={status}>Sending…</span>
         </div>
       ) : !open && (
         <QueuedFooter
@@ -194,7 +198,7 @@ function QueuedFooter({
   return (
     <div className="text-muted-foreground mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[12px]">
       {queued.sent ? (
-        <span className="px-1">Sent · read after the current step</span>
+        <span className={status}>Sent · read after the current step</span>
       ) : (
         <>
           <span className="px-1">{queued.held ? "Held" : "Queued"}</span>

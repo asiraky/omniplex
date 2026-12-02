@@ -157,7 +157,10 @@ export function ThreadHeader({
   };
   return (
     <header className="px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 md:px-3">
-      <div className="flex items-center gap-2">
+      {/* As tall as an IconButton with or without one in it: "Attaching…"
+          alone would be a text line, and the transcript under it would step
+          down when the thread's actions arrive. */}
+      <div className="flex min-h-11 items-center gap-2 md:min-h-8">
         {/* The open sidebar carries its own collapse button, so this one
             only appears when there is a closed sidebar to reopen. */}
         <IconButton
