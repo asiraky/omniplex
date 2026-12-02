@@ -9,8 +9,8 @@ import { createContext } from "react";
 import { jobState } from "~/lib/work";
 import type { Item, Job, ThreadMeta } from "~/protocol";
 import { formatDuration } from "~/rows";
-import { busy } from "~/threadStatus";
-import { descendants, needsYou, waitsOnUser, type ThreadTree } from "~/threadTree";
+import { busy, waitsOnUser } from "~/threadStatus";
+import { descendants, needsYou, type ThreadTree } from "~/threadTree";
 
 /** The dot a row shows. Running shells and monitors are `watching`: a steady
     grey dot, never a reason to wait. */

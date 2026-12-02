@@ -12,16 +12,8 @@ import (
 	"github.com/asiraky/omniplex/internal/proto"
 )
 
-// thread applies events to a fresh state, numbering them in order. Each
-// event's timestamp is its seq*1000 (see event).
-type thread struct {
-	t   *testing.T
-	s   *State
-	seq int64
-}
-
-func newThread(t *testing.T) *thread { return &thread{t: t, s: New("s1")} }
-
+// apply is add, as the work tests read it. Each event's timestamp is its
+// seq*1000 (see event).
 func (th *thread) apply(typ string, payload any) int64 {
 	th.t.Helper()
 	th.seq++

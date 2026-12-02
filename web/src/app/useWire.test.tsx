@@ -73,7 +73,7 @@ describe("useWire: ackWork", () => {
     act(() => void hook.result.current.ackWork("t1", { seq: 8, failedLeft: 0 }));
     // A frame from before the server took the ack: still held over.
     const ops: ThreadDeltaOp[] = [{ op: "upsert", thread: row({ work: { f: 3, a: 1 }, workAckSeq: 3 }) }];
-    act(() => socket.events!.onThreadsDelta(ops));
+    act(() => socket.events!.onThreadsDelta!(ops));
     expect(t1(hook)).toMatchObject({ workAckSeq: 8, work: { a: 1 } });
 
     await act(async () => refuse(new Error("refused")));
@@ -84,7 +84,7 @@ describe("useWire: ackWork", () => {
     const refuse = refusing();
     const hook = mount();
     act(() => void hook.result.current.ackWork("t1", { seq: 8, failedLeft: 0 }));
-    act(() => socket.events!.onThreadsDelta([{ op: "upsert", thread: row({ work: { a: 1 }, workAckSeq: 9 }) }]));
+    act(() => socket.events!.onThreadsDelta!([{ op: "upsert", thread: row({ work: { a: 1 }, workAckSeq: 9 }) }]));
 
     await act(async () => refuse(new Error("late")));
     expect(t1(hook)).toMatchObject({ workAckSeq: 9, work: { a: 1 } });

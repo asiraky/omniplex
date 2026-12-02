@@ -1603,6 +1603,10 @@ type orchestrator struct {
 	// in it and whatever the thread does between them.
 	failed map[string]int64
 	primed bool
+	// awaiting is, by parent, how many threads in owed still owe it a
+	// result: what its list row says (ThreadMeta.Awaiting). Kept in step by
+	// noteAwaiting.
+	awaiting map[string]int
 	// settleTimer rescans when the earliest shell-only hold on a request
 	// runs out, at settleAt (ms).
 	settleTimer *time.Timer
@@ -1611,11 +1615,6 @@ type orchestrator struct {
 	// window is wakeWindow as it was at boot. Wake timers outlive the
 	// requests that start them, so they never read the package variable.
 	window time.Duration
-
-	// awaiting is, by parent, how many threads in owed still owe it a
-	// result: what its list row says (ThreadMeta.Awaiting). Kept in step by
-	// noteAwaiting.
-	awaiting map[string]int
 
 	sendMu sync.Mutex    // one wake delivery at a time
 	kick   chan struct{} // a scan without a list change

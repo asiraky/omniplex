@@ -18,8 +18,8 @@ import type {
   WorkHistoryPage,
   WorkHistoryTurn,
 } from "~/protocol";
-import { busy, unread } from "~/threadStatus";
-import { descendants, needsYou, needsYouUnder, waitsOnUser, type ThreadTree } from "~/threadTree";
+import { busy, unread, waitsOnUser } from "~/threadStatus";
+import { descendants, needsYou, needsYouUnder, type ThreadTree } from "~/threadTree";
 
 import { jobDone } from "./jobs";
 

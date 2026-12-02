@@ -27,7 +27,7 @@ const threadNode = (over: Partial<ThreadMeta>): WorkNode => ({
   moreDone: 0,
 });
 
-const own = { rootId: "s1", ownerId: "s1", workAckSeq: 0 };
+const own: Parameters<typeof nodeActions>[1] = { rootId: "s1", ownerId: "s1", workAckSeq: 0 };
 const keys = (n: WorkNode, ctx = own) => nodeActions(n, ctx).map((a) => a.key);
 
 describe("nodeActions", () => {

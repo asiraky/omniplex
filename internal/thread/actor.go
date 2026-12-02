@@ -369,8 +369,8 @@ const (
 	cmdRestart        = "restart"
 	cmdCancelRestart  = "cancel_restart"
 	cmdAgentSettings  = "agent_settings"
-	cmdSettle         = "settle_request"
 	cmdAckWork        = "ack_work"
+	cmdSettle         = "settle_request"
 )
 
 // ErrBusy is returned when a composer action arrives while a turn is already

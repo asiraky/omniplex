@@ -63,7 +63,7 @@ describe("threadRollup", () => {
       t("p", { work: { w: 1 } }),
       t("asks", { parentId: "p", attention: "needs_permission" }),
       t("counted", { parentId: "p", attention: "needs_answer", work: { w: 3 } }),
-      t("failed", { parentId: "p", turnFailed: true }),
+      t("failed", { parentId: "p", turnFailed: true, failSeq: 2, lastViewedSeq: 1 }),
     ]);
     expect(threadRollup(tree, "p").needsYou).toBe(1 + 1 + 3 + 1);
   });

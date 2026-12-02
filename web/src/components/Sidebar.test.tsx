@@ -1214,7 +1214,7 @@ describe("delegated threads", () => {
       thread("done", { parentId: "a", title: "Done kid", attention: "needs_prompt", createdAt: 1 }),
       thread("run", { parentId: "a", title: "Busy kid", attention: "working", createdAt: 2 }),
       thread("ask", { parentId: "a", title: "Asking kid", attention: "needs_permission", createdAt: 3 }),
-      thread("bad", { parentId: "a", title: "Broken kid", attention: "needs_prompt", turnFailed: true, createdAt: 4 }),
+      thread("bad", { parentId: "a", title: "Broken kid", attention: "needs_prompt", turnFailed: true, failSeq: 2, lastViewedSeq: 1, createdAt: 4 }),
       thread("b"),
       thread("b-kid", { parentId: "b", attention: "working" }),
     ];
@@ -1280,7 +1280,7 @@ describe("delegated threads", () => {
     expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
   });
 
-  it("keeps a parent's own unread done heavy while a child's wait takes the badge", () => {
+  it("keeps a parent's own unread done heavy beside a child's wait", () => {
     renderSidebar({
       threads: [
         thread("a", { attention: "needs_prompt", headSeq: 9, lastViewedSeq: 5, doneSeq: 9 }),
@@ -1288,7 +1288,7 @@ describe("delegated threads", () => {
       ],
     });
     const row = screen.getByRole("button", { name: /^Thread a/ });
-    expect(row.textContent).toContain("needs you");
+    expect(within(row).getByLabelText(/needs you/i)).toBeTruthy();
     expect(within(row).getByText("Thread a").className).toContain("font-semibold");
   });
 });

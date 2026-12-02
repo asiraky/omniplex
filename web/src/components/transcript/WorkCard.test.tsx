@@ -145,7 +145,7 @@ describe("the delegated threads card", () => {
       [
         child("a"),
         child("b", { attention: "working" }),
-        child("c", { attention: "needs_prompt", turnFailed: true }),
+        child("c", { attention: "needs_prompt", turnFailed: true, failSeq: 2, lastViewedSeq: 1 }),
         child("d", { attention: "needs_permission" }),
         child("e", { attention: "working" }),
       ],
