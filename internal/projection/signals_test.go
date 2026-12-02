@@ -296,12 +296,13 @@ func TestInjectedPromptRequestFollowsItsOrigin(t *testing.T) {
 func TestSignalStateSurvivesSnapshot(t *testing.T) {
 	h := newThread(t)
 	h.add(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q", Prompt: "later", Origin: proto.OriginHuman})
-	h.turn("t1", proto.OriginHuman, "Done.\n\nShall I deploy?", proto.StopEndTurn, "")
+	h.turn("t1", proto.OriginHuman, "Built it.", proto.StopEndTurn, "")
 	h.signals("t1", false)
-	h.turn("t2", proto.OriginWakeup, "", proto.StopError, "limit")
-	h.signals("t2", false)
 	h.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalDone})
-	h.turn("t3", proto.OriginHuman, "", proto.StopError, "limit")
+	h.turn("t2", proto.OriginHuman, "Done.\n\nShall I deploy?", proto.StopEndTurn, "")
+	h.signals("t2", false)
+	h.turn("t3", proto.OriginWakeup, "", proto.StopError, "limit")
+	h.signals("t3", false)
 
 	blob, err := json.Marshal(h.s)
 	if err != nil {
@@ -319,4 +320,63 @@ func TestSignalStateSurvivesSnapshot(t *testing.T) {
 		t.Fatalf("origins lost in a snapshot: turn %q, queued %q", back.Turns[0].Origin, back.Queued[0].Origin)
 	}
 	wantKinds(t, "restored failing thread", TurnSignals(back, "t3", false))
+}
+
+// A request made while an earlier one is still owed carries it on: the done
+// it owes is the earlier one's, so the request keeps its start. Once nothing
+// is owed, the next request starts afresh.
+func TestARequestWhileOneIsOwedKeepsItsStart(t *testing.T) {
+	h := newThread(t)
+	first := h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginHuman})
+	h.add(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q", Prompt: "and this", Origin: proto.OriginHuman})
+	inj := h.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q", TurnID: "t1"})
+	if h.s.RequestSeq != inj || h.s.RequestAt != first*1000 {
+		t.Fatalf("prompt read mid-request: request %d at %d; want %d at %d", h.s.RequestSeq, h.s.RequestAt, inj, first*1000)
+	}
+	h.add(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t1", StopReason: proto.StopEndTurn})
+	next := h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", Origin: proto.OriginHuman})
+	h.add(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t2", StopReason: proto.StopEndTurn})
+	if h.s.RequestSeq != next || h.s.RequestAt != first*1000 {
+		t.Fatalf("turn while owed: request %d at %d; want %d at %d", h.s.RequestSeq, h.s.RequestAt, next, first*1000)
+	}
+
+	h.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalDone})
+	fresh := h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t3", Origin: proto.OriginHuman})
+	if h.s.RequestSeq != fresh || h.s.RequestAt != fresh*1000 {
+		t.Fatalf("request after done: request %d at %d; want %d at %d", h.s.RequestSeq, h.s.RequestAt, fresh, fresh*1000)
+	}
+}
+
+// A request the person stopped owes nothing, and the next request starts
+// afresh.
+func TestAStoppedRequestOwesNothing(t *testing.T) {
+	h := newThread(t)
+	h.turn("t1", proto.OriginHuman, "", proto.StopCancelled, "")
+	h.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalStopped})
+	if h.s.Owed() || h.s.RequestSeq != 0 || h.s.DoneSeq != 0 {
+		t.Fatalf("after stopped: owed %v, request %d, done %d", h.s.Owed(), h.s.RequestSeq, h.s.DoneSeq)
+	}
+	next := h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", Origin: proto.OriginHuman})
+	if !h.s.Owed() || h.s.RequestSeq != next || h.s.RequestAt != next*1000 {
+		t.Fatalf("request after a stop: owed %v, request %d at %d; want %d at %d", h.s.Owed(), h.s.RequestSeq, h.s.RequestAt, next, next*1000)
+	}
+}
+
+// A loop that keeps ending on the same question asks it once, but once the
+// person has answered, the same question is news again.
+func TestTheSameQuestionAfterAnAnswerAsksAgain(t *testing.T) {
+	h := newThread(t)
+	h.turn("t1", proto.OriginWakeup, "Built it.\n\nShall I deploy?", proto.StopEndTurn, "")
+	wantKinds(t, "first ask", h.signals("t1", false), proto.SignalAsk, proto.SignalUpdate)
+	h.turn("t2", proto.OriginWakeup, "Built it again.\n\nShall I deploy?", proto.StopEndTurn, "")
+	wantKinds(t, "same question, no answer", h.signals("t2", false), proto.SignalUpdate)
+	h.turn("t3", proto.OriginHuman, "Rebuilt with your fix.\n\nShall I deploy?", proto.StopEndTurn, "")
+	wantKinds(t, "same question after an answer", h.signals("t3", false), proto.SignalAsk, proto.SignalUpdate)
+
+	// An answer read into a running turn counts the same.
+	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t4", Origin: proto.OriginWakeup})
+	h.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q", TurnID: "t4", Origin: proto.OriginHuman})
+	h.add(proto.MessageChunk, proto.MessageChunkPayload{TurnID: "t4", Role: "agent", Kind: "text", BlockID: "m-t4", Delta: "Rebuilt once more.\n\nShall I deploy?"})
+	h.add(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t4", StopReason: proto.StopEndTurn})
+	wantKinds(t, "same question after an answer read mid-turn", h.signals("t4", false), proto.SignalAsk, proto.SignalUpdate)
 }

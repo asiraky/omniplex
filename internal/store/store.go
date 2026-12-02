@@ -577,6 +577,7 @@ func (s *Store) Append(ctx context.Context, threadID string, em proto.Emission) 
 
 // signalColumns is the extra SET clause, and its arguments, for an event the
 // thread row keeps a signal column for: a human request, or a signal raised.
+// A request the person stopped owes nothing, so it clears request_seq.
 // "" for anything else. Only those event types have their payload decoded.
 func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, error) {
 	switch typ {
@@ -588,12 +589,17 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 			return "", nil, err
 		}
 		if p.Origin == proto.OriginHuman {
-			return `, request_seq = ?, request_at = ?`, []any{seq, ts}, nil
+			// A request made while one is still owed carries it on, so
+			// request_at keeps the first (projection.State.request).
+			return `, request_at = CASE WHEN request_seq > done_seq THEN request_at ELSE ? END, request_seq = ?`, []any{ts, seq}, nil
 		}
 	case proto.SignalRaised:
 		var p proto.SignalPayload
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return "", nil, err
+		}
+		if p.Kind == proto.SignalStopped {
+			return `, request_seq = 0`, nil, nil
 		}
 		if col, ok := signalColumn[p.Kind]; ok {
 			return `, ` + col + ` = ?`, []any{seq}, nil

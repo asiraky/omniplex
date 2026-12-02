@@ -35,6 +35,9 @@ func (s *State) WireCopy(maxTop int) *State {
 		out.Turns[i].Rewindable = out.Turns[i].HarnessRef != ""
 		out.Turns[i].HarnessRef = ""
 	}
+	// The signal bookkeeping is the server's; the client reads signals off
+	// the thread list.
+	out.RequestSeq, out.RequestAt, out.DoneSeq, out.Failing, out.LastAsk = 0, 0, 0, false, ""
 	start := 0
 	if maxTop > 0 {
 		start = windowStart(s.Items, len(s.Items), maxTop)

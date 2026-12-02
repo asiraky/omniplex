@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asiraky/omniplex/internal/auth"
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/push"
 	"github.com/asiraky/omniplex/internal/store"
 )
@@ -170,9 +171,6 @@ func (s *Server) watched(threadID string) bool {
 // notify pushes the agent's message to every subscribed device, unless the
 // thread is already on one of their screens.
 func (s *Server) notify(ctx context.Context, t toolThread, body []byte) (string, error) {
-	if s.push == nil {
-		return "", &toolError{code: http.StatusNotImplemented, msg: "Push notifications are not set up on this Omniplex server, so the user cannot be notified."}
-	}
 	var in struct {
 		Title   string `json:"title"`
 		Body    string `json:"body"`
@@ -196,6 +194,17 @@ func (s *Server) notify(ctx context.Context, t toolThread, body []byte) (string,
 	case "", "low", "normal", "high":
 	default:
 		return "", badArgs("urgency must be low, normal or high")
+	}
+
+	// Asking for the user is needing them, pushed or not: the thread's toast
+	// and badge say so too.
+	if a, ok := s.mgr.Peek(t.id); ok {
+		if err := a.Emit(ctx, proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: in.Body})); err != nil {
+			s.logf("notify signal on %s: %v", t.id, err)
+		}
+	}
+	if s.push == nil {
+		return "", &toolError{code: http.StatusNotImplemented, msg: "Push notifications are not set up on this Omniplex server, so no device was notified. The thread is marked as needing the user."}
 	}
 
 	if s.watched(t.id) {

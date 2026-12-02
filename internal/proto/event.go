@@ -174,6 +174,10 @@ const (
 	// SignalUpdate: a turn ended with a final message worth reading, but
 	// nothing anyone is waiting on. Quieter than the other three.
 	SignalUpdate = "update"
+	// SignalStopped: a human request settled with its last turn stopped by
+	// the person. It owes nothing more and tells nobody: whoever stopped it
+	// already knows.
+	SignalStopped = "stopped"
 )
 
 // SignalPayload is the body of SignalRaised. Text is the question paragraph

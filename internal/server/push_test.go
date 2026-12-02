@@ -17,6 +17,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/asiraky/omniplex/internal/auth"
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/push"
 	"github.com/asiraky/omniplex/internal/store"
 )
@@ -596,10 +598,48 @@ func TestNotifyRefusesAMissingTitleOrBodyAndAnUnknownUrgency(t *testing.T) {
 	}
 }
 
-func TestNotifySaysPushIsNotSetUpOnAServerWithoutIt(t *testing.T) {
-	_, err := (&Server{}).notify(context.Background(), toolThread{id: "t1"}, []byte(`{"title":"Done","body":"Finished."}`))
-	te, ok := err.(*toolError)
-	if !ok || te.code != http.StatusNotImplemented || !strings.Contains(te.msg, "not set up") {
-		t.Fatalf("notify without push: %v", err)
+// Asking for the user is needing them whether or not a device is told: the
+// thread raises ask with the message either way, so its toast and badge say
+// so. A server with no push says so to the agent.
+func TestNotifyMarksTheThreadAsNeedingTheUserWhetherOrNotItPushes(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		push    bool
+		code    int
+		devices int
+	}{{"pushed", true, http.StatusOK, 1}, {"push not set up", false, http.StatusNotImplemented, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newToolRig(t)
+			threadID := r.thread(r.ctl.id, "default")
+			inbox := newPushInbox(t)
+			inbox.subscribe(r.st, "phone")
+			if !c.push {
+				r.srv.push = nil
+			}
+			got := r.call(threadID, "notify", map[string]string{"title": "Blocked", "body": "Which database?"})
+			if got.code != c.code {
+				t.Fatalf("notify: %+v, want %d", got, c.code)
+			}
+			if n := len(inbox.take()); n != c.devices {
+				t.Fatalf("%d devices reached, want %d", n, c.devices)
+			}
+			evs, err := r.st.ReadEvents(context.Background(), threadID, 0, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sigs []proto.SignalPayload
+			for _, ev := range evs {
+				var p proto.SignalPayload
+				if ev.Type == proto.SignalRaised && json.Unmarshal(ev.Payload, &p) == nil {
+					sigs = append(sigs, p)
+				}
+			}
+			if want := []proto.SignalPayload{{Kind: proto.SignalAsk, Text: "Which database?"}}; !slices.Equal(sigs, want) {
+				t.Fatalf("signals = %+v, want %+v", sigs, want)
+			}
+			if m, err := r.st.Thread(context.Background(), threadID); err != nil || m.AskSeq == 0 {
+				t.Fatalf("row ask seq = %d, %v", m.AskSeq, err)
+			}
+		})
 	}
 }

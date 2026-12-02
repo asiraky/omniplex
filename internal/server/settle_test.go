@@ -170,3 +170,46 @@ func TestADelegatedThreadsFailuresArePushedOncePerEpisode(t *testing.T) {
 	r.idleAfter(child, 4)
 	eventually(t, "the new failure is pushed", func() bool { return failures(child) == 2 })
 }
+
+// A thread with no actor listed as background is one a restart cut off with
+// work out. Recovery carries that work on, so its done waits; the same
+// thread once idle is done.
+func TestADoneWaitsForRecoveryOnAThreadARestartLeftInTheBackground(t *testing.T) {
+	r := newOrchRig(t)
+	ctx := context.Background()
+	owed := func(id, phase string) {
+		t.Helper()
+		now := proto.NowMillis()
+		meta := store.ThreadMeta{ID: id, Cwd: t.TempDir(), Harness: "orch", Model: "test-model", Mode: "edits", Phase: phase, CreatedAt: now, UpdatedAt: now}
+		if err := r.st.CreateThread(ctx, meta); err != nil {
+			t.Fatal(err)
+		}
+		for _, em := range []proto.Emission{
+			proto.Emit(proto.ThreadCreated, proto.ThreadCreatedPayload{Cwd: meta.Cwd, Harness: meta.Harness}),
+			proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginHuman}),
+			proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t1", StopReason: proto.StopEndTurn}),
+		} {
+			if _, err := r.st.Append(ctx, id, em); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, live := r.mgr.Peek(id); live {
+			t.Fatalf("%s is live", id)
+		}
+	}
+	owed("cut-off", "background")
+	owed("idle", "idle")
+
+	// One scan settles the idle thread and passes over the cut-off one.
+	r.srv.orch.poke()
+	eventually(t, "the idle thread's done", func() bool { return r.dones("idle") == 1 })
+	if n := r.dones("cut-off"); n != 0 {
+		t.Fatalf("%d done signals on a thread a restart left with work out", n)
+	}
+
+	if err := r.st.SetPhase(ctx, "cut-off", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.orch.poke()
+	eventually(t, "the recovered thread's done", func() bool { return r.dones("cut-off") == 1 })
+}

@@ -103,16 +103,21 @@ func (o *orchestrator) settleRequests(ctx context.Context, list []store.ThreadMe
 				continue
 			}
 		} else {
-			// Nothing runs in a thread with no actor. Opening one only to
-			// view it reads its log without starting a harness, which is
-			// all raising the signal needs.
+			// A thread listed as background with no actor is one a restart
+			// cut off with work out; recovery wakes it, and its done waits
+			// for that. Otherwise nothing runs in a thread with no actor.
+			// Opening one only to view it reads its log without starting a
+			// harness, which is all raising the signal needs.
+			if byID[id].Attention == projection.AttentionBackground {
+				continue
+			}
 			var err error
 			if a, err = o.s.mgr.View(ctx, id); err != nil {
 				o.s.logf("settle request on %s: %v", id, err)
 				continue
 			}
 		}
-		if _, err := a.SettleRequest(ctx); err != nil {
+		if _, err := a.SettleRequest(ctx, byID[id].RequestSeq); err != nil {
 			o.s.logf("settle request on %s: %v", id, err)
 		}
 	}

@@ -247,6 +247,7 @@ type command struct {
 	delivery     string              // prompt: proto.DeliverySteer, proto.DeliveryQueue, or the default
 	origin       string              // prompt: who sent it, one of the proto Origin values
 	commandID    string              // prompt: the client command frame that sent it, if a client did
+	request      int64               // settle: the request seq the server judged settled
 	keepImages   bool                // edit_queued_prompt: leave the entry's attachments as they are
 	restoreFiles bool                // rewind: put the checkout back too
 	// agentSettings are the settings SaveAgent hands the agent's live
@@ -1222,9 +1223,19 @@ func (a *Actor) handle(c command) (stop bool) {
 	case cmdRead:
 		c.reply <- cmdResult{value: c.read(a.state)}
 	case cmdSettle:
-		owed := a.state.Owed()
+		// The server judged the thread from a list read a moment ago. A
+		// request since, a turn started, or a prompt waiting to start one
+		// means it has moved on, and the next look judges it afresh. A
+		// usage-limit continuation still to go out is the request's work
+		// carrying on, not finished: the done waits for it.
+		owed := a.state.Owed() && a.state.RequestSeq == c.request &&
+			a.turnActive == "" && len(a.state.Queued) == 0 && !a.limitArmed()
 		if owed {
-			if err := a.append(proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalDone})); err != nil {
+			kind := proto.SignalDone
+			if last := a.lastTurn(); last != nil && last.StopReason == proto.StopCancelled {
+				kind = proto.SignalStopped
+			}
+			if err := a.append(proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: kind})); err != nil {
 				c.reply <- cmdResult{err: err}
 				return false
 			}
@@ -2795,10 +2806,14 @@ func (a *Actor) isDelegated() bool {
 }
 
 // SettleRequest raises the done signal a human request is owed, once the
-// server has decided everything it started has settled. It reports whether
-// one was owed: a request already answered, or none made, raises nothing.
-func (a *Actor) SettleRequest(ctx context.Context) (bool, error) {
-	v, err := a.call(ctx, command{kind: cmdSettle})
+// server has decided everything it started has settled. request is the
+// RequestSeq the server judged; a newer one, or a thread no longer idle,
+// raises nothing. It reports whether one was owed: a request already
+// answered, or none made, raises nothing, and nor does one whose usage-limit
+// continuation is still to go out. A request whose last turn the person
+// stopped settles quietly (SignalStopped).
+func (a *Actor) SettleRequest(ctx context.Context, request int64) (bool, error) {
+	v, err := a.call(ctx, command{kind: cmdSettle, request: request})
 	if err != nil {
 		return false, err
 	}

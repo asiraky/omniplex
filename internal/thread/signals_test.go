@@ -205,7 +205,7 @@ func TestATurnTheHarnessStartsItselfIsAWakeup(t *testing.T) {
 	if requestSeq(t, st, a.ID) != 0 {
 		t.Fatal("a wakeup was recorded as a request")
 	}
-	if settled, err := a.SettleRequest(context.Background()); err != nil || settled {
+	if settled, err := a.SettleRequest(context.Background(), requestSeq(t, st, a.ID)); err != nil || settled {
 		t.Fatalf("settle after a wakeup = %v, %v; want nothing owed", settled, err)
 	}
 }
@@ -292,7 +292,7 @@ func TestSettleRequestRaisesDoneOncePerRequest(t *testing.T) {
 	ctx := context.Background()
 	sess := fa(t, a)
 
-	if settled, err := a.SettleRequest(ctx); err != nil || settled {
+	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || settled {
 		t.Fatalf("settle before any request = %v, %v", settled, err)
 	}
 	ask := func(text string) {
@@ -312,7 +312,7 @@ func TestSettleRequestRaisesDoneOncePerRequest(t *testing.T) {
 	case <-ch:
 	default:
 	}
-	if settled, err := a.SettleRequest(ctx); err != nil || !settled {
+	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || !settled {
 		t.Fatalf("settle of an owed request = %v, %v", settled, err)
 	}
 	select {
@@ -320,7 +320,7 @@ func TestSettleRequestRaisesDoneOncePerRequest(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the done signal never reached the list broadcast")
 	}
-	if settled, err := a.SettleRequest(ctx); err != nil || settled {
+	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || settled {
 		t.Fatalf("second settle = %v, %v; want nothing owed", settled, err)
 	}
 	m, err := st.Thread(ctx, a.ID)
@@ -332,7 +332,7 @@ func TestSettleRequestRaisesDoneOncePerRequest(t *testing.T) {
 	}
 
 	ask("and another")
-	if settled, err := a.SettleRequest(ctx); err != nil || !settled {
+	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || !settled {
 		t.Fatalf("settle of the next request = %v, %v", settled, err)
 	}
 	var dones int
@@ -431,5 +431,132 @@ func TestAJobEndingPushesTheList(t *testing.T) {
 	case <-ch:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the job's end never reached the list broadcast")
+	}
+}
+
+// humanTurn sends a person's prompt and has the harness end its turn with
+// stop reason stop.
+func humanTurn(t *testing.T, a *Actor, sess *fakeThread, text, stop string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := a.Prompt(ctx, text, nil, proto.OriginHuman); err != nil {
+		t.Fatal(err)
+	}
+	in := <-sess.prompts
+	sess.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: in.TurnID, StopReason: stop}))
+	waitFor(t, func() bool { s, _ := a.State(ctx); return s.Phase == "idle" })
+}
+
+func signalKinds(t *testing.T, st *store.Store, id string) []string {
+	t.Helper()
+	var out []string
+	for _, s := range signalsOf(t, st, id) {
+		if s.Kind == proto.SignalDone || s.Kind == proto.SignalStopped {
+			out = append(out, s.Kind)
+		}
+	}
+	return out
+}
+
+// The server judges a thread settled from a list read a moment before the
+// actor hears of it. A thread that has moved on since, or whose request's
+// work is still to carry on, raises nothing; the next look judges it afresh.
+func TestSettleRequestRaisesNothingForAThreadThatHasMovedOn(t *testing.T) {
+	future := func() int64 { return time.Now().Add(time.Hour).UnixMilli() }
+	for _, c := range []struct {
+		name string
+		// setup leaves a request owed, and returns the seq the server judged.
+		setup func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64
+		want  bool
+	}{
+		{"idle with the request judged", func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64 {
+			humanTurn(t, a, sess, "do it", proto.StopEndTurn)
+			return requestSeq(t, st, a.ID)
+		}, true},
+		{"a newer request since", func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64 {
+			humanTurn(t, a, sess, "do it", proto.StopEndTurn)
+			judged := requestSeq(t, st, a.ID)
+			humanTurn(t, a, sess, "and this", proto.StopEndTurn)
+			return judged
+		}, false},
+		{"a turn running", func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64 {
+			if _, err := a.Prompt(context.Background(), "do it", nil, proto.OriginHuman); err != nil {
+				t.Fatal(err)
+			}
+			<-sess.prompts
+			return requestSeq(t, st, a.ID)
+		}, false},
+		{"a prompt queued behind a limit", func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64 {
+			hitLimit(t, a, sess, 0, "later")
+			if s, _ := a.State(context.Background()); len(s.Queued) != 1 || len(limitSchedules(t, a)) != 0 {
+				t.Fatalf("queue %+v, continuations %+v; want one queued and none armed", s.Queued, limitSchedules(t, a))
+			}
+			return requestSeq(t, st, a.ID)
+		}, false},
+		{"a usage-limit continuation armed", func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64 {
+			hitLimit(t, a, sess, future(), "")
+			if got := limitSchedules(t, a); len(got) != 1 || got[0].Status != "pending" {
+				t.Fatalf("continuations = %+v; want one pending", got)
+			}
+			return requestSeq(t, st, a.ID)
+		}, false},
+		{"a usage limit with nothing to follow it", func(t *testing.T, a *Actor, sess *fakeThread, st *store.Store) int64 {
+			hitLimit(t, a, sess, 0, "")
+			return requestSeq(t, st, a.ID)
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, a, st := signalThread(t, &fakeAdapter{}, "")
+			judged := c.setup(t, a, fa(t, a), st)
+			if judged == 0 {
+				t.Fatal("no request was recorded")
+			}
+			settled, err := a.SettleRequest(context.Background(), judged)
+			if err != nil || settled != c.want {
+				t.Fatalf("settle = %v, %v; want %v", settled, err, c.want)
+			}
+			var want []string
+			if c.want {
+				want = []string{proto.SignalDone}
+			}
+			if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, want) {
+				t.Fatalf("settle signals = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A request whose last turn the person stopped settles quietly: whoever
+// stopped it already knows. It owes nothing more, and the next request is
+// done as usual.
+func TestAStoppedRequestSettlesWithoutADone(t *testing.T) {
+	_, a, st := signalThread(t, &fakeAdapter{}, "")
+	ctx := context.Background()
+	sess := fa(t, a)
+
+	humanTurn(t, a, sess, "do it", proto.StopCancelled)
+	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || !settled {
+		t.Fatalf("settle of a stopped request = %v, %v", settled, err)
+	}
+	if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, []string{proto.SignalStopped}) {
+		t.Fatalf("signals = %v, want stopped only", got)
+	}
+	m, err := st.Thread(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.RequestSeq != 0 || m.DoneSeq != 0 {
+		t.Fatalf("row after a stop: request %d, done %d; want nothing owed and no done", m.RequestSeq, m.DoneSeq)
+	}
+	if settled, err := a.SettleRequest(ctx, 0); err != nil || settled {
+		t.Fatalf("second settle = %v, %v; want nothing owed", settled, err)
+	}
+
+	humanTurn(t, a, sess, "try again", proto.StopEndTurn)
+	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || !settled {
+		t.Fatalf("settle of the next request = %v, %v", settled, err)
+	}
+	if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, []string{proto.SignalStopped, proto.SignalDone}) {
+		t.Fatalf("signals = %v, want stopped then done", got)
 	}
 }

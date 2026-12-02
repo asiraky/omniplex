@@ -76,6 +76,17 @@ func (s *State) Attention() string {
 // request has come in since the last one.
 func (s *State) Owed() bool { return s.RequestSeq > s.DoneSeq }
 
+// request records a human request. One made while an earlier is still owed
+// carries it on rather than replacing it: what the earlier set going still
+// holds the done, so RequestAt stays where it started. Mirrored in the
+// store's request_at.
+func (s *State) request(ev proto.Event) {
+	if !s.Owed() {
+		s.RequestAt = ev.Timestamp
+	}
+	s.RequestSeq, s.LastAsk = ev.Seq, ""
+}
+
 // FinalText is what a turn ended up saying: its last top-level agent text
 // message, "" when it said nothing. A subagent's prose (ParentID set) and
 // thoughts are left out; they are not the turn's answer.
@@ -581,10 +592,11 @@ type State struct {
 	// never edited in place, so a clone may share it.
 	Suggestion *proto.TurnSuggestedPayload `json:"suggestion,omitempty"`
 
-	// RequestSeq and RequestAt are the seq and log timestamp of the latest
-	// human request: a turn a human started, or a human prompt read into a
-	// running turn. It owes the person a done signal until DoneSeq passes it
-	// (see Owed); turns the thread starts by itself never owe one.
+	// RequestSeq is the seq of the latest human request: a turn a human
+	// started, or a human prompt read into a running turn. RequestAt is the
+	// log timestamp of the first request still owed (see request). It owes
+	// the person a done signal until DoneSeq passes it (see Owed); turns the
+	// thread starts by itself never owe one.
 	RequestSeq int64 `json:"requestSeq,omitempty"`
 	RequestAt  int64 `json:"requestAt,omitempty"`
 	// DoneSeq is the seq of the latest done signal.
@@ -595,7 +607,9 @@ type State struct {
 	// an interrupt neither starts an episode nor ends one.
 	Failing bool `json:"failing,omitempty"`
 	// LastAsk is the question the latest ask signal raised, so a loop that
-	// ends every tick on the same open question asks it once.
+	// ends every tick on the same open question asks it once. A new human
+	// request clears it: the same question asked again after an answer is
+	// news again.
 	LastAsk string `json:"lastAsk,omitempty"`
 
 	itemIndex map[string]int `json:"-"`
@@ -1028,7 +1042,7 @@ func (s *State) Apply(ev proto.Event) {
 		}
 		s.Turns = append(s.Turns, Turn{ID: p.TurnID, Prompt: p.Prompt, Images: p.Images, Recovery: p.Recovery, StartedAt: ev.Timestamp, Origin: p.Origin})
 		if p.Origin == proto.OriginHuman {
-			s.RequestSeq, s.RequestAt = ev.Seq, ev.Timestamp
+			s.request(ev)
 		}
 		if s.Title == "" {
 			s.Title = truncate(p.Prompt, 60)
@@ -1126,7 +1140,7 @@ func (s *State) Apply(ev proto.Event) {
 			p.Origin = q.Origin
 		}
 		if p.Origin == proto.OriginHuman {
-			s.RequestSeq, s.RequestAt = ev.Seq, ev.Timestamp
+			s.request(ev)
 		}
 		if q == nil {
 			return
@@ -1252,6 +1266,8 @@ func (s *State) Apply(ev proto.Event) {
 		switch p.Kind {
 		case proto.SignalDone:
 			s.DoneSeq = ev.Seq
+		case proto.SignalStopped:
+			s.RequestSeq = 0
 		case proto.SignalFailed:
 			s.Failing = true
 		case proto.SignalAsk:

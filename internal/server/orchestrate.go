@@ -2287,10 +2287,10 @@ func (o *orchestrator) pushes(ctx context.Context, list []store.ThreadMeta, byID
 		}
 		// A failed turn is news once per episode: FailSeq moves only when
 		// a turn fails after one that did not.
-		failing := m.FailSeq > o.failed[m.ID]
+		newlyFailed := m.FailSeq > o.failed[m.ID]
 		o.failed[m.ID] = m.FailSeq
 		o.mu.Unlock()
-		if key == "" && failing {
+		if key == "" && newlyFailed {
 			key, what = "turn failed", "failed"
 			if a, ok := o.s.mgr.Peek(m.ID); ok {
 				if d, err := a.Digest(ctx); err == nil && d.Last != nil {

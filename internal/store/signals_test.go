@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/asiraky/omniplex/internal/proto"
 )
@@ -42,8 +43,8 @@ func TestAppendRecordsRequestsAndSignals(t *testing.T) {
 		t.Fatalf("a request that was not a human's moved request_seq to %d", m.RequestSeq)
 	}
 	injected := add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q2", TurnID: "t3", Origin: proto.OriginHuman})
-	if m := row(); m.RequestSeq != injected.Seq || m.RequestAt != injected.Timestamp {
-		t.Fatalf("human injection: request %d, want %d", m.RequestSeq, injected.Seq)
+	if m := row(); m.RequestSeq != injected.Seq || m.RequestAt != human.Timestamp {
+		t.Fatalf("human injection: request %d at %d, want %d at the owed request's %d", m.RequestSeq, m.RequestAt, injected.Seq, human.Timestamp)
 	}
 
 	seqs := map[string]int64{}
@@ -98,5 +99,78 @@ func TestSignalIsNotNews(t *testing.T) {
 	add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalUpdate})
 	if m, _ := s.Thread(ctx, "s1"); m.LastViewedSeq != 2 {
 		t.Fatalf("unread thread after a signal: viewed %d, want 2", m.LastViewedSeq)
+	}
+}
+
+// signalRig appends to one thread and reads its row back. Each append waits
+// for the clock to move past the last, so timestamps tell events apart.
+type signalRig struct {
+	t    *testing.T
+	s    *Store
+	last int64
+}
+
+func newSignalRig(t *testing.T) *signalRig {
+	s := openTestStore(t)
+	mustCreateThread(t, s, "s1")
+	return &signalRig{t: t, s: s}
+}
+
+func (r *signalRig) add(typ string, payload any) proto.Event {
+	r.t.Helper()
+	for proto.NowMillis() <= r.last {
+		time.Sleep(time.Millisecond)
+	}
+	ev, err := r.s.Append(context.Background(), "s1", proto.Emit(typ, payload))
+	if err != nil {
+		r.t.Fatalf("append %s: %v", typ, err)
+	}
+	r.last = ev.Timestamp
+	return ev
+}
+
+func (r *signalRig) row() ThreadMeta {
+	r.t.Helper()
+	m, err := r.s.Thread(context.Background(), "s1")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return m
+}
+
+// A request made while one is still owed carries it on: request_at keeps the
+// owed request's start while request_seq moves. Once a done pays it off, the
+// next request starts afresh.
+func TestARequestWhileOneIsOwedKeepsItsStartInTheRow(t *testing.T) {
+	r := newSignalRig(t)
+	first := r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginHuman})
+	inj := r.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q", TurnID: "t1", Origin: proto.OriginHuman})
+	if m := r.row(); m.RequestSeq != inj.Seq || m.RequestAt != first.Timestamp {
+		t.Fatalf("prompt read mid-request: request %d at %d, want %d at %d", m.RequestSeq, m.RequestAt, inj.Seq, first.Timestamp)
+	}
+	next := r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", Origin: proto.OriginHuman})
+	if m := r.row(); m.RequestSeq != next.Seq || m.RequestAt != first.Timestamp {
+		t.Fatalf("turn while owed: request %d at %d, want %d at %d", m.RequestSeq, m.RequestAt, next.Seq, first.Timestamp)
+	}
+
+	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalDone})
+	fresh := r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t3", Origin: proto.OriginHuman})
+	if m := r.row(); m.RequestSeq != fresh.Seq || m.RequestAt != fresh.Timestamp {
+		t.Fatalf("request after done: request %d at %d, want %d at %d", m.RequestSeq, m.RequestAt, fresh.Seq, fresh.Timestamp)
+	}
+}
+
+// A request the person stopped owes nothing, raises no other signal column,
+// and the next request starts afresh.
+func TestAStoppedRequestClearsTheRowsRequest(t *testing.T) {
+	r := newSignalRig(t)
+	r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Origin: proto.OriginHuman})
+	r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalStopped})
+	if m := r.row(); m.RequestSeq != 0 || m.DoneSeq != 0 || m.AskSeq != 0 || m.FailSeq != 0 || m.UpdateSeq != 0 {
+		t.Fatalf("after stopped: request %d, done %d ask %d fail %d update %d; want all 0", m.RequestSeq, m.DoneSeq, m.AskSeq, m.FailSeq, m.UpdateSeq)
+	}
+	next := r.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", Origin: proto.OriginHuman})
+	if m := r.row(); m.RequestSeq != next.Seq || m.RequestAt != next.Timestamp {
+		t.Fatalf("request after a stop: request %d at %d, want %d at %d", m.RequestSeq, m.RequestAt, next.Seq, next.Timestamp)
 	}
 }
