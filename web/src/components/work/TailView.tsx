@@ -248,7 +248,7 @@ export function TailView({
             case "jump":
               return (
                 <Button key={b} variant="outline" className={cn(big, "ml-auto")} onClick={() => onAction("jump")}>
-                  <CrosshairIcon /> Jump to call
+                  <CrosshairIcon /> Show in chat
                 </Button>
               );
           }

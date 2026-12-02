@@ -25,8 +25,9 @@ export interface WorkActions {
   answerQuestion: () => void;
   /** The approvals and questions this thread's direct children wait on. */
   childPrompts: ChildPromptControls;
-  /** Scrolls the transcript to the call that started a job of this thread. */
-  jumpToCall: (toolCallId: string) => void;
+  /** Scrolls the transcript to what started a job of this thread, or a thread
+      it delegated. */
+  showInChat: (node: WorkNode) => void;
   /** Copies text, with a toast. */
   copy: (text: string, what: string) => void;
 }
@@ -58,10 +59,17 @@ export function tails(j: Job): boolean {
   return j.kind === "shell" || (j.kind === "monitor" && !!j.outputFile);
 }
 
+/** Whether the chat of `rootId` has a row for what started `node`, as far as
+    can be told from here. `ownerId`: the thread a job is of. */
+export function shownInChat(node: WorkNode, rootId: string, ownerId: string): boolean {
+  if (node.kind === "thread") return node.thread?.parentId === rootId;
+  return ownerId === rootId && !!(node.job?.toolCallId || node.job?.parentJobId);
+}
+
 /**
  * What a row's ⋯ menu offers, in order, for the thread `rootId` the Work view
- * is for. Jump to call only for that thread's own jobs: another thread's
- * transcript is not on screen.
+ * is for. Show in chat only for that thread's own jobs and the threads it
+ * delegated: another thread's transcript is not on screen.
  */
 export function nodeActions(
   node: WorkNode,
@@ -79,6 +87,7 @@ export function nodeActions(
     out.push({ key: "open", label: "Open thread" });
     if (busy(t) || (t.work?.a ?? 0) + (t.work?.s ?? 0) + (t.work?.m ?? 0) > 0)
       out.push({ key: "interrupt", label: "Interrupt" });
+    if (shownInChat(node, ctx.rootId, ctx.ownerId)) out.push({ key: "jump", label: "Show in chat" });
     if (t.attention !== "closed") out.push({ key: "close", label: "Close…", destructive: true });
     return out;
   }
@@ -86,7 +95,7 @@ export function nodeActions(
   out.push(tails(j) ? { key: "tail", label: "Tail output" } : { key: "open", label: "Open" });
   if (jobLive(j) && stopsJobs(ctx.harness)) out.push({ key: "stop", label: "Stop", destructive: true });
   if (j.kind === "shell") out.push({ key: "copy", label: "Copy command" });
-  if (j.toolCallId && ctx.ownerId === ctx.rootId) out.push({ key: "jump", label: "Jump to call" });
+  if (shownInChat(node, ctx.rootId, ctx.ownerId)) out.push({ key: "jump", label: "Show in chat" });
   if (failedUnacked(j, ctx.workAckSeq)) out.push({ key: "dismiss", label: "Dismiss" });
   return out;
 }

@@ -39,7 +39,7 @@ import { busy } from "~/threadStatus";
 import type { ThreadTree } from "~/threadTree";
 
 import { AgentPane } from "./AgentPane";
-import { jobLive, nodeActions, stopTargets, tails, useNow, type NodeAction, type WorkActions } from "./actions";
+import { jobLive, nodeActions, shownInChat, stopTargets, tails, useNow, type NodeAction, type WorkActions } from "./actions";
 import { TailView } from "./TailView";
 import { btnClass } from "./cards";
 import { liveTotals, plural, spentText } from "./format";
@@ -163,7 +163,7 @@ export function WorkSurface(props: WorkSurfaceProps) {
         if (node.job) actions.copy(jobLabel(node.job), "Command");
         return;
       case "jump":
-        if (node.job?.toolCallId) actions.jumpToCall(node.job.toolCallId);
+        actions.showInChat(node);
         return;
       case "dismiss": {
         const ack = dismissal(owner.jobs, owner.workAckSeq, node.id);
@@ -1059,7 +1059,7 @@ function JobView({
         onAction={(k) => run(node, k)}
         onBack={onBack}
         onCopy={(text) => actions.copy(text, "Output")}
-        canJump={mine && !!job.toolCallId}
+        canJump={shownInChat(node, root.id, owner.id)}
       />
     );
   }

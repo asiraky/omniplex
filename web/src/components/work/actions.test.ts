@@ -71,6 +71,11 @@ describe("nodeActions", () => {
     expect(keys(threadNode({ attention: "needs_prompt" }))).toEqual(["open", "close"]);
   });
 
+  it("finds the call that started a thread this one delegated, and no deeper one's", () => {
+    expect(keys(threadNode({ parentId: "s1" }))).toContain("jump");
+    expect(keys(threadNode({ parentId: "c0" }))).not.toContain("jump");
+  });
+
   it("does not offer to close a thread already closed", () => {
     expect(keys(threadNode({ attention: "closed" }))).toEqual(["open"]);
   });

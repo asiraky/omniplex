@@ -1,59 +1,9 @@
 import { fmtTokens } from "~/lib/format";
-import { jobLabel } from "~/lib/jobs";
 import type { WorkNode, WorkRollup } from "~/lib/work";
 import type { Job } from "~/protocol";
 import { formatDuration } from "~/rows";
-import { childStatus } from "~/threadTree";
 
-export function nodeTitle(n: WorkNode): string {
-  if (n.thread) return n.thread.title || "Untitled";
-  return n.job ? jobLabel(n.job) : n.id;
-}
-
-/** "34m" from milliseconds, for quiet and ago. */
-function minutes(ms: number): string {
-  const m = Math.max(1, Math.floor(ms / 60_000));
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
-}
-
-/** A row's second line (design 2.10), and its tone. */
-export function nodeLine(n: WorkNode, now: number): { text: string; tone?: "warn" | "fail" } {
-  if (n.kind === "thread") {
-    const t = n.thread!;
-    const status = childStatus(t);
-    if (n.state === "waiting") return { text: `needs you · ${status.toLowerCase()}`, tone: "warn" };
-    if (n.state === "failed") return { text: "failed", tone: "fail" };
-    if (n.state === "running") return { text: "working" };
-    const live = n.rollup ? n.rollup.running + n.rollup.watching : 0;
-    return { text: live ? `${status.toLowerCase()} · ${live} still running` : status.toLowerCase() };
-  }
-  const j = n.job!;
-  switch (n.state) {
-    case "waiting":
-      return { text: "waiting on you", tone: "warn" };
-    case "quiet":
-      return { text: `quiet ${minutes(now - (j.lastActivityAt ?? j.startedAt ?? now))}`, tone: "warn" };
-    case "failed":
-      return {
-        text: [j.exitCode !== undefined ? `exit ${j.exitCode}` : "", lastLine(j.error) || "failed"].filter(Boolean).join(" · "),
-        tone: "fail",
-      };
-    case "done":
-      return { text: j.exitCode !== undefined ? `passed · exit ${j.exitCode}` : lastLine(j.activity) || "done" };
-    case "stopped":
-      return { text: "stopped" };
-    case "interrupted":
-      return { text: lastLine(j.error) ? `interrupted · ${lastLine(j.error)}` : "interrupted" };
-    default:
-      return { text: lastLine(j.activity) || (j.kind === "agent" ? "working…" : "running") };
-  }
-}
-
-function lastLine(s: string | undefined): string {
-  if (!s) return "";
-  const lines = s.trim().split("\n");
-  return lines[lines.length - 1] ?? "";
-}
+export { nodeLine, nodeTitle } from "./line";
 
 /**
  * A thread row's rollup less what its own line already says, so a phone's

@@ -84,16 +84,16 @@ describe("TailView", () => {
     expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("offers a finished shell copy and jump to call, and no stop", async () => {
+  it("offers a finished shell copy and show in chat, and no stop", async () => {
     const { onAction } = mount(shell({ status: "completed", exitCode: 0, finishedAt: Date.now() }), [
       reply({ text: "done\n", offset: 5, done: true, status: "completed", exitCode: 0 }),
     ]);
-    expect(bar()).toEqual(["Copy", "Jump to call"]);
-    fireEvent.click(screen.getByRole("button", { name: "Jump to call" }));
+    expect(bar()).toEqual(["Copy", "Show in chat"]);
+    fireEvent.click(screen.getByRole("button", { name: "Show in chat" }));
     expect(onAction).toHaveBeenCalledWith("jump");
   });
 
-  it("leaves jump to call out when the call is not on screen", () => {
+  it("leaves show in chat out when the call is not on screen", () => {
     mount(shell({ status: "completed", exitCode: 0 }), [], { canJump: false });
     expect(bar()).toEqual(["Copy"]);
   });
@@ -101,14 +101,14 @@ describe("TailView", () => {
   it("adds Dismiss to a failure not yet dismissed, and only then", async () => {
     const failed = shell({ status: "failed", exitCode: 1, finishedSeq: 7 });
     const { onAction } = mount(failed, [], { workAckSeq: 3 });
-    expect(bar()).toEqual(["Dismiss", "Copy", "Jump to call"]);
+    expect(bar()).toEqual(["Dismiss", "Copy", "Show in chat"]);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(onAction).toHaveBeenCalledWith("dismiss");
   });
 
   it("drops Dismiss once the failure is acknowledged", () => {
     mount(shell({ status: "failed", exitCode: 1, finishedSeq: 7 }), [], { workAckSeq: 7 });
-    expect(bar()).toEqual(["Copy", "Jump to call"]);
+    expect(bar()).toEqual(["Copy", "Show in chat"]);
   });
 
   it("reads a job the server has since finished as finished, though the snapshot says it runs", async () => {

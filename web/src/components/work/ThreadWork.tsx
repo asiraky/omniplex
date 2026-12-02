@@ -11,6 +11,7 @@ import { chunk } from "~/lib/chunk";
 import { copyText } from "~/lib/clipboard";
 import { toast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
+import type { WorkNode } from "~/lib/work";
 import type { ThreadTree } from "~/threadTree";
 import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
@@ -45,6 +46,7 @@ export function ThreadWork({
   focusQuestion,
   childPrompts,
   onOpenThread,
+  showInChat,
 }: {
   threadId: string;
   tree: ThreadTree;
@@ -56,6 +58,8 @@ export function ThreadWork({
   focusQuestion: () => void;
   childPrompts: ChildPromptControls;
   onOpenThread: (id: string) => void;
+  /** Scrolls the transcript to what started a piece of work. */
+  showInChat: (node: WorkNode) => void;
 }) {
   const desktop = useIsDesktop();
   const { workSlot, workSheet, closeWorkSheet, workFocus, workFocusTaken } = panel;
@@ -98,17 +102,12 @@ export function ThreadWork({
         focusQuestion();
       },
       childPrompts,
-      jumpToCall: (toolCallId) => {
-        closeWorkSheet();
-        const el = document.querySelector(`[data-item-id="${CSS.escape(toolCallId)}"]`);
-        if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
-        else toast.info("That call is further up the transcript than is loaded.");
-      },
+      showInChat,
       copy: (text, what) => {
         copyText(text).then(() => toast.success(`${what} copied`), failed("Could not copy"));
       },
     };
-  }, [clientRef, onAckWork, closeWorkSheet, onOpenThread, resolvePermissionIn, focusQuestion, childPrompts]);
+  }, [clientRef, onAckWork, closeWorkSheet, onOpenThread, resolvePermissionIn, focusQuestion, childPrompts, showInChat]);
 
   const onFullScreen = useCallback((f: boolean) => setFull(f), []);
 

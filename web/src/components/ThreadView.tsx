@@ -32,10 +32,12 @@ import { mentionCandidates, OpenThreadContext } from "~/lib/threadMentions";
 import { threadTitle } from "~/lib/threadTitle";
 import { toast } from "~/lib/toast";
 import { useLatchedViewedSeq } from "~/lib/useLatchedViewedSeq";
-import { threadRollup, type WorkRollup } from "~/lib/work";
+import { cn } from "~/lib/utils";
+import { threadRollup, type WorkNode, type WorkRollup } from "~/lib/work";
 import { phaseTakesMessages } from "~/threadStatus";
-import { needsYouUnder, threadTree } from "~/threadTree";
+import { needsYouUnder, threadTree, type ThreadTree } from "~/threadTree";
 import { useLatest } from "~/useLatest";
+import { DOCKS_PANEL } from "~/useMediaQuery";
 import type {
   HarnessMeta,
   Item,
@@ -284,12 +286,38 @@ export function ThreadView({
   // thread opened, not from the read report opening it has just sent.
   const lastViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq) ?? 0;
   const focusQuestion = useCallback(() => focusPrompt("question"), [focusPrompt]);
+  // Once this thread has had work, its transcript keeps the room the strip's
+  // list opens over, so the list coming and going moves nothing.
+  const hasWork = rollup.running + rollup.watching + rollup.needsYou + rollup.failed > 0;
+  const [workedIn, setWorkedIn] = useState<string | null>(null);
+  if (hasWork && workedIn !== activeId) setWorkedIn(activeId);
+  // "Show in chat", from the strip and the Work panel. Whatever covers the
+  // transcript gets out of the way first.
+  const { closeWorkSheet, close: closePanel } = panel;
+  const panelNow = useLatest(panel);
+  const showInChat = useCallback(
+    (node: WorkNode) => {
+      if (!activeId) return;
+      closeWorkSheet();
+      const { open, expanded } = panelNow.current;
+      if (open && (expanded || !window.matchMedia(DOCKS_PANEL).matches)) closePanel();
+      import("./work/showInChat").then(
+        (m) => m.showInChat(activeId, threadStore.get(), node),
+        () => toast.error("Could not show it in chat", { description: "Part of the app did not load. Reload to try again." }),
+      );
+    },
+    [activeId, closeWorkSheet, closePanel, panelNow, threadStore],
+  );
   const mentionable = useMemo(() => mentionCandidates(threads, meta), [threads, meta]);
   // What its direct children wait on the user for, answered from here.
   const childPrompts = useChildPrompts(tree, activeId, commands);
 
   return (
-    <div ref={layoutRef} className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      ref={layoutRef}
+      data-thread-layout
+      className={cn("relative flex min-h-0 flex-1 flex-col", workedIn === activeId && "[--tail-room:9rem]")}
+    >
       {/* Content scrolling up dissolves into the header rather than
           being cut by a border. */}
       <div className="from-background to-background/0 pointer-events-none absolute top-0 right-(--scrollbar-w,0px) left-0 z-10 h-8 bg-gradient-to-b" />
@@ -410,11 +438,13 @@ export function ThreadView({
           onSendAndNewThread={onSendAndNewThread}
           permissionRef={permissionRef}
           questionRef={questionRef}
+          tree={tree}
           rollup={rollup}
           delegatedNeedsYou={waitingUnder}
           mentionable={mentionable}
           childPrompts={childPrompts}
           onOpenThread={onOpenThread}
+          onShowInChat={showInChat}
         />
       </div>
       {activeId && (
@@ -429,6 +459,7 @@ export function ThreadView({
           focusQuestion={focusQuestion}
           childPrompts={childPrompts}
           onOpenThread={onOpenThread}
+          showInChat={showInChat}
         />
       )}
     </div>
@@ -485,11 +516,13 @@ function ComposerDock({
   onSendAndNewThread,
   permissionRef,
   questionRef,
+  tree,
   rollup,
   delegatedNeedsYou,
   mentionable,
   childPrompts,
   onOpenThread,
+  onShowInChat,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -505,6 +538,7 @@ function ComposerDock({
   /** The permission and question prompts' focus handles, for the transcript. */
   permissionRef: RefObject<PromptHandle | null>;
   questionRef: RefObject<PromptHandle | null>;
+  tree: ThreadTree;
   /** This thread's work, its own and its delegated threads'. */
   rollup: WorkRollup;
   /** Delegated threads waiting on the user. */
@@ -514,6 +548,8 @@ function ComposerDock({
   /** What this thread's children wait on the user for. */
   childPrompts: ChildPromptControls;
   onOpenThread: (id: string) => void;
+  /** Scrolls the transcript to what started a piece of work. */
+  onShowInChat: (node: WorkNode) => void;
 }) {
   const state = useThread(useThreadStore(), dockFields, shallow);
   // Paired with the state's own thread id, not activeId: for a render after a
@@ -549,6 +585,22 @@ function ComposerDock({
   const editing = schedule.editing;
   return (
     <>
+      {/* Above anything waiting for an answer, so its list never opens over
+          one, and it is in the same place whatever else is stacked here. */}
+      {activeId && (
+        <JobsStrip
+          threadId={activeId}
+          tree={tree}
+          rollup={rollup}
+          needsYou={delegatedNeedsYou}
+          onOpen={(section) => panel.openJobs(undefined, section)}
+          onOpenJob={(id) => panel.openJobs(id)}
+          onOpenThread={onOpenThread}
+          onOpenWaiting={openWaiting}
+          onShowInChat={onShowInChat}
+        />
+      )}
+
       {card && (
         <Suspense fallback={null}>
           <PendingCard
@@ -603,13 +655,6 @@ function ComposerDock({
           />
         </Suspense>
       )}
-
-      <JobsStrip
-        rollup={rollup}
-        needsYou={delegatedNeedsYou}
-        onOpen={(section) => panel.openJobs(undefined, section)}
-        onOpenWaiting={openWaiting}
-      />
 
       <ScheduledPrompts
         schedules={state.scheduledPrompts ?? []}

@@ -59,7 +59,7 @@ function actionsMock() {
     resolvePermission: vi.fn(),
     answerQuestion: vi.fn(),
     childPrompts: { prompts: [], resolvePermission: vi.fn(), resolveElicitation: vi.fn() },
-    jumpToCall: vi.fn(),
+    showInChat: vi.fn(),
     copy: vi.fn(),
   } satisfies WorkActions;
 }
@@ -256,7 +256,7 @@ describe("WorkSurface delegated threads", () => {
     const { actions } = mount({ threads: threads() });
     openMenu("More for Fix login");
     const items = await screen.findAllByRole("menuitem");
-    expect(items.map((i) => i.textContent)).toEqual(["Open thread", "Interrupt", "Close…"]);
+    expect(items.map((i) => i.textContent)).toEqual(["Open thread", "Interrupt", "Show in chat", "Close…"]);
 
     fireEvent.click(items[1]);
     await waitFor(() => expect(actions.interruptChild).toHaveBeenCalledWith("c1"));
@@ -297,7 +297,7 @@ describe("WorkSurface delegated threads", () => {
     });
     openMenu("More for Fix login");
     const items = await screen.findAllByRole("menuitem");
-    expect(items.map((i) => i.textContent)).toEqual(["Open thread", "Interrupt"]);
+    expect(items.map((i) => i.textContent)).toEqual(["Open thread", "Interrupt", "Show in chat"]);
   });
 
   it("drills into a child thread on a phone, and back", async () => {

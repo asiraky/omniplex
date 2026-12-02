@@ -1,13 +1,4 @@
-import {
-  BotIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  EllipsisIcon,
-  EyeIcon,
-  MessageSquareIcon,
-  SquareIcon,
-  TerminalIcon,
-} from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, SquareIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Elapsed } from "~/components/Elapsed";
@@ -30,45 +21,11 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "~/components/ui/sheet";
 import { cn } from "~/lib/utils";
-import type { WorkNode, WorkState } from "~/lib/work";
+import type { WorkNode } from "~/lib/work";
 
 import { jobLive, type NodeAction } from "./actions";
 import { beyondItself, nodeLine, nodeTitle, ranFor } from "./format";
-
-type Kind = WorkNode["kind"];
-
-/** A node's state as an 8px dot (design 2.7). Shells and monitors that run
-    are a steady grey: shown, never a reason to look. */
-export function StateDot({ state, kind, className }: { state: WorkState; kind: Kind; className?: string }) {
-  const watch = kind === "shell" || kind === "monitor";
-  const halo =
-    (state === "running" && !watch && "bg-primary") || (state === "waiting" && "bg-attention") || undefined;
-  return (
-    <span aria-hidden className={cn("relative flex size-2 shrink-0", className)}>
-      {halo && <span className={cn("attention-ping absolute inset-0 rounded-full", halo)} />}
-      <span
-        className={cn(
-          "relative size-2 rounded-full",
-          state === "running" && (watch ? "bg-muted-foreground" : "bg-primary"),
-          state === "waiting" && "bg-attention",
-          state === "quiet" && "border-muted-foreground border-[1.5px]",
-          state === "failed" && "bg-destructive",
-          state === "done" && "bg-success opacity-80",
-          (state === "stopped" || state === "interrupted") && "bg-muted-foreground",
-        )}
-      />
-    </span>
-  );
-}
-
-export function KindIcon({ kind, className }: { kind: Kind; className?: string }) {
-  const Icon = kind === "thread" ? MessageSquareIcon : kind === "agent" ? BotIcon : kind === "shell" ? TerminalIcon : EyeIcon;
-  return (
-    <span aria-hidden className={cn("text-muted-foreground flex size-[18px] shrink-0 items-center justify-center", className)}>
-      <Icon className="size-3.5" />
-    </span>
-  );
-}
+import { KindIcon, StateDot } from "./marks";
 
 /** How long it ran, or has run so far. */
 function NodeTime({ n, className }: { n: WorkNode; className?: string }) {

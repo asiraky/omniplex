@@ -57,6 +57,7 @@ function Thread() {
         focusQuestion={() => {}}
         childPrompts={{ prompts: [], resolvePermission: () => {}, resolveElicitation: () => {} }}
         onOpenThread={() => {}}
+        showInChat={() => {}}
       />
     </>
   );
