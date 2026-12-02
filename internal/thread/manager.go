@@ -193,7 +193,13 @@ type Manager struct {
 	// guarded by mu.
 	startCtx   context.Context
 	stopStarts context.CancelCauseFunc
-	starting   map[string]int
+	// teardownCtx runs the commands of a workspace cleanup: its hook and its
+	// git worktree removal. Shutdown cancels it, so a teardown stops with the
+	// server rather than running on, unowned, beside the one the next start
+	// takes up again.
+	teardownCtx   context.Context
+	stopTeardowns context.CancelFunc
+	starting      map[string]int
 	// shutdownWait bounds Shutdown; see shutdownWait.
 	shutdownWait time.Duration
 	shutdownOnce sync.Once
@@ -298,6 +304,7 @@ func NewManager(st *store.Store, logf func(string, ...any), ads ...adapter.Adapt
 	m.recoverCtx, m.recoverStop = context.WithCancel(context.Background())
 	m.background, m.stopBackground = context.WithCancel(context.Background())
 	m.startCtx, m.stopStarts = context.WithCancelCause(context.Background())
+	m.teardownCtx, m.stopTeardowns = context.WithCancel(context.Background())
 	for _, ad := range ads {
 		m.drivers[ad.ID()] = ad
 		m.driverOrder = append(m.driverOrder, ad.ID())
@@ -2081,6 +2088,7 @@ func (m *Manager) Shutdown() {
 // the threads still starting a harness, sorted.
 func (m *Manager) shutdown() (starting []string, gaveUp bool) {
 	m.StopStarts()
+	m.stopTeardowns()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
