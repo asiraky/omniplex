@@ -523,8 +523,19 @@ export function useThreadCommands({
     [clientRef],
   );
 
-  // The transcript's own buttons for a thread that stopped: carry on, retry
-  // the workspace, or tear it down.
+  // Carries on a turn that failed. The card that asked shows what went wrong,
+  // so it is not a toast.
+  const continueThread = useCallback(
+    async (commandId: string): Promise<void> => {
+      const client = clientRef.current;
+      if (!client || !activeId) throw new Error("Not connected");
+      await client.command("continue_thread", { threadId: activeId }, commandId);
+    },
+    [activeId, clientRef],
+  );
+
+  // The transcript's own buttons for a workspace that stopped: try it again,
+  // or tear it down.
   const threadCommand = useCallback(
     (command: string) => {
       if (!activeId) return;
@@ -558,6 +569,7 @@ export function useThreadCommands({
     loadOlderItems,
     searchThread,
     loadItemsTo,
+    continueThread,
     threadCommand,
   };
 }

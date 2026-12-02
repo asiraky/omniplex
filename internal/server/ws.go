@@ -203,26 +203,39 @@ func (c *conn) attach(f clientFrame) {
 	}
 	c.detach(f.ThreadID) // re-attach is idempotent
 
-	actor, err := c.srv.mgr.View(c.ctx, f.ThreadID)
-	if err != nil {
-		c.send(serverFrame{Type: "error", ThreadID: f.ThreadID, Error: err.Error()})
-		return
-	}
-	restoreDuration := time.Since(started)
-
-	// 1. Subscribe first, so nothing can land in the gap between the read
-	//    below and the start of live delivery.
-	sub := actor.Subscribe()
-
 	after := int64(0)
 	hasCursor := f.AfterSeq != nil
 	if hasCursor {
 		after = *f.AfterSeq
 	}
 
-	res, err := actor.Attach(c.ctx, after, hasCursor, SnapshotItems)
-	if err != nil {
+	var (
+		actor           *thread.Actor
+		sub             *thread.Subscriber
+		res             thread.AttachResult
+		restoreDuration time.Duration
+	)
+	for retried := false; ; retried = true {
+		var err error
+		if actor, err = c.srv.mgr.View(c.ctx, f.ThreadID); err != nil {
+			c.send(serverFrame{Type: "error", ThreadID: f.ThreadID, Error: err.Error()})
+			return
+		}
+		restoreDuration = time.Since(started)
+
+		// 1. Subscribe first, so nothing can land in the gap between the read
+		//    below and the start of live delivery.
+		sub = actor.Subscribe()
+
+		if res, err = actor.Attach(c.ctx, after, hasCursor, SnapshotItems); err == nil {
+			break
+		}
 		actor.Unsubscribe(sub)
+		// An actor that stopped under the read is replaced by the next View.
+		// The client does not try again after an error, so this does.
+		if !retried && errors.Is(err, thread.ErrClosed) {
+			continue
+		}
 		c.send(serverFrame{Type: "error", ThreadID: f.ThreadID, Error: err.Error()})
 		return
 	}
@@ -274,6 +287,13 @@ func (c *conn) attach(f clientFrame) {
 				c.send(serverFrame{Type: "turn_status", ThreadID: f.ThreadID, TurnStatus: actor.TurnStatus()})
 			case ev, ok := <-sub.Ch:
 				if !ok {
+					// The actor stopped: its harness died, or its workspace is
+					// being torn down. What happens to the thread next happens
+					// on another actor, which this page has to attach to. Unless
+					// the server is stopping: then the page reconnects anyway.
+					if ctx.Err() == nil && !c.srv.mgr.ShuttingDown() {
+						c.send(serverFrame{Type: "resync", ThreadID: f.ThreadID})
+					}
 					return
 				}
 				if ev.Seq <= res.Seq {

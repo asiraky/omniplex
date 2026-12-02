@@ -2068,6 +2068,11 @@ func (m *Manager) StopStarts() {
 	m.stopStarts(errShutdown)
 }
 
+// ShuttingDown reports whether the server has begun to stop.
+func (m *Manager) ShuttingDown() bool {
+	return m.startCtx.Err() != nil
+}
+
 // Shutdown tears down every harness process. Threads are left resumable: the
 // log is the thread, and a restart reattaches to it.
 //

@@ -62,7 +62,7 @@ function transcript(text: string) {
       onRetryProvision={() => {}}
       onCleanup={() => {}}
       onForceDelete={() => {}}
-      onContinue={() => {}}
+      onContinue={async () => {}}
       onOpenDiff={() => {}}
       onFinish={() => {}}
     />,
@@ -144,7 +144,7 @@ function view() {
       onRetryProvision={() => {}}
       onCleanup={() => {}}
       onForceDelete={() => {}}
-      onContinue={() => {}}
+      onContinue={async () => {}}
       onOpenDiff={() => {}}
     />
   );
@@ -225,7 +225,7 @@ describe("a sent message before the server has it", () => {
       onRetryProvision={() => {}}
       onCleanup={() => {}}
       onForceDelete={() => {}}
-      onContinue={() => {}}
+      onContinue={async () => {}}
       onOpenDiff={() => {}}
     />
   );
@@ -422,7 +422,7 @@ describe("coming back to a thread", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={() => {}}
         {...props}
       />,
@@ -455,7 +455,7 @@ function merged(pr: PullRequest | null, onFinish = () => {}) {
       onRetryProvision={() => {}}
       onCleanup={() => {}}
       onForceDelete={() => {}}
-      onContinue={() => {}}
+      onContinue={async () => {}}
       onOpenDiff={() => {}}
       pr={pr}
       onFinish={onFinish}
@@ -514,7 +514,7 @@ function element() {
       onRetryProvision={() => {}}
       onCleanup={() => {}}
       onForceDelete={() => {}}
-      onContinue={() => {}}
+      onContinue={async () => {}}
       onOpenDiff={() => {}}
       onFinish={() => {}}
     />
@@ -612,7 +612,7 @@ function withRecents(s: any, onPick = () => {}) {
       onRetryProvision={() => {}}
       onCleanup={() => {}}
       onForceDelete={() => {}}
-      onContinue={() => {}}
+      onContinue={async () => {}}
       onOpenDiff={() => {}}
       onFinish={() => {}}
       recents={RECENTS}
@@ -668,7 +668,7 @@ describe("a turn that failed", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onLogin={onLogin}
         providerName="Claude Code"
         onOpenDiff={() => {}}
@@ -693,7 +693,7 @@ describe("a turn that failed", () => {
       onRetryProvision: () => {},
       onCleanup: () => {},
       onForceDelete: () => {},
-      onContinue: () => {},
+      onContinue: async () => {},
       onOpenDiff: () => {},
       providerName: "Claude Code",
       onRetryTurn,
@@ -724,7 +724,7 @@ describe("a turn that failed", () => {
       onRetryProvision: () => {},
       onCleanup: () => {},
       onForceDelete: () => {},
-      onContinue: () => {},
+      onContinue: async () => {},
       onOpenDiff: () => {},
       providerName: "Aaron",
     };
@@ -926,7 +926,7 @@ describe("a turn that failed", () => {
       onRetryProvision: () => {},
       onCleanup: () => {},
       onForceDelete: () => {},
-      onContinue: () => {},
+      onContinue: async () => {},
       onOpenDiff: () => {},
     };
     const first = attach(s, <Transcript {...props} />);
@@ -947,7 +947,7 @@ describe("a turn that failed", () => {
       onRetryProvision: () => {},
       onCleanup: () => {},
       onForceDelete: () => {},
-      onContinue: () => {},
+      onContinue: async () => {},
       onOpenDiff: () => {},
     };
     const first = attach(s, <Transcript {...props} />);
@@ -970,6 +970,76 @@ describe("a turn that failed", () => {
     attach(failed({ error: "claude exited: ENOENT" }), view());
     expect(await screen.findByText(/ended with an error/)).toBeTruthy();
     expect(screen.getByText(/claude exited: ENOENT/)).toBeTruthy();
+  });
+
+  describe("continuing it", () => {
+    const continuing = (onContinue: (commandId: string) => Promise<void>) =>
+      attach(
+        failed({ error: "claude exited: ENOENT" }),
+        <Transcript
+          onFinish={() => {}}
+          onRetryProvision={() => {}}
+          onCleanup={() => {}}
+          onForceDelete={() => {}}
+          onContinue={onContinue}
+          onOpenDiff={() => {}}
+        />,
+      );
+    const button = () =>
+      screen.findByRole<HTMLButtonElement>("button", { name: /Continue where it left off/ });
+    const press = async () => {
+      const b = await button();
+      await act(async () => void fireEvent.click(b));
+      return b;
+    };
+
+    it("shows why it failed, and tries again under the same command id", async () => {
+      const onContinue = vi
+        .fn<(commandId: string) => Promise<void>>()
+        .mockRejectedValueOnce(new Error("no such thread"))
+        .mockReturnValueOnce(new Promise(() => {}));
+      continuing(onContinue);
+
+      const b = await press();
+      expect(screen.getByRole("alert").textContent).toBe("no such thread");
+      expect(b.disabled).toBe(false);
+
+      await press();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(b.disabled).toBe(true);
+      const [first, second] = onContinue.mock.calls.map(([id]) => id);
+      expect(first).toBeTruthy();
+      expect(second).toBe(first);
+    });
+
+    it("stays locked once it goes through, until the new turn replaces the card", async () => {
+      const { frame } = continuing(async () => {});
+      const b = await press();
+      expect(b.disabled).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      const s = failed({ error: "claude exited: ENOENT" });
+      s.phase = "turn";
+      s.turns.push({ id: "t2", done: false });
+      frame(s);
+      expect(b.isConnected).toBe(false);
+    });
+
+    it("offers a fresh button when the continuation fails in the same update that brings it", async () => {
+      const onContinue = vi.fn<(commandId: string) => Promise<void>>(async () => {});
+      const { frame } = continuing(onContinue);
+      await press();
+
+      const s = failed({ error: "claude exited: ENOENT" });
+      s.turns.push({ id: "t2", done: true, stopReason: "error", error: "claude exited again" });
+      frame(s);
+      expect((await button()).disabled).toBe(false);
+
+      await press();
+      const [first, second] = onContinue.mock.calls.map(([id]) => id);
+      expect(second).toBeTruthy();
+      expect(second).not.toBe(first);
+    });
   });
 
   it("does not call a human's continue a restart", () => {
@@ -1039,7 +1109,7 @@ describe("published artefacts", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={() => {}}
         onFinish={() => {}}
       />,
@@ -1072,7 +1142,7 @@ describe("a held queue", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={() => {}}
         onFinish={() => {}}
         onResumeQueue={onResumeQueue}
@@ -1124,7 +1194,7 @@ describe("a turn gone quiet", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={() => {}}
         onFinish={() => {}}
       />,
@@ -1157,7 +1227,7 @@ describe("the working line", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={() => {}}
         onFinish={() => {}}
       />,
@@ -1229,7 +1299,7 @@ describe("redrawing on a new frame", () => {
     onRetryProvision: () => {},
     onCleanup: () => {},
     onForceDelete: () => {},
-    onContinue: () => {},
+    onContinue: async () => {},
     onOpenDiff: () => {},
   };
   const streaming = (): any => ({
@@ -1318,7 +1388,7 @@ describe("a turn's changed-files card", () => {
         onRetryProvision={() => {}}
         onCleanup={() => {}}
         onForceDelete={() => {}}
-        onContinue={() => {}}
+        onContinue={async () => {}}
         onOpenDiff={onOpenDiff}
         onFinish={() => {}}
       />,
