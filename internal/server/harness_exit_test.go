@@ -12,27 +12,15 @@ import (
 	"github.com/asiraky/omniplex/internal/auth"
 	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
+	"github.com/asiraky/omniplex/internal/thread"
 )
 
 // A harness killed mid-turn takes the thread's actor with it, and every
 // attachment to that actor. A page still attached must be told, or the turn
 // that Continue starts on the next actor never reaches it.
 func TestContinueAfterAKilledHarnessReachesTheAttachedPage(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "exit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
 	ad := &killableAdapter{}
-	mgr := newManager(st, t.Logf, ad)
-	t.Cleanup(mgr.Shutdown)
-	h := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort)}).Handler()
-	a, err := mgr.Create(context.Background(), ad.ID(), "", dir, "test-model", "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := dialWS(t, h)
+	_, a, c := killableThread(t, ad)
 	until := func(want string) serverFrame {
 		t.Helper()
 		for {
@@ -98,22 +86,9 @@ func TestContinueAfterAKilledHarnessReachesTheAttachedPage(t *testing.T) {
 // An attach that finds the actor as its harness's death is stopping it is
 // answered by the next one: the client does not retry an attach that failed.
 func TestAttachDuringAHarnessExitIsAnswered(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "exit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
 	closing, release := make(chan struct{}), make(chan struct{})
 	ad := &killableAdapter{onClose: func() { close(closing); <-release }}
-	mgr := newManager(st, t.Logf, ad)
-	t.Cleanup(mgr.Shutdown)
-	h := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort)}).Handler()
-	a, err := mgr.Create(context.Background(), ad.ID(), "", dir, "test-model", "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := dialWS(t, h)
+	_, a, c := killableThread(t, ad)
 	ad.kill()
 	<-closing
 	c.write(clientFrame{Type: "attach", ThreadID: a.ID})
@@ -137,21 +112,7 @@ func TestAttachDuringAHarnessExitIsAnswered(t *testing.T) {
 // Stopping the server stops every actor. A page told to reattach then would
 // have it start the thread again on the way out.
 func TestShutdownDoesNotAskAPageToReattach(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "exit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	ad := &killableAdapter{}
-	mgr := newManager(st, t.Logf, ad)
-	t.Cleanup(mgr.Shutdown)
-	h := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort)}).Handler()
-	a, err := mgr.Create(context.Background(), ad.ID(), "", dir, "test-model", "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := dialWS(t, h)
+	mgr, a, c := killableThread(t, &killableAdapter{})
 	c.write(clientFrame{Type: "attach", ThreadID: a.ID})
 	for c.read().Type != "synchronized" {
 	}
@@ -166,6 +127,25 @@ func TestShutdownDoesNotAskAPageToReattach(t *testing.T) {
 			return
 		}
 	}
+}
+
+// killableThread is a server with one thread on ad, and a page connected to it.
+func killableThread(t *testing.T, ad *killableAdapter) (*thread.Manager, *thread.Actor, *wsClient) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "exit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr := newManager(st, t.Logf, ad)
+	t.Cleanup(mgr.Shutdown)
+	h := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort)}).Handler()
+	a, err := mgr.Create(context.Background(), ad.ID(), "", dir, "test-model", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mgr, a, dialWS(t, h)
 }
 
 // killableAdapter is a busyAdapter whose newest process can be killed.
