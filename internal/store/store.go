@@ -583,7 +583,7 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 	switch typ {
 	case proto.TurnStarted, proto.PromptInjected:
 		var p struct {
-			Origin string `json:"origin"`
+			Origin proto.Origin `json:"origin"`
 		}
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return "", nil, err

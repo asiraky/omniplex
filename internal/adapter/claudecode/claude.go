@@ -709,7 +709,7 @@ type session struct {
 	// when the SDK said so on the message that woke it (replayOrigin): a
 	// background task's notification, a scheduled task firing. Empty means
 	// it did not say, and the turn is a plain wakeup.
-	nextOrigin string
+	nextOrigin proto.Origin
 	// suppress is set while the harness is running a steer that Cancel
 	// discarded: the CLI runs whatever it was holding as a fresh turn the
 	// moment an interrupt lands, so that turn is interrupted in its own
@@ -2007,7 +2007,7 @@ func (s *session) handleUser(msg map[string]json.RawMessage) {
 // A message nobody here sent — one the CLI enqueued itself — read while idle
 // wakes the harness; origin is what its SDK origin says it was, and the turn
 // it opens takes it (ensureTurn).
-func (s *session) handleReplay(id, text, origin string) {
+func (s *session) handleReplay(id, text string, origin proto.Origin) {
 	s.mu.Lock()
 	cancelled, ok := s.steers[id]
 	if !ok {
@@ -2057,7 +2057,7 @@ func (s *session) handleReplay(id, text, origin string) {
 // itself, from the SDK's origin on its replay: a scheduled task firing, a
 // background task's notification, or an auto-continuation. "" for anything
 // else, or when the CLI says nothing, which is a plain wakeup.
-func replayOrigin(raw json.RawMessage) string {
+func replayOrigin(raw json.RawMessage) proto.Origin {
 	var o struct {
 		Kind    string `json:"kind"`
 		Subkind string `json:"subkind"`

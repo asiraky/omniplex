@@ -154,25 +154,42 @@ func normalise(text string) string {
 // open forever.
 const ShellHold = 30 * time.Minute
 
+// WakeGrace is how long a job started for a request holds off its done
+// after it finishes. The harness wakes the agent on a finished job, but the
+// wake turn only opens once its output starts to stream; until then the
+// thread looks idle with nothing running, and the done would beat the turn
+// that wraps the request up.
+const WakeGrace = 20 * time.Second
+
 // JobHold reports whether jobs started for a request still hold off its done
 // signal. since is the request's RequestAt: jobs from before it belong to an
 // earlier request and never hold a later one. A live subagent holds with no
 // end (until 0). Live shells and monitors hold only until ShellHold after
-// they started; when they are all that holds, until is the latest of those
-// deadlines, in ms, after which the request can settle with them still
-// running. now is passed in so the fold stays free of the wall clock.
+// they started, and a finished subagent, shell or monitor until WakeGrace
+// after it finished; when those are all that holds, until is the latest of
+// the deadlines, in ms, after which the request can settle. now is passed in
+// so the fold stays free of the wall clock.
 func JobHold(s *State, since, now int64) (hold bool, until int64) {
 	for _, j := range s.Jobs {
-		if proto.JobDone(j.Status) || j.StartedAt < since {
+		if j.StartedAt < since {
 			continue
 		}
-		switch j.Kind {
-		case proto.JobAgent:
-			return true, 0
-		case proto.JobShell, proto.JobMonitor:
-			if d := j.StartedAt + ShellHold.Milliseconds(); d > now && d > until {
-				until = d
+		var d int64
+		switch {
+		case j.Kind != proto.JobAgent && j.Kind != proto.JobShell && j.Kind != proto.JobMonitor:
+			continue
+		case proto.JobDone(j.Status):
+			if j.FinishedAt == 0 {
+				continue
 			}
+			d = j.FinishedAt + WakeGrace.Milliseconds()
+		case j.Kind == proto.JobAgent:
+			return true, 0
+		default:
+			d = j.StartedAt + ShellHold.Milliseconds()
+		}
+		if d > now && d > until {
+			until = d
 		}
 	}
 	return until > 0, until

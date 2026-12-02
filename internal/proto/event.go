@@ -190,24 +190,26 @@ type SignalPayload struct {
 // Origins say who started a turn or sent a prompt. Only a human-origin
 // request makes a thread owe a done signal; everything else is the thread
 // carrying on by itself, which may settle an owed done but never starts one.
+type Origin string
+
 const (
-	OriginHuman = "human"
+	OriginHuman Origin = "human"
 	// OriginScheduled: a schedule a human made, firing.
-	OriginScheduled = "scheduled"
+	OriginScheduled Origin = "scheduled"
 	// OriginWakeup: a turn the harness started itself, such as a loop or cron
 	// wakeup or an auto-continuation, and anything else nobody classified.
-	OriginWakeup = "wakeup"
+	OriginWakeup Origin = "wakeup"
 	// OriginTask: a turn the harness started for a background task or an
 	// in-harness subagent's result.
-	OriginTask = "task"
+	OriginTask Origin = "task"
 	// OriginChildResult: Omniplex waking a parent with its delegated threads'
 	// news.
-	OriginChildResult = "child_result"
+	OriginChildResult Origin = "child_result"
 	// OriginRecovery: a continuation after a restart or a usage limit.
-	OriginRecovery = "recovery"
+	OriginRecovery Origin = "recovery"
 	// OriginKickoff: a parent's message to a thread it delegated to, or an
 	// agent's automatic first message.
-	OriginKickoff = "kickoff"
+	OriginKickoff Origin = "kickoff"
 )
 
 // Extension notification levels. Anything else a harness sends is info.
@@ -551,7 +553,7 @@ type PromptQueuedPayload struct {
 	CommandID string `json:"commandId,omitempty"`
 	// Origin is who sent it (one of the Origin values). The turn it starts,
 	// or the injection that reads it, takes it from here.
-	Origin string `json:"origin,omitempty"`
+	Origin Origin `json:"origin,omitempty"`
 }
 
 type PromptSentPayload struct {
@@ -585,7 +587,7 @@ type PromptInjectedPayload struct {
 	QueueID string `json:"queueId"`
 	TurnID  string `json:"turnId"`
 	// Origin is who sent the prompt. Empty means the queue entry's.
-	Origin string `json:"origin,omitempty"`
+	Origin Origin `json:"origin,omitempty"`
 }
 
 type PromptDequeuedPayload struct {
@@ -621,7 +623,7 @@ type TurnStartedPayload struct {
 	// Origin is who started the turn (one of the Origin values). Empty on a
 	// turn from a queued prompt means the queue entry's, and on a log written
 	// before origins existed means nobody knows.
-	Origin string `json:"origin,omitempty"`
+	Origin Origin `json:"origin,omitempty"`
 }
 
 // TurnRecovery describes a turn started to continue work an earlier turn did

@@ -279,7 +279,7 @@ func (m *Manager) CreateAgent(ctx context.Context, n NewAgent) (store.Agent, Age
 // error comes back as the start's PromptError. origin is who the first
 // message is from: the agent's own kickoff, or a person who typed it. The
 // caller holds the agent's lock.
-func (m *Manager) startAgentThread(ctx context.Context, ag store.Agent, first, origin string) (AgentStart, error) {
+func (m *Manager) startAgentThread(ctx context.Context, ag store.Agent, first string, origin proto.Origin) (AgentStart, error) {
 	a, err := m.CreateProject(ctx, CreateProjectOptions{
 		ProjectID: ag.ProjectID, Title: ag.Name, Harness: ag.Harness, Instance: ag.Instance,
 		Model: ag.Model, Mode: ag.Mode, Effort: ag.Effort, AgentSettingsExplicit: true,

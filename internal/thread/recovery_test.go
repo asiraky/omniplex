@@ -686,6 +686,9 @@ func TestTransientRefusalIsRetriedThenDroppedForTheQueue(t *testing.T) {
 	// was holding back runs once a human resumes it: the restart held it.
 	waitFor(t, func() bool { return sa.callsWhere(isRestartContinuation) == 1+len(m.recoveryRetries) })
 	noPrompt(t, sa.thread().prompts, 50*time.Millisecond)
+	// The restart's cut told nobody, recovery being on it; the refused
+	// continuation's own failure tells the person.
+	waitFor(t, func() bool { s, _ := a.State(context.Background()); return s.Failing })
 	if err := a.ResumeQueue(context.Background()); err != nil {
 		t.Fatal(err)
 	}

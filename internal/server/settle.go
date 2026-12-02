@@ -16,14 +16,27 @@ import (
 // depth, whose results reach it later as wakes. So the orchestrator, which
 // knows those, decides, and the actor raises the signal.
 
+// settleCheck is a thread whose owed request has settled as far as the
+// thread list and the orchestrator's bookkeeping can tell. background are
+// the threads below it, made during the request, whose turns are over but
+// whose harness jobs still run: their actors judge those by the same rule
+// as the thread's own (projection.JobHold), so a child's dev server holds
+// the request no longer than the thread's own would.
+type settleCheck struct {
+	id         string
+	background []string
+}
+
 // settling returns the threads in list whose owed request has settled, as
-// far as the thread list and the orchestrator's bookkeeping can tell: the
-// thread is idle, no delegated result is owed to it or on its way, and no
-// thread below it made since the request is still at work. Jobs inside the
-// harness (subagents, shells) are the actor's to judge, after this.
-func settling(list []store.ThreadMeta, busy func(string) bool) []string {
+// far as the list and the orchestrator can tell: the thread is idle, no wake
+// is on its way to it, and no thread below it made since the request is
+// still at work or still owes its result. Jobs inside the harness
+// (subagents, shells) are the actors' to judge, after this. wakeDue is news
+// collected for a thread's wake; owes is a delegated thread whose result
+// has not reached its parent.
+func settling(list []store.ThreadMeta, wakeDue, owes func(string) bool) []settleCheck {
 	var kids map[string][]store.ThreadMeta
-	var out []string
+	var out []settleCheck
 	for _, m := range list {
 		if m.RequestSeq <= m.DoneSeq {
 			continue
@@ -31,7 +44,7 @@ func settling(list []store.ThreadMeta, busy func(string) bool) []string {
 		if m.Attention != projection.AttentionNeedsPrompt && m.Attention != projection.AttentionBackground {
 			continue
 		}
-		if busy(m.ID) {
+		if wakeDue(m.ID) {
 			continue
 		}
 		if kids == nil {
@@ -42,17 +55,18 @@ func settling(list []store.ThreadMeta, busy func(string) bool) []string {
 				}
 			}
 		}
-		if !heldBelow(m, kids, busy) {
-			out = append(out, m.ID)
+		if background, held := heldBelow(m, kids, wakeDue, owes); !held {
+			out = append(out, settleCheck{id: m.ID, background: background})
 		}
 	}
 	return out
 }
 
 // heldBelow reports a thread below m, made during m's request, still at
-// work. One made for an earlier request does not hold this one, though
-// what it made since does: the walk goes through it.
-func heldBelow(m store.ThreadMeta, kids map[string][]store.ThreadMeta, busy func(string) bool) bool {
+// work, and lists those made during it that only have jobs running. One
+// made for an earlier request does not hold this one, nor does the result
+// it owes; what it made since does: the walk goes through it.
+func heldBelow(m store.ThreadMeta, kids map[string][]store.ThreadMeta, wakeDue, owes func(string) bool) (background []string, held bool) {
 	seen := map[string]bool{m.ID: true}
 	next := kids[m.ID]
 	for len(next) > 0 {
@@ -62,23 +76,48 @@ func heldBelow(m store.ThreadMeta, kids map[string][]store.ThreadMeta, busy func
 			continue
 		}
 		seen[d.ID] = true
-		if d.CreatedAt >= m.RequestAt && (atWork(d.Attention) || busy(d.ID)) {
-			return true
+		if d.CreatedAt >= m.RequestAt {
+			if atWork(d.Attention) || owes(d.ID) || wakeDue(d.ID) {
+				return nil, true
+			}
+			if d.Attention == projection.AttentionBackground {
+				background = append(background, d.ID)
+			}
 		}
 		next = append(next, kids[d.ID]...)
 	}
-	return false
+	return background, false
 }
 
-// atWork is an attention that is not finished: running, or stopped on the
+// atWork is an attention that is not finished: in a turn, or stopped on the
 // person, which the parent's request waits on as much as on work.
 func atWork(att string) bool {
 	switch att {
-	case projection.AttentionWorking, projection.AttentionBackground, projection.AttentionNeedsPermission, projection.AttentionNeedsAnswer:
+	case projection.AttentionWorking, projection.AttentionNeedsPermission, projection.AttentionNeedsAnswer:
 		return true
 	}
 	return false
 }
+
+// jobHold gathers what holds a request's done across the threads whose jobs
+// are asked: open-ended (a subagent, or a thread a restart left with work
+// out), or until the latest shell or grace deadline, in ms.
+type jobHold struct {
+	open  bool
+	until int64
+}
+
+func (h *jobHold) add(held bool, until int64) {
+	switch {
+	case !held:
+	case until == 0:
+		h.open = true
+	case until > h.until:
+		h.until = until
+	}
+}
+
+func (h jobHold) held() bool { return h.open || h.until > 0 }
 
 // settleRequests raises done on each thread whose request has settled. It
 // runs after wakes, so a child that just finished is already a wake on its
@@ -86,39 +125,59 @@ func atWork(att string) bool {
 // load, so a parent still owed results or a wake is busy from the start,
 // and a done owed before the restart fires once what held it has settled.
 func (o *orchestrator) settleRequests(ctx context.Context, list []store.ThreadMeta, byID map[string]store.ThreadMeta) {
-	var next int64 // the earliest shell-only hold's end
-	for _, id := range settling(list, o.busy) {
-		a, live := o.s.mgr.Peek(id)
+	var next int64 // the earliest deadline among requests held only by one
+	for _, c := range settling(list, o.wakeDue, o.owes) {
+		m := byID[c.id]
+		var hold jobHold
+		a, live := o.s.mgr.Peek(c.id)
+		// A thread listed as background with no actor is one a restart cut
+		// off with work out; recovery wakes it, and its done waits for that.
+		if !live && m.Attention == projection.AttentionBackground {
+			continue
+		}
 		if live {
-			hold, until, err := a.RequestHold(ctx, byID[id].RequestAt)
+			h, until, err := a.RequestHold(ctx, m.RequestAt)
 			if err != nil {
 				// An actor on its way out: the list change its exit makes
 				// brings another scan.
 				continue
 			}
-			if hold {
-				if until > 0 && (next == 0 || until < next) {
-					next = until
-				}
-				continue
+			hold.add(h, until)
+		}
+		for _, id := range c.background {
+			if hold.open {
+				break
 			}
-		} else {
-			// A thread listed as background with no actor is one a restart
-			// cut off with work out; recovery wakes it, and its done waits
-			// for that. Otherwise nothing runs in a thread with no actor.
-			// Opening one only to view it reads its log without starting a
-			// harness, which is all raising the signal needs.
-			if byID[id].Attention == projection.AttentionBackground {
-				continue
+			d, ok := o.s.mgr.Peek(id)
+			if !ok {
+				hold.add(true, 0)
+				break
 			}
+			h, until, err := d.RequestHold(ctx, m.RequestAt)
+			if err != nil {
+				hold.add(true, 0)
+				break
+			}
+			hold.add(h, until)
+		}
+		if hold.held() {
+			if !hold.open && (next == 0 || hold.until < next) {
+				next = hold.until
+			}
+			continue
+		}
+		if !live {
+			// Nothing runs in a thread with no actor. Opening one only to
+			// view it reads its log without starting a harness, which is
+			// all raising the signal needs.
 			var err error
-			if a, err = o.s.mgr.View(ctx, id); err != nil {
-				o.s.logf("settle request on %s: %v", id, err)
+			if a, err = o.s.mgr.View(ctx, c.id); err != nil {
+				o.s.logf("settle request on %s: %v", c.id, err)
 				continue
 			}
 		}
-		if _, err := a.SettleRequest(ctx, byID[id].RequestSeq); err != nil {
-			o.s.logf("settle request on %s: %v", id, err)
+		if _, err := a.SettleRequest(ctx, m.RequestSeq); err != nil {
+			o.s.logf("settle request on %s: %v", c.id, err)
 		}
 	}
 	o.settleLater(next)

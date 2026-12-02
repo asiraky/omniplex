@@ -94,13 +94,13 @@ func requestSeq(t *testing.T, st *store.Store, id string) int64 {
 	return m.RequestSeq
 }
 
-func turnOrigins(t *testing.T, a *Actor) []string {
+func turnOrigins(t *testing.T, a *Actor) []proto.Origin {
 	t.Helper()
 	s, err := a.State(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []string
+	var out []proto.Origin
 	for _, turn := range s.Turns {
 		out = append(out, turn.Origin)
 	}
@@ -129,7 +129,7 @@ func TestAQueuedPromptCarriesWhoSentItToItsTurn(t *testing.T) {
 
 	sess.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: first.TurnID, StopReason: proto.StopEndTurn}))
 	<-sess.prompts
-	if got := turnOrigins(t, a); !reflect.DeepEqual(got, []string{proto.OriginHuman, proto.OriginKickoff}) {
+	if got := turnOrigins(t, a); !reflect.DeepEqual(got, []proto.Origin{proto.OriginHuman, proto.OriginKickoff}) {
 		t.Fatalf("turn origins = %v", got)
 	}
 	if got, want := requestSeq(t, st, a.ID), seqOf(t, st, a.ID, proto.TurnStarted, turnStartedFor(first.TurnID)); got != want {
@@ -165,7 +165,7 @@ func TestASteerTakesItsSendersOrigin(t *testing.T) {
 		sess.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: first, StopReason: proto.StopEndTurn}))
 		sess.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", Prompt: "also this", QueueID: queueID}))
 		waitFor(t, func() bool { return len(turnOrigins(t, a)) == 2 })
-		if got := turnOrigins(t, a); !reflect.DeepEqual(got, []string{proto.OriginKickoff, proto.OriginHuman}) {
+		if got := turnOrigins(t, a); !reflect.DeepEqual(got, []proto.Origin{proto.OriginKickoff, proto.OriginHuman}) {
 			t.Fatalf("turn origins = %v", got)
 		}
 		if got, want := requestSeq(t, st, a.ID), seqOf(t, st, a.ID, proto.TurnStarted, turnStartedFor("t2")); got != want {

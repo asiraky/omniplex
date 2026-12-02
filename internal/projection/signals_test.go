@@ -28,7 +28,7 @@ func (h *thread) add(typ string, payload any) int64 {
 
 // turn runs one whole turn: started with origin, the final message, and the
 // finish with stop reason stop (an error carries errText).
-func (h *thread) turn(id, origin, final, stop, errText string) {
+func (h *thread) turn(id string, origin proto.Origin, final, stop, errText string) {
 	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: id, Origin: origin})
 	if final != "" {
 		h.add(proto.MessageChunk, proto.MessageChunkPayload{TurnID: id, Role: "agent", Kind: "text", BlockID: "m-" + id, Delta: final})
@@ -144,10 +144,10 @@ func TestTurnSignalsUpdateIsForTurnsTheThreadStarted(t *testing.T) {
 	wantKinds(t, "human turn", h.signals("t1", false))
 	h.turn("t2", proto.OriginHuman, "Built it.\n\nShall I deploy?", proto.StopEndTurn, "")
 	wantKinds(t, "human turn ending on a question", h.signals("t2", false), proto.SignalAsk)
-	for _, origin := range []string{proto.OriginScheduled, proto.OriginWakeup, proto.OriginTask, proto.OriginChildResult, proto.OriginRecovery, proto.OriginKickoff} {
-		id := "t-" + origin
-		h.turn(id, origin, "Report from "+origin+": three tests fixed.", proto.StopEndTurn, "")
-		wantKinds(t, origin, h.signals(id, false), proto.SignalUpdate)
+	for _, origin := range []proto.Origin{proto.OriginScheduled, proto.OriginWakeup, proto.OriginTask, proto.OriginChildResult, proto.OriginRecovery, proto.OriginKickoff} {
+		id := "t-" + string(origin)
+		h.turn(id, origin, "Report from "+string(origin)+": three tests fixed.", proto.StopEndTurn, "")
+		wantKinds(t, string(origin), h.signals(id, false), proto.SignalUpdate)
 	}
 }
 
@@ -230,9 +230,12 @@ func TestFinalTextIsTheTurnsLastTopLevelText(t *testing.T) {
 
 func TestJobHold(t *testing.T) {
 	const since, min = int64(100_000), int64(60_000)
-	shellCap := ShellHold.Milliseconds()
+	shellCap, grace := ShellHold.Milliseconds(), WakeGrace.Milliseconds()
 	running := func(kind string, startedAt int64) Job {
 		return Job{ID: kind, Kind: kind, Status: proto.JobRunning, StartedAt: startedAt}
+	}
+	finished := func(kind string, startedAt, finishedAt int64) Job {
+		return Job{ID: kind, Kind: kind, Status: proto.JobCompleted, StartedAt: startedAt, FinishedAt: finishedAt}
 	}
 	for _, c := range []struct {
 		name      string
@@ -247,13 +250,18 @@ func TestJobHold(t *testing.T) {
 		{name: "monitor past its cap", jobs: []Job{running(proto.JobMonitor, since)}, now: since + shellCap},
 		{name: "monitor with an agent is open-ended", jobs: []Job{running(proto.JobMonitor, since), running(proto.JobAgent, since)}, now: since, hold: true},
 		{name: "agent from an earlier request", jobs: []Job{running(proto.JobAgent, since-1)}, now: since},
-		{name: "finished agent", jobs: []Job{{Kind: proto.JobAgent, Status: proto.JobCompleted, StartedAt: since}}, now: since},
+		{name: "finished agent", jobs: []Job{finished(proto.JobAgent, since, since)}, now: since + grace},
 		{name: "inert", jobs: []Job{running(proto.JobInert, since)}, now: since},
 		{name: "shell within its cap", jobs: []Job{running(proto.JobShell, since)}, now: since + min, hold: true, wantUntil: since + shellCap},
 		{name: "latest shell deadline", jobs: []Job{running(proto.JobShell, since+5*min), running(proto.JobShell, since)}, now: since + min, hold: true, wantUntil: since + 5*min + shellCap},
 		{name: "shell past its cap", jobs: []Job{running(proto.JobShell, since)}, now: since + shellCap},
 		{name: "one shell expired, one not", jobs: []Job{running(proto.JobShell, since), running(proto.JobShell, since+10*min)}, now: since + shellCap + min, hold: true, wantUntil: since + 10*min + shellCap},
 		{name: "shell with an agent is open-ended", jobs: []Job{running(proto.JobShell, since), running(proto.JobAgent, since)}, now: since, hold: true},
+		{name: "agent just finished, its wake turn not yet open", jobs: []Job{finished(proto.JobAgent, since, since+min)}, now: since + min + 1, hold: true, wantUntil: since + min + grace},
+		{name: "shell finished past the grace", jobs: []Job{finished(proto.JobShell, since, since+min)}, now: since + min + grace},
+		{name: "finished agent from an earlier request", jobs: []Job{finished(proto.JobAgent, since-1, since+min)}, now: since + min},
+		{name: "a finished shell's grace outlasts a running shell's cap", jobs: []Job{running(proto.JobShell, since), finished(proto.JobShell, since, since+shellCap-1)}, now: since + shellCap, hold: true, wantUntil: since + shellCap - 1 + grace},
+		{name: "finished inert", jobs: []Job{finished(proto.JobInert, since, since+min)}, now: since + min},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hold, until := JobHold(&State{Jobs: c.jobs}, since, c.now)

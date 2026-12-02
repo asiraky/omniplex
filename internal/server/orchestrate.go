@@ -1784,7 +1784,7 @@ func (o *orchestrator) abandon(child string) {
 func (o *orchestrator) busy(id string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if b := o.batches[id]; b != nil && (b.restored || b.queueID == "" && len(b.entries) > b.sent) {
+	if o.wakeDueLocked(id) {
 		return true
 	}
 	for child, w := range o.owed {
@@ -1793,6 +1793,27 @@ func (o *orchestrator) busy(id string) bool {
 		}
 	}
 	return false
+}
+
+// wakeDue reports news on its way to a thread: collected for a wake not yet
+// in its queue, or restored from before a restart.
+func (o *orchestrator) wakeDue(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.wakeDueLocked(id)
+}
+
+func (o *orchestrator) wakeDueLocked(id string) bool {
+	b := o.batches[id]
+	return b != nil && (b.restored || b.queueID == "" && len(b.entries) > b.sent)
+}
+
+// owes reports a delegated thread whose result its parent is still to get.
+func (o *orchestrator) owes(child string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, ok := o.owed[child]
+	return ok && !o.abandoned[child]
 }
 
 // delivered drops what child owed: its result reached the parent another

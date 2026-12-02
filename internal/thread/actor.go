@@ -245,7 +245,7 @@ type command struct {
 	recovery     *proto.TurnRecovery // prompt: set when the server started this turn itself
 	plan         *recoveryPlan       // prompt: the restart continuation Recover is sending
 	delivery     string              // prompt: proto.DeliverySteer, proto.DeliveryQueue, or the default
-	origin       string              // prompt: who sent it, one of the proto Origin values
+	origin       proto.Origin        // prompt: who sent it
 	commandID    string              // prompt: the client command frame that sent it, if a client did
 	request      int64               // settle: the request seq the server judged settled
 	keepImages   bool                // edit_queued_prompt: leave the entry's attachments as they are
@@ -833,7 +833,7 @@ func (r PromptResult) Queued() bool { return r.QueueID != "" }
 // already stored on this host; each carries the path the harness reads it
 // from. origin is who sent it (one of the proto Origin values); only a
 // human's prompt makes the thread owe a done signal.
-func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptImage, origin string) (PromptResult, error) {
+func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptImage, origin proto.Origin) (PromptResult, error) {
 	return a.PromptWith(ctx, text, images, proto.DeliveryDefault, origin, "")
 }
 
@@ -844,7 +844,7 @@ func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptIm
 // client command frame that sent it, "" when no client did;
 // the prompt's turn.started or prompt.queued carries it so the client can
 // match its own copy of the send to the server's.
-func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery, origin, commandID string) (PromptResult, error) {
+func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery string, origin proto.Origin, commandID string) (PromptResult, error) {
 	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery, origin: origin, commandID: commandID})
 	if err != nil {
 		return PromptResult{}, err
@@ -1227,9 +1227,11 @@ func (a *Actor) handle(c command) (stop bool) {
 		// request since, a turn started, or a prompt waiting to start one
 		// means it has moved on, and the next look judges it afresh. A
 		// usage-limit continuation still to go out is the request's work
-		// carrying on, not finished: the done waits for it.
+		// carrying on, not finished: the done waits for it. So does a job
+		// started since the server's RequestHold read, which the list
+		// change it makes brings back to judge.
 		owed := a.state.Owed() && a.state.RequestSeq == c.request &&
-			a.turnActive == "" && len(a.state.Queued) == 0 && !a.limitArmed()
+			a.turnActive == "" && len(a.state.Queued) == 0 && !a.limitArmed() && !a.jobsHold()
 		if owed {
 			kind := proto.SignalDone
 			if last := a.lastTurn(); last != nil && last.StopReason == proto.StopCancelled {
@@ -2069,7 +2071,7 @@ var takeBaseline = (*checkpointer).baseline
 // startTurn opens a turn for a prompt and sends it to the harness. The caller
 // has already checked that the thread is open, activated, and idle. origin is
 // who asked for the turn, one of the proto Origin values.
-func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID, origin, commandID string) (string, error) {
+func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID string, origin proto.Origin, commandID string) (string, error) {
 	turnID := uuid.NewString()
 	a.turnActive = turnID
 
@@ -2818,6 +2820,16 @@ func (a *Actor) SettleRequest(ctx context.Context, request int64) (bool, error) 
 		return false, err
 	}
 	return v.(bool), nil
+}
+
+// jobsHold reports, on the loop, whether jobs started for the owed request
+// still hold off its done (RequestHold).
+func (a *Actor) jobsHold() bool {
+	if a.sess == nil {
+		return false
+	}
+	hold, _ := projection.JobHold(a.state, a.state.RequestAt, proto.NowMillis())
+	return hold
 }
 
 // RequestHold reports whether jobs started since a request (since is its

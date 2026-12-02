@@ -30,10 +30,12 @@ const (
 func (s *State) WireCopy(maxTop int) *State {
 	out := s.cloneRest()
 	// cloneRest copied Turns, so this touches only the copy. A client never
-	// needs the anchor itself, only whether there is one.
+	// needs the anchor itself, only whether there is one, nor who started a
+	// turn: that only decides the signals, which are the server's.
 	for i := range out.Turns {
 		out.Turns[i].Rewindable = out.Turns[i].HarnessRef != ""
 		out.Turns[i].HarnessRef = ""
+		out.Turns[i].Origin = ""
 	}
 	// The signal bookkeeping is the server's; the client reads signals off
 	// the thread list.

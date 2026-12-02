@@ -411,7 +411,7 @@ type Turn struct {
 	Rewindable bool `json:"rewindable,omitempty"`
 	// Origin is who started the turn, one of the proto Origin values. Empty
 	// on a turn from before origins were recorded.
-	Origin string `json:"origin,omitempty"`
+	Origin proto.Origin `json:"origin,omitempty"`
 }
 
 // QueuedPrompt is a prompt waiting for the running turn to finish. It lives in
@@ -430,7 +430,7 @@ type QueuedPrompt struct {
 	// CommandID is the client command frame that sent it, if a client did.
 	CommandID string `json:"commandId,omitempty"`
 	// Origin is who sent it, handed on to the turn or injection that takes it.
-	Origin string `json:"origin,omitempty"`
+	Origin proto.Origin `json:"origin,omitempty"`
 }
 
 // PendingPermission is a permission request awaiting a human. It lives in the

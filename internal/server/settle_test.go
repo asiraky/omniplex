@@ -14,6 +14,7 @@ import (
 )
 
 func TestSettling(t *testing.T) {
+	never := func(string) bool { return false }
 	// The parent's request was made at 1000 and is owed its done.
 	parent := func(att string) store.ThreadMeta {
 		return store.ThreadMeta{ID: "p", Attention: att, CreatedAt: 1, RequestSeq: 10, RequestAt: 1000}
@@ -21,29 +22,38 @@ func TestSettling(t *testing.T) {
 	kid := func(id, parentID, att string, created int64) store.ThreadMeta {
 		return store.ThreadMeta{ID: id, ParentID: parentID, Attention: att, CreatedAt: created}
 	}
-	idle, working := projection.AttentionNeedsPrompt, projection.AttentionWorking
+	idle, working, bg := projection.AttentionNeedsPrompt, projection.AttentionWorking, projection.AttentionBackground
 	for _, c := range []struct {
-		name string
-		list []store.ThreadMeta
-		busy []string
-		want bool
+		name       string
+		list       []store.ThreadMeta
+		wakeDue    []string
+		owes       []string
+		want       bool
+		background []string
 	}{
-		{"idle with nothing below", []store.ThreadMeta{parent(idle)}, nil, true},
-		{"its jobs running in the background", []store.ThreadMeta{parent(projection.AttentionBackground)}, nil, true},
-		{"a child made during the request still running", []store.ThreadMeta{parent(idle), kid("c", "p", working, 1500)}, nil, false},
-		{"a child made during the request finished", []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, nil, true},
-		{"a child made before the request still running", []store.ThreadMeta{parent(idle), kid("c", "p", working, 500)}, nil, true},
-		{"a child waiting on an approval", []store.ThreadMeta{parent(idle), kid("c", "p", projection.AttentionNeedsPermission, 1500)}, nil, false},
-		{"a grandchild made during the request running under an older child", []store.ThreadMeta{parent(idle), kid("c", "p", idle, 500), kid("g", "c", working, 1600)}, nil, false},
-		{"a finished child still owed its own delegates' results", []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, []string{"c"}, false},
-		{"a result owed to it, or a wake on its way", []store.ThreadMeta{parent(idle)}, []string{"p"}, false},
-		{"asking the person for permission", []store.ThreadMeta{parent(projection.AttentionNeedsPermission)}, nil, false},
-		{"in a turn", []store.ThreadMeta{parent(working)}, nil, false},
+		{name: "idle with nothing below", list: []store.ThreadMeta{parent(idle)}, want: true},
+		{name: "its jobs running in the background", list: []store.ThreadMeta{parent(bg)}, want: true},
+		{name: "a child made during the request still running", list: []store.ThreadMeta{parent(idle), kid("c", "p", working, 1500)}, owes: []string{"c"}},
+		{name: "a child made during the request finished", list: []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, want: true},
+		{name: "a child made during the request finished, its result not yet in", list: []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, owes: []string{"c"}},
+		{name: "a child made before the request still running", list: []store.ThreadMeta{parent(idle), kid("c", "p", working, 500)}, owes: []string{"c"}, want: true},
+		{name: "a child waiting on an approval", list: []store.ThreadMeta{parent(idle), kid("c", "p", projection.AttentionNeedsPermission, 1500)}, owes: []string{"c"}},
+		{name: "a grandchild made during the request running under an older child", list: []store.ThreadMeta{parent(idle), kid("c", "p", idle, 500), kid("g", "c", working, 1600)}},
+		{name: "a finished child with news on its way from its own delegates", list: []store.ThreadMeta{parent(idle), kid("c", "p", idle, 1500)}, wakeDue: []string{"c"}},
+		{name: "a wake on its way", list: []store.ThreadMeta{parent(idle)}, wakeDue: []string{"p"}},
+		{name: "a child made during the request with only jobs running is its actor's to judge", list: []store.ThreadMeta{parent(idle), kid("c", "p", bg, 1500)}, want: true, background: []string{"c"}},
+		{name: "a child made before the request with jobs running", list: []store.ThreadMeta{parent(idle), kid("c", "p", bg, 500)}, want: true},
+		{name: "asking the person for permission", list: []store.ThreadMeta{parent(projection.AttentionNeedsPermission)}},
+		{name: "in a turn", list: []store.ThreadMeta{parent(working)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := settling(c.list, func(id string) bool { return slices.Contains(c.busy, id) })
-			if slices.Contains(got, "p") != c.want {
+			got := settling(c.list, func(id string) bool { return slices.Contains(c.wakeDue, id) }, func(id string) bool { return slices.Contains(c.owes, id) })
+			i := slices.IndexFunc(got, func(s settleCheck) bool { return s.id == "p" })
+			if (i >= 0) != c.want {
 				t.Fatalf("settling = %v, want p settled %v", got, c.want)
+			}
+			if i >= 0 && !slices.Equal(got[i].background, c.background) {
+				t.Fatalf("background = %v, want %v", got[i].background, c.background)
 			}
 		})
 	}
@@ -51,14 +61,14 @@ func TestSettling(t *testing.T) {
 	t.Run("already done", func(t *testing.T) {
 		m := parent(idle)
 		m.DoneSeq = m.RequestSeq
-		if got := settling([]store.ThreadMeta{m}, func(string) bool { return false }); len(got) != 0 {
+		if got := settling([]store.ThreadMeta{m}, never, never); len(got) != 0 {
 			t.Fatalf("settling = %v, want nothing for a request already done", got)
 		}
 	})
 	t.Run("no request", func(t *testing.T) {
 		m := parent(idle)
 		m.RequestSeq = 0
-		if got := settling([]store.ThreadMeta{m}, func(string) bool { return false }); len(got) != 0 {
+		if got := settling([]store.ThreadMeta{m}, never, never); len(got) != 0 {
 			t.Fatalf("settling = %v, want nothing for a thread nobody asked anything", got)
 		}
 	})
@@ -135,6 +145,26 @@ func TestARequestThatDelegatesIsDoneOnceWhenItsChildrenHaveFinished(t *testing.T
 			t.Fatalf("delegated thread %s raised %d done signals", id, n)
 		}
 	}
+}
+
+// A child the thread delegated before the person asked anything holds
+// nothing of theirs: their request is done when its own work is.
+func TestAChildFromBeforeARequestDoesNotHoldItsDone(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	ctx := context.Background()
+	r.delegate(parent, "HOLD old")
+	time.Sleep(5 * time.Millisecond)
+	a, err := r.mgr.Get(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Prompt(ctx, "quick", nil, proto.OriginHuman); err != nil {
+		t.Fatal(err)
+	}
+	r.idleAfter(parent, 1)
+	eventually(t, "done with the older child still running", func() bool { return r.dones(parent) == 1 })
+	r.h.release(t, "HOLD old")
 }
 
 func TestADelegatedThreadsFailuresArePushedOncePerEpisode(t *testing.T) {

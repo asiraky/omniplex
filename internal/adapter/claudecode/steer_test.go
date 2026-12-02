@@ -110,7 +110,7 @@ func TestSelfStartedTurnTakesTheWakingMessagesOrigin(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		origin any
-		want   string
+		want   proto.Origin
 	}{
 		{"background task", map[string]any{"kind": "task-notification"}, proto.OriginTask},
 		{"scheduled task", map[string]any{"kind": "task-notification", "subkind": "scheduled-trigger"}, proto.OriginScheduled},
