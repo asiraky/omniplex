@@ -97,11 +97,13 @@ function FindBarSlot(props: ComponentProps<typeof import("./transcript/FindBar")
 // Room reserved beneath the transcript's tail: the overlay's measured height
 // (`--composer-h`, published by App from a ResizeObserver) plus a headroom band
 // so the last message rests clear of the composer with air above it rather than
-// pinned to its top edge. The 9rem fallback matches the collapsed composer for
-// the first frame, before the measurement lands.
+// pinned to its top edge. The 7rem fallback, for the first frame, is under any
+// composer's height so the measurement only ever adds room: room taken away
+// pulls the view up, and if more arrives in the same frame the pin reads that
+// as the reader leaving.
 // A thread with work asks for more (`--tail-room`, ThreadView), so the strip's
 // list opens over empty room rather than over the last message.
-const TAIL_RESERVE = "calc(var(--composer-h, 9rem) + var(--tail-room, 6rem))";
+const TAIL_RESERVE = "calc(var(--composer-h, 7rem) + var(--tail-room, 6rem))";
 // The tail's room plus whatever extra the scroll hook is asking for to lift a
 // just-sent prompt clear of the composer (`--anchor-reserve`, 0 when it is not).
 const CONTENT_RESERVE = `calc(${TAIL_RESERVE} + var(--anchor-reserve, 0px))`;
