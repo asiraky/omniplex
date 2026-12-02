@@ -102,7 +102,7 @@ function live(j: Job): boolean {
 }
 
 /** Never listed: hidden by the harness, or housekeeping (plan, dream). */
-function listed(j: Job): boolean {
+export function listed(j: Job): boolean {
   return !j.hidden && j.kind !== "inert";
 }
 

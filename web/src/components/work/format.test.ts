@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { WorkNode, WorkRollup, WorkState } from "~/lib/work";
-import type { ThreadMeta } from "~/protocol";
+import type { Job, ThreadMeta } from "~/protocol";
 
-import { beyondItself } from "./format";
+import { beyondItself, spentText } from "./format";
 
 const rollup = (needsYou: number): WorkRollup => ({ running: 2, watching: 1, needsYou, failed: 1 });
 
@@ -34,5 +34,27 @@ describe("beyondItself", () => {
   it("leaves a job's rollup as it is, waiting or not", () => {
     const agent: WorkNode = { kind: "agent", id: "a1", state: "waiting", children: [], moreDone: 0 };
     expect(beyondItself(agent, rollup(3))).toEqual(rollup(3));
+  });
+});
+
+describe("spentText", () => {
+  const job = (usage?: Job["usage"]) => ({ id: "j", usage }) as Job;
+
+  it("sums tokens and dollars over the jobs on hand", () => {
+    expect(spentText([job({ totalTokens: 400_000, cost: 1 }), job({ totalTokens: 12_000, cost: 0.2 }), job()], false)).toBe(
+      "412k tok · $1.20",
+    );
+  });
+
+  it("marks the sum a floor when some jobs are not on hand", () => {
+    expect(spentText([job({ totalTokens: 5_000 })], true)).toBe("≥ 5k tok");
+  });
+
+  it("says nothing when nothing was spent, partial or not", () => {
+    expect(spentText([job(), job({ totalTokens: 0 })], true)).toBe("");
+  });
+
+  it("floors a sub-cent cost", () => {
+    expect(spentText([job({ cost: 0.004 })], false)).toBe("<$0.01");
   });
 });

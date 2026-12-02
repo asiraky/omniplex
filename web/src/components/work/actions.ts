@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { ChildPromptControls } from "~/app/useChildPrompts";
 import type { WorkAck } from "~/app/workAcks";
-import { jobLabel } from "~/lib/jobs";
-import { failedUnacked, type WorkNode } from "~/lib/work";
+import { failedUnacked, listed, type WorkNode } from "~/lib/work";
 import type { Job } from "~/protocol";
 import { busy } from "~/threadStatus";
 
@@ -52,11 +51,6 @@ export function jobLive(j: Job): boolean {
  */
 export function stopsJobs(harness: string | undefined): boolean {
   return harness !== "pi";
-}
-
-/** What a shell runs, to copy: its command line when it is the job's name. */
-export function jobCommand(j: Job): string {
-  return jobLabel(j);
 }
 
 /** Whether a job shows its output rather than its narration. */
@@ -125,7 +119,7 @@ export function tailBar(state: TailState, opts: { failedUnacked: boolean; canJum
     on a harness that cannot stop one. */
 export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[], harness: string | undefined) {
   return {
-    jobs: stopsJobs(harness) ? jobs.filter((j) => jobLive(j) && !j.hidden && j.kind !== "inert") : [],
+    jobs: stopsJobs(harness) ? jobs.filter((j) => jobLive(j) && listed(j)) : [],
     threads: running
       .filter((n) => n.kind === "thread" && n.thread && (busy(n.thread) || n.state === "running" || n.state === "waiting"))
       .map((n) => n.thread!),

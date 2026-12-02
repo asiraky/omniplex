@@ -18,6 +18,7 @@ import {
   jobPath,
   jobState,
   kindCounts,
+  listed,
   threadRollup,
   workSections,
   type WorkNode,
@@ -38,10 +39,10 @@ import { busy } from "~/threadStatus";
 import type { ThreadTree } from "~/threadTree";
 
 import { AgentPane } from "./AgentPane";
-import { jobCommand, jobLive, nodeActions, stopTargets, stopsJobs, tails, useNow, type NodeAction, type WorkActions } from "./actions";
+import { jobLive, nodeActions, stopTargets, tails, useNow, type NodeAction, type WorkActions } from "./actions";
 import { TailView } from "./TailView";
 import { btnClass } from "./cards";
-import { liveTotals, plural } from "./format";
+import { liveTotals, plural, spentText } from "./format";
 import { FailedCard, NeedsYouCard } from "./WorkCards";
 import { Confirm, FoldRow, NodeRow, RowMenu, SectionHeader } from "./WorkRow";
 
@@ -158,7 +159,7 @@ export function WorkSurface(props: WorkSurfaceProps) {
         stopJob(actions, owner.id, node.id);
         return;
       case "copy":
-        if (node.job) actions.copy(jobCommand(node.job), "Command");
+        if (node.job) actions.copy(jobLabel(node.job), "Command");
         return;
       case "jump":
         if (node.job?.toolCallId) actions.jumpToCall(node.job.toolCallId);
@@ -701,10 +702,11 @@ function RootView({
   // Finished jobs the snapshot holds but no section shows (seen, or folded
   // under a running parent) are history too.
   const shown = useMemo(() => shownIds(s), [s]);
-  const unseen = state.jobs.filter((j) => !jobLive(j) && !j.hidden && j.kind !== "inert" && !shown.has(j.id)).length;
+  const unseen = state.jobs.filter((j) => !jobLive(j) && listed(j) && !shown.has(j.id)).length;
   const historyCount = s.historyCount + unseen;
 
   const live = liveTotals(s.running);
+  const spent = spentText(state.jobs, s.historyCount > 0);
   const stoppable = stopTargets(state.jobs, s.running, tree.byId.get(threadId)?.harness);
   const empty = !s.needsYou.length && !s.failed.length && !s.running.length && !s.sinceLastLooked.length;
 
@@ -746,9 +748,12 @@ function RootView({
           </>
         )}
       </div>
-      {(live.text || s.sinceLastLooked.length > 0) && (
+      {(live || s.sinceLastLooked.length > 0 || spent) && (
         <div className="text-muted-foreground flex min-h-9 shrink-0 items-center gap-2 border-t px-3 py-1.5 text-[11px]">
-          <span className="min-w-0 flex-1 truncate tabular-nums">{live.text || `${s.sinceLastLooked.length} new`}</span>
+          <span className="min-w-0 flex-1 truncate tabular-nums">
+            {live || (s.sinceLastLooked.length > 0 ? `${s.sinceLastLooked.length} new` : "")}
+          </span>
+          {spent && <span className="shrink-0 tabular-nums">{spent}</span>}
           {stoppable.jobs.length + stoppable.threads.length > 0 && (
             <button
               type="button"
@@ -1031,7 +1036,7 @@ function JobView({
   const kids = useMemo(
     () =>
       owner.jobs
-        .filter((j) => j.parentJobId === view.jobId && j.id !== view.jobId && !j.hidden && j.kind !== "inert")
+        .filter((j) => j.parentJobId === view.jobId && j.id !== view.jobId && listed(j))
         .map<WorkNode>((j) => ({
           kind: j.kind as WorkNode["kind"],
           id: j.id,
