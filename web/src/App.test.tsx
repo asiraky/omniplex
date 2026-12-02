@@ -2897,7 +2897,7 @@ describe("keyboard shortcuts and the palette", () => {
 
 // A running subagent reports progress, and a turn its token counts, far more
 // often than the conversation changes. Those frames are for what shows them:
-// the spawn's card, the jobs strip, the context meter. The app around them and
+// the spawn's line, the jobs strip, the context meter. The app around them and
 // the transcript they sit in have nothing new to draw.
 describe("a job or usage tick", () => {
   const running = (): any => ({
@@ -2918,7 +2918,7 @@ describe("a job or usage tick", () => {
     await act(async () => {
       events.onProjects([project]);
       events.onHarnesses([harness]);
-      events.onThreads([thread("a")]);
+      events.onThreads([{ ...thread("a"), work: { a: 1 } }]);
     });
     const s = running();
     await act(async () => events.onState("a", s));

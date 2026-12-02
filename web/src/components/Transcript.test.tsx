@@ -1268,18 +1268,18 @@ describe("redrawing on a new frame", () => {
     expect([...messageRenders.keys()]).toEqual(["a2"]);
   });
 
-  it("redraws no message for a job or usage tick, though the spawn card shows it", () => {
+  it("redraws no message for a job or usage tick, though the spawn's line shows how it went", () => {
     const s = streaming();
     const rerender = mount(s);
 
     rerender({ ...s, seq: 2, jobs: [{ ...s.jobs[0], activity: "running tests" }] });
     rerender({ ...s, seq: 3, jobs: [{ ...s.jobs[0], activity: "running tests" }], usage: { ...s.usage, output: 2 } });
-    expect(screen.getByText("running tests")).toBeTruthy();
     // The job finishing settles its spawn call: a new item list, in which
     // only that call is a new object.
     const items = s.items.map((it: any) => (it.id === "spawn" ? { ...it, status: "completed" } : it));
     rerender({ ...s, seq: 4, items, jobs: [{ ...s.jobs[0], status: "completed" }] });
 
+    expect(screen.getByText("done")).toBeTruthy();
     expect(messageRenders.size).toBe(0);
   });
 });
