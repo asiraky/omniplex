@@ -183,7 +183,11 @@ func (a *Actor) restart(ctx context.Context) error {
 		Resume: true, Restart: hasRunATurn(a.state),
 	})
 	if err != nil {
-		a.noteRestart(err)
+		// Cut short by a shutdown, the restart is left waiting for the
+		// next server's start.
+		if !a.shuttingDown() {
+			a.noteRestart(err)
+		}
 		return err
 	}
 	if fresh {
