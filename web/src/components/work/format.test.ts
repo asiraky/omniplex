@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { WorkNode, WorkRollup, WorkState } from "~/lib/work";
 import type { Job, ThreadMeta } from "~/protocol";
 
-import { beyondItself, nodeLine, spentText } from "./format";
+import { beyondItself, spentText } from "./format";
+import { nodeLine, rowLine } from "./line";
 
 const rollup = (needsYou: number): WorkRollup => ({ running: 2, watching: 1, needsYou, failed: 1 });
 
@@ -74,5 +75,37 @@ describe("nodeLine for a delegated thread", () => {
 
   it("says done when nothing runs under it", () => {
     expect(nodeLine({ ...thread("done"), rollup: none }, 0).text).toBe("done");
+  });
+});
+
+describe("rowLine", () => {
+  const none: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
+  const row = (own: WorkState, state: WorkState, r: Partial<WorkRollup>, attention?: ThreadMeta["attention"]) => {
+    const t = thread(own);
+    return { node: { ...t, thread: { ...t.thread!, attention } as ThreadMeta, rollup: { ...none, ...r } }, state, muted: false };
+  };
+
+  it("says only what a waiting thread waits on", () => {
+    expect(rowLine(row("waiting", "waiting", { needsYou: 1 }, "needs_permission"), 0)).toEqual({
+      text: "needs approval",
+      tone: "warn",
+    });
+  });
+
+  it("says what waits under a thread that does not wait itself", () => {
+    expect(rowLine(row("running", "waiting", { needsYou: 1 }), 0)).toEqual({ text: "1 under it needs you", tone: "warn" });
+    expect(rowLine(row("running", "waiting", { needsYou: 2 }), 0).text).toBe("2 under it need you");
+  });
+
+  it("says what failed under it", () => {
+    expect(rowLine(row("done", "failed", { failed: 2 }), 0)).toEqual({ text: "2 failed under it", tone: "fail" });
+  });
+
+  it("counts what runs on under a thread whose turn ended", () => {
+    expect(rowLine(row("done", "running", { running: 1, watching: 2 }), 0)).toEqual({ text: "3 still running" });
+  });
+
+  it("is the thread's own line when the state is its own", () => {
+    expect(rowLine(row("running", "running", { running: 3 }), 0).text).toBe("working");
   });
 });

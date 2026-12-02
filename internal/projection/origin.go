@@ -14,35 +14,18 @@ import (
 // outermost subagent. False when the timeline holds no such call (the job
 // named none, or it went with a rewind).
 func (s *State) JobOrigin(jobID string) (Match, bool) {
-	s.indexJobs()
-	for i := range s.Jobs {
-		if s.Jobs[i].ID != jobID {
-			continue
+	// Up the jobs as well as the items: a job whose own call is not here is
+	// still shown under the subagent that started it. Bounded, as a harness
+	// could name a job its own ancestor.
+	for range len(s.Jobs) {
+		j := s.job(jobID)
+		if j == nil {
+			break
 		}
-		// Up the jobs as well as the items: a job whose own call is not here
-		// is still shown under the subagent that started it. Bounded, as a
-		// harness could name a job its own ancestor.
-		at := i
-		for range len(s.Jobs) {
-			if m, ok := s.topItem(s.Jobs[at].ToolCallID); ok {
-				return m, true
-			}
-			parent := s.Jobs[at].ParentJobID
-			if parent == "" {
-				break
-			}
-			found := false
-			for k := range s.Jobs {
-				if s.Jobs[k].ID == parent {
-					at, found = k, true
-					break
-				}
-			}
-			if !found {
-				break
-			}
+		if m, ok := s.topItem(j.ToolCallID); ok {
+			return m, true
 		}
-		return Match{}, false
+		jobID = j.ParentJobID
 	}
 	return Match{}, false
 }

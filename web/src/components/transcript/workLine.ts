@@ -66,8 +66,8 @@ function callOnly(item: Item): Pick<WorkLine, "detail" | "dot"> {
   }
 }
 
-/** A short clock for the time column: "18s", "2m", "1h". */
-export function shortDuration(ms: number): string {
+/** How long work has been quiet, short: "18s", "2m", "1h". */
+function shortDuration(ms: number): string {
   const s = Math.max(1, Math.round(ms / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);

@@ -13,7 +13,7 @@ import { nodeTitle, rowLine, rowSince } from "./line";
 import { KindIcon, RowDot } from "./marks";
 
 /** How many rows show; the rest are behind "All work". */
-export const ROWS = { desktop: 4, phone: 3 };
+const ROWS = { desktop: 4, phone: 3 };
 
 /**
  * The strip's list, over the transcript's tail. One line a row: what it is,

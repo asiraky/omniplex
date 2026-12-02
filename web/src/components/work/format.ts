@@ -3,8 +3,6 @@ import type { WorkNode, WorkRollup } from "~/lib/work";
 import type { Job } from "~/protocol";
 import { formatDuration } from "~/rows";
 
-export { nodeLine, nodeTitle } from "./line";
-
 /**
  * A thread row's rollup less what its own line already says, so a phone's
  * line 2 does not read "1 needs you · needs you".

@@ -93,7 +93,7 @@ describe("TailView", () => {
     expect(onAction).toHaveBeenCalledWith("jump");
   });
 
-  it("leaves show in chat out when the call is not on screen", () => {
+  it("leaves show in chat out when the chat has no row for it", () => {
     mount(shell({ status: "completed", exitCode: 0 }), [], { canJump: false });
     expect(bar()).toEqual(["Copy"]);
   });

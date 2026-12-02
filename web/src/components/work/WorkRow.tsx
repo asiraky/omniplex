@@ -24,7 +24,8 @@ import { cn } from "~/lib/utils";
 import type { WorkNode } from "~/lib/work";
 
 import { jobLive, type NodeAction } from "./actions";
-import { beyondItself, nodeLine, nodeTitle, ranFor } from "./format";
+import { beyondItself, ranFor } from "./format";
+import { nodeLine, nodeTitle } from "./line";
 import { KindIcon, StateDot } from "./marks";
 
 /** How long it ran, or has run so far. */
