@@ -15,8 +15,8 @@ import (
 // per episode; a closing question to the person is, once per distinct
 // question; and a final message from a turn the thread started itself that
 // says something new is a quiet update. A turn the person started owes them
-// a done instead, so its final is no update. Done is not decided here: it waits for the whole request to settle, which
-// is more than one turn can see.
+// a done instead, so its final is no update. Done is not decided here: it
+// waits for the whole request to settle, which is more than one turn can see.
 //
 // delegated is a thread a parent delegated to. Its prose goes to the parent,
 // so a question in it is the parent's to answer, not the person's.

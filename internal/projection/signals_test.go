@@ -45,18 +45,18 @@ func (h *thread) signals(id string, delegated bool) []proto.SignalPayload {
 	return out
 }
 
-func kinds(sigs []proto.SignalPayload) []string {
-	out := []string{}
+func kinds(sigs []proto.SignalPayload) []proto.SignalKind {
+	out := []proto.SignalKind{}
 	for _, s := range sigs {
 		out = append(out, s.Kind)
 	}
 	return out
 }
 
-func wantKinds(t *testing.T, step string, got []proto.SignalPayload, want ...string) {
+func wantKinds(t *testing.T, step string, got []proto.SignalPayload, want ...proto.SignalKind) {
 	t.Helper()
 	if want == nil {
-		want = []string{}
+		want = []proto.SignalKind{}
 	}
 	if k := kinds(got); !reflect.DeepEqual(k, want) {
 		t.Fatalf("%s: signals %v, want %v (%+v)", step, k, want, got)
@@ -159,9 +159,9 @@ func TestTurnSignalsEachDistinctQuestionAsksOnce(t *testing.T) {
 	for i, q := range []string{a, b, a, b, a} {
 		id := "t" + string(rune('1'+i))
 		h.turn(id, proto.OriginScheduled, "Checked the queue, tick "+id+".\n\n"+q, proto.StopEndTurn, "")
-		want := []string{proto.SignalUpdate}
+		want := []proto.SignalKind{proto.SignalUpdate}
 		if i < 2 {
-			want = []string{proto.SignalAsk, proto.SignalUpdate}
+			want = []proto.SignalKind{proto.SignalAsk, proto.SignalUpdate}
 		}
 		wantKinds(t, id+" "+q, h.signals(id, false), want...)
 	}

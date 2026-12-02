@@ -47,8 +47,8 @@ func TestAppendRecordsRequestsAndSignals(t *testing.T) {
 		t.Fatalf("human injection: request %d at %d, want %d at the owed request's %d", m.RequestSeq, m.RequestAt, injected.Seq, human.Timestamp)
 	}
 
-	seqs := map[string]int64{}
-	for _, kind := range []string{proto.SignalFailed, proto.SignalAsk, proto.SignalUpdate, proto.SignalDone} {
+	seqs := map[proto.SignalKind]int64{}
+	for _, kind := range []proto.SignalKind{proto.SignalFailed, proto.SignalAsk, proto.SignalUpdate, proto.SignalDone} {
 		seqs[kind] = add(proto.SignalRaised, proto.SignalPayload{Kind: kind}).Seq
 	}
 	add(proto.SignalRaised, proto.SignalPayload{Kind: "bogus"})

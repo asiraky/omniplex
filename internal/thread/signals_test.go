@@ -447,9 +447,9 @@ func humanTurn(t *testing.T, a *Actor, sess *fakeThread, text, stop string) {
 	waitFor(t, func() bool { s, _ := a.State(ctx); return s.Phase == "idle" })
 }
 
-func signalKinds(t *testing.T, st *store.Store, id string) []string {
+func signalKinds(t *testing.T, st *store.Store, id string) []proto.SignalKind {
 	t.Helper()
-	var out []string
+	var out []proto.SignalKind
 	for _, s := range signalsOf(t, st, id) {
 		if s.Kind == proto.SignalDone || s.Kind == proto.SignalStopped {
 			out = append(out, s.Kind)
@@ -515,9 +515,9 @@ func TestSettleRequestRaisesNothingForAThreadThatHasMovedOn(t *testing.T) {
 			if err != nil || settled != c.want {
 				t.Fatalf("settle = %v, %v; want %v", settled, err, c.want)
 			}
-			var want []string
+			var want []proto.SignalKind
 			if c.want {
-				want = []string{proto.SignalDone}
+				want = []proto.SignalKind{proto.SignalDone}
 			}
 			if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, want) {
 				t.Fatalf("settle signals = %v, want %v", got, want)
@@ -538,7 +538,7 @@ func TestAStoppedRequestSettlesWithoutADone(t *testing.T) {
 	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || !settled {
 		t.Fatalf("settle of a stopped request = %v, %v", settled, err)
 	}
-	if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, []string{proto.SignalStopped}) {
+	if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, []proto.SignalKind{proto.SignalStopped}) {
 		t.Fatalf("signals = %v, want stopped only", got)
 	}
 	m, err := st.Thread(ctx, a.ID)
@@ -556,7 +556,7 @@ func TestAStoppedRequestSettlesWithoutADone(t *testing.T) {
 	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || !settled {
 		t.Fatalf("settle of the next request = %v, %v", settled, err)
 	}
-	if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, []string{proto.SignalStopped, proto.SignalDone}) {
+	if got := signalKinds(t, st, a.ID); !reflect.DeepEqual(got, []proto.SignalKind{proto.SignalStopped, proto.SignalDone}) {
 		t.Fatalf("signals = %v, want stopped then done", got)
 	}
 }

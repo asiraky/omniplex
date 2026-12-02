@@ -609,7 +609,7 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 }
 
 // signalColumn is the threads column each signal kind records its seq in.
-var signalColumn = map[string]string{
+var signalColumn = map[proto.SignalKind]string{
 	proto.SignalDone:   "done_seq",
 	proto.SignalAsk:    "ask_seq",
 	proto.SignalFailed: "fail_seq",

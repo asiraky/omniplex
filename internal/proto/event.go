@@ -161,30 +161,33 @@ const (
 	SignalRaised = "signal.raised"
 )
 
+// SignalKind is what a SignalRaised tells the person.
+type SignalKind string
+
 // Signal kinds for SignalRaised.
 const (
 	// SignalDone: a human request has settled. Nothing spawned for it is
 	// still running and no delegated result is on its way.
-	SignalDone = "done"
+	SignalDone SignalKind = "done"
 	// SignalAsk: a turn's final message ends with a question to the person.
-	SignalAsk = "ask"
+	SignalAsk SignalKind = "ask"
 	// SignalFailed: a turn ended in error and the thread was not already
 	// failing. Once per failure episode, not once per turn.
-	SignalFailed = "failed"
+	SignalFailed SignalKind = "failed"
 	// SignalUpdate: a turn ended with a final message worth reading, but
 	// nothing anyone is waiting on. Quieter than the other three.
-	SignalUpdate = "update"
+	SignalUpdate SignalKind = "update"
 	// SignalStopped: a human request settled with its last turn stopped by
 	// the person. It owes nothing more and tells nobody: whoever stopped it
 	// already knows.
-	SignalStopped = "stopped"
+	SignalStopped SignalKind = "stopped"
 )
 
 // SignalPayload is the body of SignalRaised. Text is the question paragraph
 // for an ask and the error for a failure; empty otherwise.
 type SignalPayload struct {
-	Kind string `json:"kind"`
-	Text string `json:"text,omitempty"`
+	Kind SignalKind `json:"kind"`
+	Text string     `json:"text,omitempty"`
 }
 
 // Origins say who started a turn or sent a prompt. Only a human-origin

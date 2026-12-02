@@ -32,9 +32,9 @@ type settleCheck struct {
 // is on its way to it, and no thread below it made since the request is
 // still at work or still owes its result. Jobs inside the harness
 // (subagents, shells) are the actors' to judge, after this. wakeDue is news
-// collected for a thread's wake; owes is a delegated thread whose result
-// has not reached its parent.
-func settling(list []store.ThreadMeta, wakeDue, owes func(string) bool) []settleCheck {
+// collected for a thread's wake; owedAt is when a delegated thread's result,
+// not yet at its parent, became owed (0 when none is).
+func settling(list []store.ThreadMeta, wakeDue func(string) bool, owedAt func(string) int64) []settleCheck {
 	var kids map[string][]store.ThreadMeta
 	var out []settleCheck
 	for _, m := range list {
@@ -55,18 +55,19 @@ func settling(list []store.ThreadMeta, wakeDue, owes func(string) bool) []settle
 				}
 			}
 		}
-		if background, held := heldBelow(m, kids, wakeDue, owes); !held {
+		if background, held := heldBelow(m, kids, wakeDue, owedAt); !held {
 			out = append(out, settleCheck{id: m.ID, background: background})
 		}
 	}
 	return out
 }
 
-// heldBelow reports a thread below m, made during m's request, still at
-// work, and lists those made during it that only have jobs running. One
-// made for an earlier request does not hold this one, nor does the result
-// it owes; what it made since does: the walk goes through it.
-func heldBelow(m store.ThreadMeta, kids map[string][]store.ThreadMeta, wakeDue, owes func(string) bool) (background []string, held bool) {
+// heldBelow reports a thread below m, made or sent work during m's
+// request, still at work, and lists those that only have jobs running. One
+// made for an earlier request and not sent anything since does not hold
+// this one, nor does the result it owes; what it made since does: the walk
+// goes through it.
+func heldBelow(m store.ThreadMeta, kids map[string][]store.ThreadMeta, wakeDue func(string) bool, owedAt func(string) int64) (background []string, held bool) {
 	seen := map[string]bool{m.ID: true}
 	next := kids[m.ID]
 	for len(next) > 0 {
@@ -76,8 +77,9 @@ func heldBelow(m store.ThreadMeta, kids map[string][]store.ThreadMeta, wakeDue, 
 			continue
 		}
 		seen[d.ID] = true
-		if d.CreatedAt >= m.RequestAt {
-			if atWork(d.Attention) || owes(d.ID) || wakeDue(d.ID) {
+		at := owedAt(d.ID)
+		if d.CreatedAt >= m.RequestAt || at >= m.RequestAt {
+			if atWork(d.Attention) || at > 0 || wakeDue(d.ID) {
 				return nil, true
 			}
 			if d.Attention == projection.AttentionBackground {
@@ -126,7 +128,7 @@ func (h jobHold) held() bool { return h.open || h.until > 0 }
 // and a done owed before the restart fires once what held it has settled.
 func (o *orchestrator) settleRequests(ctx context.Context, list []store.ThreadMeta, byID map[string]store.ThreadMeta) {
 	var next int64 // the earliest deadline among requests held only by one
-	for _, c := range settling(list, o.wakeDue, o.owes) {
+	for _, c := range settling(list, o.wakeDue, o.owedAt) {
 		m := byID[c.id]
 		var hold jobHold
 		a, live := o.s.mgr.Peek(c.id)

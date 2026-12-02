@@ -1520,6 +1520,10 @@ func (f field) value(raw json.RawMessage) (any, error) {
 type owed struct {
 	parent string
 	since  int // the result is the first turn finished from this index on
+	// at is when it became owed, in ms: the request it was asked during
+	// waits on it. One read back after a restart takes the load's time, so
+	// the request open then still waits.
+	at int64
 }
 
 // wakeEntry is one delegated thread's news in a parent's wake.
@@ -1643,10 +1647,11 @@ func (o *orchestrator) load() []string {
 	if err != nil {
 		o.s.logf("read wakes on their way: %v", err)
 	}
+	now := proto.NowMillis()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range owedRows {
-		o.owed[r.Child] = owed{parent: r.Parent, since: r.Since}
+		o.owed[r.Child] = owed{parent: r.Parent, since: r.Since, at: now}
 	}
 	var parents []string
 	for _, r := range wakeRows {
@@ -1736,7 +1741,7 @@ func (o *orchestrator) poke() {
 // owe records that parent is owed child's result from turn since on.
 func (o *orchestrator) owe(child, parent string, since int) {
 	o.mu.Lock()
-	o.owed[child] = owed{parent: parent, since: since}
+	o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 	delete(o.abandoned, child)
 	o.persistOwed(child)
 	o.mu.Unlock()
@@ -1749,7 +1754,7 @@ func (o *orchestrator) oweUnlessOwed(child, parent string, since int) {
 	o.mu.Lock()
 	if _, ok := o.owed[child]; !ok {
 		if !o.abandoned[child] {
-			o.owed[child] = owed{parent: parent, since: since}
+			o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 		}
 		// Either way the wait's provisional row goes (hold).
 		o.persistOwed(child)
@@ -1762,7 +1767,7 @@ func (o *orchestrator) oweUnlessOwed(child, parent string, since int) {
 func (o *orchestrator) claim(child, parent string, since int) {
 	o.mu.Lock()
 	if _, ok := o.owed[child]; !ok {
-		o.owed[child] = owed{parent: parent, since: since}
+		o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 		o.persistOwed(child)
 	}
 	delete(o.abandoned, child)
@@ -1808,12 +1813,15 @@ func (o *orchestrator) wakeDueLocked(id string) bool {
 	return b != nil && (b.restored || b.queueID == "" && len(b.entries) > b.sent)
 }
 
-// owes reports a delegated thread whose result its parent is still to get.
-func (o *orchestrator) owes(child string) bool {
+// owedAt is when a delegated thread's result, still to reach its parent,
+// became owed, in ms; 0 when nothing is owed.
+func (o *orchestrator) owedAt(child string) int64 {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, ok := o.owed[child]
-	return ok && !o.abandoned[child]
+	if w, ok := o.owed[child]; ok && !o.abandoned[child] {
+		return w.at
+	}
+	return 0
 }
 
 // delivered drops what child owed: its result reached the parent another
