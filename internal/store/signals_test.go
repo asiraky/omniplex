@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asiraky/omniplex/internal/proto"
 )
@@ -136,6 +138,50 @@ func (r *signalRig) row() ThreadMeta {
 		r.t.Fatal(err)
 	}
 	return m
+}
+
+// The row keeps what the latest ask asked, so a toast can say it: a later
+// ask replaces it, an ask with nothing to say clears it, a long one is
+// clipped, and other signals leave it be.
+func TestTheRowKeepsTheLatestAsksText(t *testing.T) {
+	r := newSignalRig(t)
+	ask := func(text string) {
+		t.Helper()
+		r.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalAsk, Text: text})
+	}
+	want := func(step, text string) {
+		t.Helper()
+		if got := r.row().AskText; got != text {
+			t.Fatalf("%s: row ask text = %q, want %q", step, got, text)
+		}
+		list, err := r.s.ListThreads(context.Background())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: list: %v %+v", step, err, list)
+		}
+		if got := list[0].AskText; got != text {
+			t.Fatalf("%s: listed ask text = %q, want %q", step, got, text)
+		}
+	}
+
+	ask("  Ship it?\n")
+	want("first ask", "Ship it?")
+	ask("Which branch?")
+	want("later ask", "Which branch?")
+	for _, kind := range []proto.SignalKind{proto.SignalDone, proto.SignalUpdate, proto.SignalFailed, proto.SignalStopped} {
+		r.add(proto.SignalRaised, proto.SignalPayload{Kind: kind, Text: "not a question"})
+	}
+	want("other signals", "Which branch?")
+	ask("")
+	want("empty ask", "")
+
+	ask(strings.Repeat("é", askTextLimit))
+	want("ask at the limit", strings.Repeat("é", askTextLimit))
+	ask(strings.Repeat("é", askTextLimit+1))
+	clipped := r.row().AskText
+	if n := utf8.RuneCountInString(clipped); n != askTextLimit || !strings.HasSuffix(clipped, "…") ||
+		!strings.HasPrefix(clipped, strings.Repeat("é", askTextLimit-1)) {
+		t.Fatalf("over-long ask kept %d runes: %q; want %d ending in an ellipsis", n, clipped, askTextLimit)
+	}
 }
 
 // A request made while one is still owed carries it on: request_at keeps the

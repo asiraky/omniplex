@@ -130,4 +130,25 @@ describe("alertToast", () => {
     expect(named("  Fix it  ")).toBe("Fix it");
     expect(named("   ")).toBe("Untitled thread");
   });
+
+  it("leads with what the thread said it needs, its name underneath", () => {
+    const prev = meta("needs_prompt", { askSeq: 3, askText: "Old question?" });
+    const next = meta("needs_prompt", { askSeq: 9, askText: "  Approve the deploy plan?  " });
+    const t = alertToast(alertFor(prev, next)!, next);
+    expect(t.title).toBe("Approve the deploy plan?");
+    expect(t.description).toBe("Fix the build");
+  });
+
+  it("falls back to the kind of alert when the ask said nothing", () => {
+    const next = meta("needs_prompt", { askSeq: 9, askText: "   " });
+    expect(alertToast(alertFor(meta("working"), next)!, next).title).toBe("Question waiting");
+  });
+
+  it("does not put an older ask's words on a question tool waiting", () => {
+    // The row still carries the text of the ask at seq 3; this alert is the
+    // pending question, which moved nothing.
+    const extra = { askSeq: 3, askText: "Old question?" };
+    const next = meta("needs_answer", extra);
+    expect(alertToast(alertFor(meta("working", extra), next)!, next).title).toBe("Question waiting");
+  });
 });

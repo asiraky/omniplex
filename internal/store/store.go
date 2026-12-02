@@ -178,6 +178,9 @@ type ThreadMeta struct {
 	AskSeq    int64 `json:"askSeq,omitempty"`
 	FailSeq   int64 `json:"failSeq,omitempty"`
 	UpdateSeq int64 `json:"updateSeq,omitempty"`
+	// AskText is what the latest ask asked, clipped (see askTextLimit), so a
+	// toast raised from the list diff can say it without opening the thread.
+	AskText string `json:"askText,omitempty"`
 	// Position is the user's own order for the sidebar, smallest first. A new
 	// thread takes one below the smallest, so it lands at the top; after that
 	// only the user moves it — activity, status and renames never do, which
@@ -286,6 +289,7 @@ func migrate(db *sql.DB) (*Store, error) {
 		`ALTER TABLE threads ADD COLUMN request_at INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE threads ADD COLUMN done_seq INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE threads ADD COLUMN ask_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE threads ADD COLUMN ask_text TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE threads ADD COLUMN fail_seq INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE threads ADD COLUMN update_seq INTEGER NOT NULL DEFAULT 0`,
 	} {
@@ -602,10 +606,31 @@ func signalColumns(typ string, payload []byte, seq, ts int64) (string, []any, er
 			return `, request_seq = 0`, nil, nil
 		}
 		if col, ok := signalColumn[p.Kind]; ok {
-			return `, ` + col + ` = ?`, []any{seq}, nil
+			set, args := `, `+col+` = ?`, []any{seq}
+			if p.Kind == proto.SignalAsk {
+				// The text goes with its seq, even when empty, so an older
+				// ask's words never caption a newer one.
+				set, args = set+`, ask_text = ?`, append(args, clipAskText(p.Text))
+			}
+			return set, args, nil
 		}
 	}
 	return "", nil, nil
+}
+
+// askTextLimit caps the ask text the row keeps, in runes: every thread list
+// frame carries it, to phones on flaky 4G, so it stays a toast's worth.
+const askTextLimit = 280
+
+// clipAskText trims text and clips it to askTextLimit runes, marking a cut
+// with an ellipsis.
+func clipAskText(text string) string {
+	text = strings.TrimSpace(text)
+	r := []rune(text)
+	if len(r) <= askTextLimit {
+		return text
+	}
+	return string(r[:askTextLimit-1]) + "…"
 }
 
 // signalColumn is the threads column each signal kind records its seq in.
@@ -781,8 +806,8 @@ func (s *Store) Thread(ctx context.Context, id string) (ThreadMeta, error) {
 	var m ThreadMeta
 	var provisionResult []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, fail_seq, update_seq, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
-		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.FailSeq, &m.UpdateSeq, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, ask_text, fail_seq, update_seq, provision_script, deprovision_script, provision_result FROM threads WHERE id = ?`, id).
+		Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.AskText, &m.FailSeq, &m.UpdateSeq, &m.ProvisionScript, &m.DeprovisionScript, &provisionResult)
 	m.ProvisionResult = json.RawMessage(provisionResult)
 	m.Private = ephemeral.Is(m.ID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -826,7 +851,7 @@ func (s *Store) ListThreads(ctx context.Context) ([]ThreadMeta, error) {
 
 func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, fail_seq, update_seq
+		`SELECT id, cwd, harness, provider_instance, title, created_at, updated_at, head_seq, phase, project_id, folder_id, branch, model, mode, effort, service_tier, workspace_mode, base_ref, parent_id, pinned, agent_id, last_viewed_seq, position, request_seq, request_at, done_seq, ask_seq, ask_text, fail_seq, update_seq
 		 FROM threads ORDER BY position ASC, created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -836,7 +861,7 @@ func (s *Store) listThreads(ctx context.Context) ([]ThreadMeta, error) {
 	out := []ThreadMeta{}
 	for rows.Next() {
 		var m ThreadMeta
-		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.FailSeq, &m.UpdateSeq); err != nil {
+		if err := rows.Scan(&m.ID, &m.Cwd, &m.Harness, &m.ProviderInstance, &m.Title, &m.CreatedAt, &m.UpdatedAt, &m.HeadSeq, &m.Phase, &m.ProjectID, &m.FolderID, &m.Branch, &m.Model, &m.Mode, &m.Effort, &m.ServiceTier, &m.WorkspaceMode, &m.BaseRef, &m.ParentID, &m.Pinned, &m.AgentID, &m.LastViewedSeq, &m.Position, &m.RequestSeq, &m.RequestAt, &m.DoneSeq, &m.AskSeq, &m.AskText, &m.FailSeq, &m.UpdateSeq); err != nil {
 			return nil, err
 		}
 		m.Private = ephemeral.Is(m.ID)
