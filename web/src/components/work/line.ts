@@ -51,9 +51,11 @@ export function nodeLine(n: WorkNode, now: number): { text: string; tone?: "warn
 }
 
 /** A strip row's activity: the node's own line, or, for a thread whose state
-    comes from the work under it, what that work is. */
+    comes from the work under it, what that work is. A waiting thread says only
+    what it waits on: one line has no room for "needs you" as well as the dot. */
 export function rowLine({ node, state }: LiveRow, now: number): ReturnType<typeof nodeLine> {
   const r = node.rollup;
+  if (node.thread && node.state === "waiting") return { text: childStatus(node.thread).toLowerCase(), tone: "warn" };
   if (!r || state === node.state) return nodeLine(node, now);
   if (state === "waiting") return { text: `${r.needsYou} under it ${r.needsYou === 1 ? "needs" : "need"} you`, tone: "warn" };
   if (state === "failed") return { text: `${r.failed} failed under it`, tone: "fail" };

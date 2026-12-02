@@ -314,7 +314,7 @@ function Named({ row, now, brief }: { row: LiveRow; now: number; brief: boolean 
       <RowDot row={row} />
       <KindIcon kind={row.node.kind} className="-mx-0.5" />
       {/* The name keeps its width over the activity, up to most of the line. */}
-      <span className="text-foreground max-w-[60%] min-w-0 shrink truncate font-medium">{nodeTitle(row.node)}</span>
+      <span className="text-foreground max-w-[45%] min-w-0 shrink truncate font-medium md:max-w-[60%]">{nodeTitle(row.node)}</span>
       {!brief && (
         <span className={cn("min-w-0 shrink-[99] truncate", line.tone === "warn" && "text-attention-foreground")}>
           {line.text}

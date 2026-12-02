@@ -93,7 +93,12 @@ function Row({
       >
         <RowDot row={row} />
         <KindIcon kind={node.kind} className="-mx-0.5" />
-        <span className={cn("max-w-[60%] min-w-0 shrink truncate", mono ? "font-mono text-[11.5px]" : "font-medium")}>
+        <span
+          className={cn(
+            "max-w-[45%] min-w-0 shrink truncate md:max-w-[60%]",
+            mono ? "font-mono text-[11.5px]" : "font-medium",
+          )}
+        >
           {title}
         </span>
         <span
