@@ -60,17 +60,6 @@ describe("the agents card", () => {
     expect(screen.getByText("2 agents")).toBeTruthy();
   });
 
-  it("as a recap, keeps each agent to one line", () => {
-    const state: ThreadState = {
-      ...emptyState("s1"),
-      jobs: [job({ id: "j1", toolCallId: "a", name: "Explore", status: "completed", activity: "Reading rows.ts" })],
-    };
-    mount(state, <JobsCard items={[spawn("a", { status: "completed" })]} recap />);
-    expect(screen.getByText("1 agent from this turn")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Explore, done/ })).toBeTruthy();
-    expect(screen.queryByText("Reading rows.ts")).toBeNull();
-  });
-
   it("ticks a running agent's time and freezes a finished one's", () => {
     vi.useFakeTimers();
     try {

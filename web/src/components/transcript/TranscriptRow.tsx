@@ -17,6 +17,7 @@ import { NoticeCard } from "./NoticeCard";
 import { PlanRow } from "./PlanRow";
 import { QuestionRecord } from "./QuestionRecord";
 import { ToolCard, ToolRun, TurnFold } from "./ToolCards";
+import { WorkCard } from "./WorkCard";
 
 // Everything a row gets is already resolved for that row, never a lookup over
 // the whole thread: a row is memoised, and a prop shared by every row (the
@@ -28,7 +29,7 @@ type RowContext = {
   streaming: boolean;
   artefacts: Artefact[];
   onOpenArtefact?: OpenArtefact;
-  /** Opens the jobs panel, on one agent when it names one. */
+  /** Opens the Work panel, on one job when it names one. */
   onOpenJobs?: (jobId?: string) => void;
   /** Why this row's prompt was sent by the server, if it was. */
   recovered: Recovered | undefined;
@@ -52,7 +53,8 @@ function RowBody({
   if (row.kind === "fold")
     return <TurnFold threadId={threadId} turn={row.turn} items={row.items} continued={row.continued} />;
   if (row.kind === "run") return <ToolRun threadId={threadId} items={row.items} live={row.live} />;
-  if (row.kind === "jobs") return <JobsCard items={row.items} recap={row.recap} onOpen={onOpenJobs} />;
+  if (row.kind === "jobs") return <JobsCard items={row.items} onOpen={onOpenJobs} />;
+  if (row.kind === "work") return <WorkCard work={row.work} items={row.items} onOpenJobs={onOpenJobs} />;
   if (row.kind === "artefacts")
     return <ArtefactCards threadId={threadId} items={row.items} artefacts={artefacts} onOpen={onOpenArtefact} />;
   // The same element the server's copy of the prompt draws as, so that copy

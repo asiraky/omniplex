@@ -11,6 +11,7 @@ import {
   rowTurnID,
   sendRow,
   summarise,
+  workKind,
   type LocalSend,
   type Row,
 } from "./rows";
@@ -32,7 +33,8 @@ function turn(id: string, over: Partial<Turn> = {}): Turn {
 const shape = (rows: Row[]) =>
   rows.map((r) => {
     if (r.kind === "fold") return `fold(${r.items.length})`;
-    if (r.kind === "jobs") return r.recap ? `recap(${r.items.length})` : `jobs(${r.items.length})`;
+    if (r.kind === "jobs") return `jobs(${r.items.length})`;
+    if (r.kind === "work") return `${r.work}(${r.items.length})`;
     if (r.kind === "artefacts") return `artefacts(${r.items.map((i) => i.id.replace("artefact:", "")).join(",")})`;
     if (r.kind === "run") return r.live ? `live(${r.items.length})` : `run(${r.items.length})`;
     if (r.item.kind === "plan") return "plan";
@@ -170,13 +172,13 @@ describe("row identity is stable while a run grows", () => {
 describe("spawn batches", () => {
   const spawn = (over: Partial<Item> = {}) => tool({ toolKind: "agent", ...over });
 
-  it("groups consecutive spawns into one card, outside the fold", () => {
+  it("groups consecutive spawns into one card, outside the fold, shown once", () => {
     const rows = buildRows(
       [prompt("go"), tool(), spawn(), spawn(), tool(), msg("Answer.")],
       [turn("turn1")],
       "idle",
     );
-    expect(shape(rows)).toEqual(["message:user", "fold(1)", "jobs(2)", "fold(1)", "message:agent", "recap(2)"]);
+    expect(shape(rows)).toEqual(["message:user", "fold(1)", "jobs(2)", "fold(1)", "message:agent"]);
   });
 
   it("keeps the card at the first spawn while a turn runs", () => {
@@ -189,41 +191,15 @@ describe("spawn batches", () => {
     expect((rows[1] as { id: string }).id).toBe(`jobs:${rows[1].kind === "jobs" ? rows[1].items[0].id : ""}`);
   });
 
-  it("shows every spawn of a finished turn again under its answer", () => {
-    const a = spawn();
-    const b = spawn();
-    const c = spawn();
-    const rows = buildRows([prompt("go"), a, b, tool(), c, msg("Answer.")], [turn("turn1")], "idle");
-    expect(shape(rows)).toEqual(["message:user", "jobs(2)", "fold(1)", "jobs(1)", "message:agent", "recap(3)"]);
-    const recap = rows[5];
-    expect(recap.kind === "jobs" && recap.items).toEqual([a, b, c]);
-    // Its own key: the batches it repeats are still on screen above it.
-    expect(new Set(rows.map((r) => (r.kind === "item" ? r.item.id : r.id))).size).toBe(rows.length);
+  it("does not repeat a finished turn's spawns under its answer", () => {
+    const rows = buildRows([prompt("go"), spawn(), spawn(), tool(), spawn(), msg("Answer.")], [turn("turn1")], "idle");
+    expect(shape(rows)).toEqual(["message:user", "jobs(2)", "fold(1)", "jobs(1)", "message:agent"]);
   });
 
-  it("puts the recap before the turn's artefacts, and a card raised before the answer above it", () => {
+  it("puts a card raised before the answer above it, and the turn's artefacts under it", () => {
     const c: Item = { id: `card:r${n++}`, kind: "card", status: "saved", turnId: "turn1", card: { kind: "add_mcp_server" } };
     const rows = buildRows([prompt("go"), spawn(), c, artefact("a", 1), msg("Answer.")], [turn("turn1")], "idle");
-    expect(shape(rows)).toEqual(["message:user", "jobs(1)", "card:tool", "message:agent", "recap(1)", "artefacts(a@1)"]);
-  });
-
-  it("shows no recap for a finished turn with no answer", () => {
-    const rows = buildRows([prompt("go"), spawn(), tool()], [turn("turn1")], "idle");
-    expect(shape(rows)).toEqual(["message:user", "jobs(1)", "fold(1)"]);
-  });
-
-  it("shows no recap while the turn runs", () => {
-    const rows = buildRows(
-      [prompt("go", { turnId: "live1" }), spawn({ turnId: "live1" }), msg("Started them.", { turnId: "live1" })],
-      [turn("live1", { done: false })],
-      "turn",
-    );
-    expect(shape(rows)).toEqual(["message:user", "jobs(1)", "message:agent"]);
-  });
-
-  it("names the recap's turn, for the changed-files card", () => {
-    const rows = buildRows([prompt("go"), spawn(), msg("Answer.")], [turn("turn1")], "idle");
-    expect(rows.map(rowTurnID)).toEqual(["turn1", "turn1", "turn1", "turn1"]);
+    expect(shape(rows)).toEqual(["message:user", "jobs(1)", "card:tool", "message:agent", "artefacts(a@1)"]);
   });
 
   it("counts spawns in summaries", () => {
@@ -459,28 +435,28 @@ describe("reuseRows", () => {
     expect(settled[1].kind === "run" && settled[1].live).toBe(false);
   });
 
-  it("keeps a recap row while its spawns are untouched, and redraws it when one changes", () => {
-    const s = tool({ toolKind: "agent", status: "in_progress" });
-    const items = [prompt("go"), s, msg("Done.")];
+  it("keeps a work row while its calls are untouched, and redraws it when one changes", () => {
+    const d = tool({ toolKind: "other", title: "mcp__omniplex__delegate_task", status: "in_progress" });
+    const items = [prompt("go"), d, msg("Done.")];
     const turns = [turn("turn1")];
     const before = buildRows(items, turns, "idle");
-    const recapAt = before.findIndex((r) => r.kind === "jobs" && r.recap);
-    expect(recapAt).toBeGreaterThan(-1);
+    const at = before.findIndex((r) => r.kind === "work");
+    expect(at).toBeGreaterThan(-1);
 
     expect(reuseRows(before, buildRows([...items], turns, "idle"))).toBe(before);
 
-    const after = reuseRows(before, buildRows(replace(items, s, { status: "completed" }), turns, "idle"));
-    expect(after[recapAt]).not.toBe(before[recapAt]);
-    expect(after[recapAt].kind === "jobs" && after[recapAt].recap).toBe(true);
+    const after = reuseRows(before, buildRows(replace(items, d, { status: "completed" }), turns, "idle"));
+    expect(after[at]).not.toBe(before[at]);
+    expect(after[at].kind).toBe("work");
+    expect(after[at - 1]).toBe(before[at - 1]);
   });
 
-  it("does not reuse a recap row for a plain jobs row under the same key", () => {
-    const s = tool({ toolKind: "agent" });
-    const plain: Row = { kind: "jobs", id: "jobs:x", items: [s] };
-    const recap: Row = { kind: "jobs", id: "jobs:x", items: [s], recap: true };
-    expect(reuseRows([plain], [recap])[0]).toBe(recap);
-    expect(reuseRows([recap], [plain])[0]).toBe(plain);
-    expect(reuseRows([recap], [{ ...recap }])[0]).toBe(recap);
+  it("does not reuse a work row for another kind of work under the same key", () => {
+    const s = tool();
+    const shell: Row = { kind: "work", id: "work:x", work: "shell", items: [s] };
+    const monitor: Row = { kind: "work", id: "work:x", work: "monitor", items: [s] };
+    expect(reuseRows([shell], [monitor])[0]).toBe(monitor);
+    expect(reuseRows([shell], [{ ...shell }])[0]).toBe(shell);
   });
 
   it("gives a fold a new row when its turn changed", () => {
@@ -609,5 +585,53 @@ describe("a sent prompt before and after the server's copy lands", () => {
     const after = reuseRows(before, [sendRow({ ...s, status: "acked" })]);
     expect(after[0]).not.toBe(before[0]);
     expect(rowKey(after[0])).toBe(rowKey(before[0]));
+  });
+});
+
+describe("background work", () => {
+  const shell = (over: Partial<Item> = {}) => tool({ title: "go test ./...", input: { command: "go test ./...", run_in_background: true }, ...over });
+  const delegate = (over: Partial<Item> = {}) => tool({ toolKind: "other", title: "mcp__omniplex__delegate_task", ...over });
+
+  it("knows the work a call started, from its job or from the call itself", () => {
+    const codex = tool({ title: "npm run dev" });
+    expect(workKind(codex)).toBeUndefined();
+    expect(workKind(codex, new Map([[codex.id, "shell"]]))).toBe("shell");
+    expect(workKind(shell())).toBe("shell");
+    expect(workKind(tool({ toolKind: "other", title: "Monitor" }))).toBe("monitor");
+    expect(workKind(delegate())).toBe("delegate");
+    expect(workKind(tool({ toolKind: "other", title: "omniplex/delegate_task" }))).toBe("delegate");
+    expect(workKind(tool({ toolKind: "other", title: "undelegate_task" }))).toBeUndefined();
+    expect(workKind(tool({ title: "go test ./...", input: { command: "go test ./..." } }))).toBeUndefined();
+  });
+
+  it("keeps a finished turn's background work out of the fold, batched by kind", () => {
+    const rows = buildRows(
+      [prompt("go"), tool(), shell(), shell(), delegate(), delegate(), tool(), msg("Answer.")],
+      [turn("turn1")],
+      "idle",
+    );
+    expect(shape(rows)).toEqual(["message:user", "fold(1)", "shell(2)", "delegate(2)", "fold(1)", "message:agent"]);
+  });
+
+  it("splits a running turn's tool run at background work, which ends the run's liveness", () => {
+    const live = (over: Partial<Item> = {}) => ({ turnId: "live1", ...over });
+    const codex = tool(live({ title: "npm run dev" }));
+    const rows = buildRows(
+      [prompt("go", live()), tool(live()), codex, tool(live({ status: "in_progress" }))],
+      [turn("live1", { done: false })],
+      "turn",
+      [],
+      new Map([[codex.id, "shell"]]),
+    );
+    expect(shape(rows)).toEqual(["message:user", "run(1)", "shell(1)", "live(1)"]);
+  });
+
+  it("anchors a work card to its first call, so it keeps its key as the batch grows", () => {
+    const first = delegate({ turnId: "live1" });
+    const turns = [turn("live1", { done: false })];
+    const one = buildRows([first], turns, "turn");
+    const two = buildRows([first, delegate({ turnId: "live1" })], turns, "turn");
+    expect(one[0].kind === "work" && one[0].id).toBe(`work:${first.id}`);
+    expect(two[0].kind === "work" && two[0].id).toBe(`work:${first.id}`);
   });
 });

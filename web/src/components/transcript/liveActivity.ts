@@ -13,11 +13,11 @@
 // A call's row names it only while its run is the last thing drawn. Once
 // something is drawn after a call that is still going (the agent writes or
 // thinks on, or spawns agents, while a build runs), the row folds to a
-// summary, and the line names the call instead. Not a spawn: its own card
-// shows its agents working.
+// summary, and the line names the call instead. Not a spawn, nor a call that
+// started background work: its own card shows that work going.
 
 import type { Item, ThreadState, Turn } from "~/protocol";
-import { isEmptyMessage, isSpawn } from "~/rows";
+import { isEmptyMessage, isSpawn, workKind, type BackgroundCalls } from "~/rows";
 
 export type LiveActivity = {
   state: "working" | "thinking" | "waiting";
@@ -38,6 +38,8 @@ export function liveActivity(
   phase: ThreadState["phase"],
   /** A permission or a question is up for the user to answer. */
   asking: boolean,
+  /** The calls that started a shell or a monitor (rows.ts). */
+  calls?: BackgroundCalls,
 ): LiveActivity | undefined {
   if (phase !== "turn") return undefined;
   let startedAt: number | undefined;
@@ -55,6 +57,7 @@ export function liveActivity(
   // side, and the one started last is often a quick read that finishes while
   // a build started before it is still going.
   const done = new Set(turns.filter((t) => t.done).map((t) => t.id));
+  const carded = (it: Item) => isSpawn(it) || workKind(it, calls) !== undefined;
   let current: Item | undefined;
   let call: Item | undefined;
   let folded = false;
@@ -68,9 +71,9 @@ export function liveActivity(
       break;
     }
     // Anything but a plain call drawn after the running one ends its run.
-    if (it.kind !== "tool" || isSpawn(it)) folded = true;
+    if (it.kind !== "tool" || carded(it)) folded = true;
   }
-  const foldedCall = folded && call && !isSpawn(call) ? call : undefined;
+  const foldedCall = folded && call && !carded(call) ? call : undefined;
 
   if (current?.kind === "message" && current.role === "agent") {
     if (current.contentKind === "thought") return { state: "thinking", thought: current, foldedCall, startedAt };

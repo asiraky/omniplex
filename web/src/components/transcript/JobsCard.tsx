@@ -21,16 +21,11 @@ import type { Item, Job, ThreadState } from "~/protocol";
 // being handed the thread's: jobs tick far more often than anything else in
 // the transcript, and this way a tick redraws the card whose agent it is and
 // not the transcript, nor the other cards.
-//
-// A recap is the same agents again under the turn's answer, one line each, so
-// a long answer does not leave them a scroll away.
 export function JobsCard({
   items,
-  recap,
   onOpen,
 }: {
   items: Item[];
-  recap?: boolean;
   onOpen?: (jobId?: string) => void;
 }) {
   const jobsOf = useCallback(
@@ -53,9 +48,7 @@ export function JobsCard({
     <div className="fade-in bg-card/60 w-full overflow-hidden rounded-lg border">
       <div className="text-muted-foreground flex items-center gap-2 px-3 pt-2 font-mono text-[10px] tracking-wide uppercase">
         <BotIcon className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">
-          {recap ? `${count} from this turn` : count}
-        </span>
+        <span className="min-w-0 flex-1 truncate">{count}</span>
         {live ? <Spinner className="text-primary size-3.5" /> : null}
       </div>
       <ul className="py-1">
@@ -66,7 +59,6 @@ export function JobsCard({
             job={job}
             status={status}
             harness={harness}
-            compact={recap}
             onOpen={onOpen}
           />
         ))}
@@ -169,20 +161,18 @@ function AgentActivity({
 
 // One agent: avatar, task, status and time on the first line, what it is doing
 // on the second, so a phone reads it all without the activity being dropped
-// for width. A recap keeps to the first line.
+// for width.
 const AgentRow = memo(function AgentRow({
   item,
   job,
   status,
   harness,
-  compact,
   onOpen,
 }: {
   item: Item;
   job: Job | undefined;
   status: AgentStatus;
   harness: string;
-  compact?: boolean;
   onOpen?: (jobId?: string) => void;
 }) {
   const label = job ? jobLabel(job) : item.title || "agent";
@@ -211,7 +201,7 @@ const AgentRow = memo(function AgentRow({
               className="text-muted-foreground min-w-[4ch] shrink-0 text-right font-mono text-[11px]"
             />
           </span>
-          {!compact && <AgentActivity job={job} status={status} />}
+          <AgentActivity job={job} status={status} />
         </span>
         <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" />
       </button>
