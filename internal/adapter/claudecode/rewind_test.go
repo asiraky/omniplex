@@ -70,6 +70,8 @@ func TestFakeBridgeProcess(t *testing.T) {
 	configDir := filepath.Join(dir, ".claude")
 	transcript := filepath.Join(configDir, "projects", nonAlphanumeric.ReplaceAllString(filepath.Clean(cfg.Cwd), "-"), sid+".jsonl")
 	// What the CLI would have read on boot, for tests of what reaches it.
+	// Written before the first request is read, so a test that has had an
+	// answer can read it whole.
 	if b, err := os.ReadFile(transcript); err == nil {
 		_ = os.WriteFile(filepath.Join(dir, "booted-on"), b, 0o600)
 	}
