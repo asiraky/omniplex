@@ -226,9 +226,8 @@ func TestRedactToolInputBeforeStoring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, ev := range events {
-			var p proto.ToolCallStartedPayload
-			if ev.Type == proto.ToolCallStarted && json.Unmarshal(ev.Payload, &p) == nil && p.ToolCallID == "t2" {
+		for _, em := range decodeEvents(t, events) {
+			if p, ok := em.Payload.(proto.ToolCallStartedPayload); ok && p.ToolCallID == "t2" {
 				return true
 			}
 		}
