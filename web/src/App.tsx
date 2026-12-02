@@ -123,9 +123,12 @@ export function App() {
   // expanded to the full content width.
   const docksPanel = useDocksPanel();
   const panelCovers = panel.open && (!docksPanel || panel.expanded);
-  // The open thread is not what is on screen: a phone's drawer, the panel or
-  // a full-page screen is over it.
-  const covered = screens.covering || nav.covering || panelCovers;
+  // Something is over the main pane, whatever it shows: a phone's drawer,
+  // Settings, or the panel.
+  const mainCovered = nav.covering || panelCovers || !!screens.settings;
+  // The open thread is not what is on screen: that, or a full-page screen has
+  // its place.
+  const covered = mainCovered || screens.covering;
   const pageVisible = usePageVisible();
   usePresence(clientRef, activeId, covered, pageVisible);
   usePruneScrollMemory(scroll, threads);
@@ -621,6 +624,7 @@ export function App() {
             backDismiss={!!activeId || !!nav.creating || pageOpen}
             agents={agents}
             activeAgentId={activeAgentId}
+            covered={mainCovered}
             seen={seen}
             pageOpen={pageOpen}
             onOpenAgentRow={openAgentRow}

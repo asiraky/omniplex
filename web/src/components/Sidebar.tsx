@@ -174,6 +174,9 @@ interface SidebarProps {
   agents: Agent[];
   /** The agent whose page or live thread is on screen: its row is the active one. */
   activeAgentId: string | null;
+  /** Something is over the main pane — a phone's drawer (this list), Settings,
+      or the thread's panel — so the open thread is not being read. */
+  covered: boolean;
   /** The last read this page reported, ahead of the server's cursor while the
       report is in flight. */
   seen: Seen | null;
@@ -290,10 +293,11 @@ function ThreadList({
   onReorderAgent,
   reordering,
   showJumpHints,
-  covering,
+  covered,
   seen,
 }: Pick<
   SidebarProps,
+  | "covered"
   | "seen"
   | "showJumpHints"
   | "activeId"
@@ -320,9 +324,6 @@ function ThreadList({
   /** Reorder mode: rows show a grip and open nothing when tapped. */
   reordering: boolean;
   projectView: ProjectView;
-  /** The list is a phone's drawer over the open thread, so nobody is reading
-      that thread: its row announces what is new like any other. */
-  covering: boolean;
 }) {
   const { rows, ask, deleting, exiting } = flow;
 
@@ -336,12 +337,12 @@ function ThreadList({
   // working, among the threads they delegated: worked out once here.
   const tree = useMemo(() => threadTree(rows), [rows]);
   const marks = useMemo(() => rowMarks(tree, activeId), [tree, activeId]);
-  // The thread being read, which has nothing new to announce. Under the
-  // drawer that is only so up to what the user last saw of it: a turn ending
-  // behind the drawer is news, one they watched end before opening it is not.
+  // The thread being read, which has nothing new to announce. Covered, that
+  // is only so up to what the user last saw of it: a turn ending behind the
+  // drawer is news, one they watched end before opening it is not.
   const activeThread = activeId ? tree.byId.get(activeId) : undefined;
   const reading =
-    !!activeThread && (!covering || caughtUp(seen, activeThread.id, activeThread.headSeq));
+    !!activeThread && (!covered || caughtUp(seen, activeThread.id, activeThread.headSeq));
   const readingId = reading ? activeId : null;
   // The threads with rows of their own: not a delegate under a listed
   // parent, and not an agent's, which is listed through the agent.
@@ -437,7 +438,7 @@ function ThreadList({
       thread={a.threadId ? tree.byId.get(a.threadId) : undefined}
       // Delegated threads have no rows, so the agent's stands for them.
       active={agentActive(a)}
-      reading={agentActive(a) && (!covering || reading)}
+      reading={agentActive(a) && (!covered || reading)}
       childNeedsYou={!!a.threadId && marks.childNeedsYou.has(a.threadId)}
       childBusy={!!a.threadId && marks.childBusy.has(a.threadId)}
       reordering={reordering}
@@ -717,7 +718,7 @@ function SidebarPanel({
             activeId={props.terminalOpen || props.pageOpen ? null : props.activeId}
             agents={props.agents}
             activeAgentId={props.terminalOpen ? null : props.activeAgentId}
-            covering={!isDesktop}
+            covered={props.covered}
             seen={props.seen}
             onOpenAgentRow={props.onOpenAgentRow}
             onOpenAgent={props.onOpenAgent}
