@@ -1180,10 +1180,8 @@ func TestOrchestratorCloseWaitsForAFlushUnderWay(t *testing.T) {
 // Closing the orchestrator ends a wake still inside its window rather than
 // waiting it out, and turns away work that arrives after.
 func TestOrchestratorCloseEndsAWindowAndTakesNoMoreWork(t *testing.T) {
-	prev := wakeWindow
-	wakeWindow = time.Hour
-	t.Cleanup(func() { wakeWindow = prev })
 	o := newOrchestrator(&Server{logf: t.Logf})
+	o.window = time.Hour
 	o.later("parent")
 
 	closed := make(chan struct{})

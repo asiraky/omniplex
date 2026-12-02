@@ -174,6 +174,9 @@ func newToolRig(t *testing.T) *toolRig {
 
 	signer := artefact.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), ArtefactSigner: signer, Connections: conns, Push: newPushService(t, st)})
+	// Closed before the cleanups above run: wakes it is still sending must
+	// not reach the manager, store or package variables those take down.
+	t.Cleanup(srv.Close)
 	srv.skillFetch = fetch
 	h := srv.Handler()
 	// Agents call from wherever the harness runs: through the device gate,
