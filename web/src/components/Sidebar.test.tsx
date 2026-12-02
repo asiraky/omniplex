@@ -1138,6 +1138,22 @@ describe("Sidebar", () => {
 });
 
 describe("delegated threads", () => {
+  afterEach(() => localStorage.clear());
+
+  const rowOf = (id: string) => screen.getByRole("button", { name: new RegExp(`^Thread ${id}`) });
+  const spins = (id: string) => within(rowOf(id)).queryByRole("status", { name: "Working" }) !== null;
+  // The rollup chips' group, among the row's other images (the harness mark).
+  const chips = (id: string) =>
+    within(rowOf(id))
+      .queryAllByRole("img")
+      .map((el) => el.getAttribute("aria-label") ?? "")
+      .find((l) => /^\d+ (needs you|failed|running|watching)/.test(l)) ?? "";
+  const caret = (id: string) => screen.queryByRole("button", { name: `Delegated threads of Thread ${id}` });
+  const listed = () =>
+    within(screen.getByRole("group", { name: "Delegated threads" }))
+      .queryAllByRole("button")
+      .map((b) => b.textContent);
+
   it("keeps a child off the list while its parent is listed, and flags the parent when the child needs you", () => {
     renderSidebar({
       threads: [
@@ -1148,7 +1164,107 @@ describe("delegated threads", () => {
     });
     expect(screen.queryByRole("button", { name: /^Thread kid/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^Thread orphan/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Thread a/ }).textContent).toContain("needs you");
+    expect(chips("a")).toBe("1 needs you");
+  });
+
+  it("spins the parent's ring while only a delegated thread is busy", () => {
+    renderSidebar({
+      threads: [thread("a", { attention: "needs_prompt" }), thread("kid", { parentId: "a", attention: "working" })],
+    });
+    expect(spins("a")).toBe(true);
+    expect(chips("a")).toBe("1 running");
+  });
+
+  it("spins it for a grandchild's subagent too", () => {
+    renderSidebar({
+      threads: [
+        thread("a"),
+        thread("kid", { parentId: "a" }),
+        thread("grand", { parentId: "kid", work: { a: 2 } }),
+      ],
+    });
+    expect(spins("a")).toBe(true);
+  });
+
+  it("leaves the ring still for shells and monitors, and shows them muted", () => {
+    renderSidebar({
+      threads: [
+        thread("a", { attention: "needs_prompt", work: { s: 1, m: 1 } }),
+        thread("kid", { parentId: "a", attention: "needs_prompt", work: { s: 2 } }),
+      ],
+    });
+    expect(spins("a")).toBe(false);
+    expect(chips("a")).toBe("4 watching");
+  });
+
+  it("counts a delegated thread's failures and questions on the parent, worst first", () => {
+    renderSidebar({
+      threads: [
+        thread("a"),
+        thread("k1", { parentId: "a", work: { f: 1 } }),
+        thread("k2", { parentId: "a", attention: "needs_answer" }),
+      ],
+    });
+    expect(chips("a")).toBe("1 needs you, 1 failed");
+  });
+
+  describe("children disclosure", () => {
+    const family = [
+      thread("a"),
+      thread("done", { parentId: "a", title: "Done kid", attention: "needs_prompt", createdAt: 1 }),
+      thread("run", { parentId: "a", title: "Busy kid", attention: "working", createdAt: 2 }),
+      thread("ask", { parentId: "a", title: "Asking kid", attention: "needs_permission", createdAt: 3 }),
+      thread("bad", { parentId: "a", title: "Broken kid", attention: "needs_prompt", turnFailed: true, createdAt: 4 }),
+      thread("b"),
+      thread("b-kid", { parentId: "b", attention: "working" }),
+    ];
+
+    it("is closed by default and opens on the caret, listing only live, waiting and failed children", () => {
+      renderSidebar({ threads: family });
+      expect(screen.queryByRole("group", { name: "Delegated threads" })).toBeNull();
+      expect(caret("a")!.getAttribute("aria-expanded")).toBe("false");
+
+      fireEvent.click(caret("a")!);
+      expect(caret("a")!.getAttribute("aria-expanded")).toBe("true");
+      // Worst first: waiting, failed, running. The done one is only counted.
+      expect(listed()).toEqual([
+        expect.stringContaining("Asking kid"),
+        expect.stringContaining("Broken kid"),
+        expect.stringContaining("Busy kid"),
+      ]);
+      expect(screen.getByText("+1 done")).toBeTruthy();
+    });
+
+    it("opens the child that is tapped", () => {
+      const props = renderSidebar({ threads: family });
+      fireEvent.click(caret("a")!);
+      fireEvent.click(screen.getByRole("button", { name: /^Busy kid/ }));
+      expect(props.onSelect).toHaveBeenCalledWith("run");
+    });
+
+    it("remembers which parents are open, each on its own", () => {
+      renderSidebar({ threads: family });
+      fireEvent.click(caret("a")!);
+      cleanup();
+
+      renderSidebar({ threads: family });
+      expect(caret("a")!.getAttribute("aria-expanded")).toBe("true");
+      expect(caret("b")!.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.getAllByRole("group", { name: "Delegated threads" })).toHaveLength(1);
+    });
+
+    it("offers no caret when every child is done", () => {
+      renderSidebar({ threads: [thread("a"), thread("kid", { parentId: "a", attention: "needs_prompt" })] });
+      expect(caret("a")).toBeNull();
+    });
+
+    it("works at phone width, in the drawer", () => {
+      viewport("phone");
+      const props = renderSidebar({ threads: family });
+      fireEvent.click(caret("a")!);
+      fireEvent.click(screen.getByRole("button", { name: /^Asking kid/ }));
+      expect(props.onSelect).toHaveBeenCalledWith("ask");
+    });
   });
 
   it("spins a parent while a child works, unless the parent has news of its own", () => {

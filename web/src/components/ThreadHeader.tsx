@@ -185,6 +185,7 @@ export function ThreadHeader({
                 onDone={() => setRenamingId(null)}
                 onRename={onRename}
                 delegatedBy={parent && onOpenThread ? { parent, open: () => onOpenThread(parent.id) } : undefined}
+                awaiting={isDesktop ? idleAwaiting(meta) : 0}
               />
             )}
             {meta?.private && (
@@ -232,6 +233,16 @@ export function ThreadHeader({
   );
 }
 
+/**
+ * How many delegated threads still owe this one a result, while it is idle:
+ * the reason a parent with nothing running is not done. Zero otherwise; a
+ * working thread says so with its own ring.
+ */
+function idleAwaiting(meta: ThreadMeta | undefined): number {
+  if (!meta || meta.attention !== "needs_prompt") return 0;
+  return meta.awaiting ?? 0;
+}
+
 /** The title row's stand-in while there is no thread state to show. */
 function PendingTitle({ attaching, creating }: { attaching: boolean; creating: boolean }) {
   return (
@@ -254,6 +265,7 @@ function HeaderTitle({
   onDone,
   onRename,
   delegatedBy,
+  awaiting = 0,
 }: {
   threadId: string | null;
   title: string;
@@ -263,6 +275,8 @@ function HeaderTitle({
   onRename: (threadId: string, title: string) => void;
   /** The thread that delegated this one, and opening it. */
   delegatedBy?: { parent: ThreadMeta; open: () => void };
+  /** Delegated threads still owing it a result, while it is idle. */
+  awaiting?: number;
 }) {
   if (editing && threadId) {
     return (
@@ -291,6 +305,11 @@ function HeaderTitle({
         >
           <PencilIcon className="size-3" strokeWidth={1.75} />
         </IconButton>
+      )}
+      {awaiting > 0 && (
+        <span className="text-muted-foreground ml-1.5 shrink-0 text-[11.5px] whitespace-nowrap">
+          waiting on {awaiting} {awaiting === 1 ? "thread" : "threads"}
+        </span>
       )}
     </div>
   );

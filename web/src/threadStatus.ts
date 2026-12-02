@@ -5,7 +5,9 @@
  * - `busy`: a turn, the workspace lifecycle, or a subagent or monitor the agent
  *   will come back from. Nobody needs to look; the row stays quiet. A live
  *   shell (a dev server) does not count — the server leaves it out. Waiting
- *   on you beats it; so does a done, unless a turn is running.
+ *   on you beats it; so does a done, unless a turn is running. The row's ring
+ *   also turns for the threads it delegated (`ringBusy` in lib/work), and
+ *   never for a shell or a monitor.
  * - `new`: waiting on you, or done, asking or failing since you last looked.
  *   The server raises those (`doneSeq`, `askSeq`, `failSeq`); the end of a turn
  *   alone is none of them. A pending approval or question counts while it
@@ -22,7 +24,7 @@ import type { ThreadMeta } from "~/protocol";
 
 export type RowStatus = "busy" | "new" | "unread" | "failed" | "quiet";
 
-/** A turn, the workspace lifecycle, or a subagent or monitor still out. */
+/** A turn, the workspace lifecycle, or a subagent still out. */
 export function busy(s: ThreadMeta) {
   return s.attention === "working" || s.attention === "background";
 }
@@ -103,7 +105,7 @@ export function attentionLabel(s: ThreadMeta): { label: string; tone: AttentionT
     case "working":
       return { label: "Working", tone: "busy" };
     case "background":
-      return { label: "Background task running", tone: "busy" };
+      return { label: "Subagents running", tone: "busy" };
     case "needs_permission":
       return { label: "Waiting for permission", tone: "waiting" };
     case "needs_answer":

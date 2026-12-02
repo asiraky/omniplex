@@ -24,6 +24,7 @@ function renderHeader({
   parent,
   onOpenThread,
   nav = { openAgent: () => {}, openThread: () => {} },
+  metaOver = {},
 }: {
   isDesktop: boolean;
   activeId?: string | null;
@@ -32,6 +33,7 @@ function renderHeader({
   parent?: ThreadMeta;
   onOpenThread?: (id: string) => void;
   nav?: AgentNav;
+  metaOver?: Partial<ThreadMeta>;
 }) {
   const link = { copied: false, copy: vi.fn() };
   render(
@@ -41,7 +43,7 @@ function renderHeader({
           sidebarOpen
           onShowSidebar={() => {}}
           activeId={activeId}
-          meta={activeId ? meta : undefined}
+          meta={activeId ? { ...meta, ...metaOver } : undefined}
           onRename={() => {}}
           creating={false}
           isDesktop={isDesktop}
@@ -337,5 +339,30 @@ describe("ThreadHeader: an agent's thread", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Archive and start" }));
     expect((await screen.findByRole("alert")).textContent).toContain("agent is archived");
     expect(nav.openThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("ThreadHeader: waiting on delegated threads", () => {
+  const waiting = () => screen.queryByText(/^waiting on/);
+
+  it("says how many threads an idle parent is owed", () => {
+    renderHeader({ isDesktop: true, metaOver: { attention: "needs_prompt", awaiting: 4 } });
+    expect(waiting()?.textContent).toBe("waiting on 4 threads");
+  });
+
+  it("says nothing while the thread is itself working", () => {
+    renderHeader({ isDesktop: true, metaOver: { attention: "working", awaiting: 2 } });
+    expect(waiting()).toBeNull();
+  });
+
+  it("says nothing when no thread owes it", () => {
+    renderHeader({ isDesktop: true, metaOver: { attention: "needs_prompt", awaiting: 0 } });
+    expect(waiting()).toBeNull();
+  });
+
+  it("leaves it off a phone's header", () => {
+    viewport("phone");
+    renderHeader({ isDesktop: false, metaOver: { attention: "needs_prompt", awaiting: 4 } });
+    expect(waiting()).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import { BotIcon } from "lucide-react";
 import { memo } from "react";
 
 import { HarnessBadge } from "~/components/HarnessBadge";
+import { RollupChips } from "~/components/RollupChips";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "~/components/ui/context-menu";
 import { fmtAgo } from "~/lib/format";
 import type { AgentTab } from "~/lib/agentNav";
@@ -11,6 +12,7 @@ import { rowStatus, wantsYou } from "~/threadStatus";
 import { useNow } from "~/useNow";
 
 import { DragHandle, PinControl } from "./RowControls";
+import type { RowWork } from "./rowWork";
 import type { RowDrag } from "./SortableRows";
 
 /** What the row's menu asks App to do with an agent's thread. */
@@ -29,8 +31,7 @@ export const AgentRow = memo(function AgentRow({
   thread,
   active,
   reading,
-  childNeedsYou = false,
-  childBusy = false,
+  work,
   reordering,
   drag,
   accentOf,
@@ -47,10 +48,8 @@ export const AgentRow = memo(function AgentRow({
   /** Active and in front of the user, not behind a phone's drawer: nothing
       here is news. */
   reading: boolean;
-  /** Something the agent's thread delegated is waiting on the user. */
-  childNeedsYou?: boolean;
-  /** Something the agent's thread delegated is still working. */
-  childBusy?: boolean;
+  /** The work under the agent's thread, its own and what it delegated. */
+  work: RowWork;
   /** Reorder mode: a grip instead of the pin, and a tap that opens nothing. */
   reordering: boolean;
   /** How the row is dragged; absent while the list is held still. */
@@ -65,17 +64,19 @@ export const AgentRow = memo(function AgentRow({
   const live = !!agent.threadId;
   const status = thread ? rowStatus(thread) : "quiet";
   // An approval or question pending, a question asked in prose, or a failure
-  // nobody has read: the agent waits on you, whatever its children do.
-  const pending = (!!thread && wantsYou(thread)) || childNeedsYou;
-  // A turn that ended with delegated work still out is not done: it spins
-  // the same as one still running, unless it has something to say.
-  const busy = status === "busy" || (childBusy && status !== "new" && status !== "failed");
+  // nobody has read, the thread's own or one under it: the agent waits on you,
+  // whatever its children do.
+  const pending = (!!thread && wantsYou(thread)) || work.rollup.needsYou > 0;
+  // A turn that ended with work still out under it (a subagent, a delegated
+  // thread) is not done: it spins the same as one still running, unless it
+  // has something to say. Never for a shell or a monitor.
+  const busy = work.ring && status !== "new" && status !== "failed";
   // Done, or something to read, since you last looked: the name steps up, as
   // a thread row's title does. Only waiting on you earns the badge.
   const fresh = !reading && !busy && (status === "new" || status === "unread");
-  // Quiet unless it wants something, is working, or has news, like a read
-  // thread's row.
-  const recede = !active && !pending && !busy && !fresh;
+  // Quiet unless it wants something, something failed, it is working, or it
+  // has news, like a read thread's row.
+  const recede = !active && !pending && work.rollup.failed === 0 && !busy && !fresh;
   return (
     <div className="mb-0.5">
       <ContextMenu modal={false}>
@@ -131,11 +132,7 @@ export const AgentRow = memo(function AgentRow({
                   {live ? `r${agent.promptRev} · epoch ${agent.epoch}` : "no thread"}
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1.5">
-                  {pending && (
-                    <span className="bg-attention rounded-full px-1.5 font-sans text-[10px] leading-[15px] font-semibold text-[#201400]">
-                      needs you
-                    </span>
-                  )}
+                  <RollupChips rollup={work.rollup} />
                   <span className="relative flex">
                     <HarnessBadge harness={agent.harness} accent={accentOf(agent.harness)} className="size-3.5" />
                     {busy && (
