@@ -525,3 +525,64 @@ func TestOutputActivity(t *testing.T) {
 		}
 	}
 }
+
+// A job row goes to a client with the parent the projection derived written
+// in, since the subagent's call that says it may not be in the client's copy.
+// A row that named its own parent, and one for a job with none, go unchanged.
+func TestWithJobParent(t *testing.T) {
+	th := subagent(t)
+	th.tool("b1", "c1", "sleep 100")
+	th.startJob("sh1", "b1", "local_bash")
+	th.tool("b2", "", "make")
+	th.startJob("sh2", "b2", "local_bash")
+	parentOf := func(ev proto.Event) string {
+		t.Helper()
+		var p proto.JobPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p.ParentJobID
+	}
+	for _, typ := range []string{proto.JobStarted, proto.JobUpdated, proto.JobFinished} {
+		ev := event(t, 99, typ, proto.JobPayload{JobID: "sh1", Status: proto.JobRunning})
+		if got := parentOf(th.s.WithJobParent(ev)); got != "a1" {
+			t.Errorf("%s for sh1: parent %q, want a1", typ, got)
+		}
+	}
+	own := event(t, 99, proto.JobUpdated, proto.JobPayload{JobID: "sh2"})
+	if got := th.s.WithJobParent(own); string(got.Payload) != string(own.Payload) {
+		t.Errorf("top-level job's row changed: %s", got.Payload)
+	}
+	named := event(t, 99, proto.JobUpdated, proto.JobPayload{JobID: "sh1", ParentJobID: "a9"})
+	if got := parentOf(th.s.WithJobParent(named)); got != "a9" {
+		t.Errorf("row naming a9 now names %q", got)
+	}
+	unknown := event(t, 99, proto.JobUpdated, proto.JobPayload{JobID: "nope"})
+	if got := th.s.WithJobParent(unknown); string(got.Payload) != string(unknown.Payload) {
+		t.Errorf("unknown job's row changed: %s", got.Payload)
+	}
+}
+
+// A subagent resumed by SendMessage keeps its Task call: the resume's row
+// names the SendMessage call, but the agent's new work still runs inside the
+// Task call, so a shell it starts nests under it — after a snapshot too — and
+// its finish settles the calls it left mid-flight.
+func TestResumedSubagentKeepsItsSpawnCall(t *testing.T) {
+	th := subagent(t)
+	th.tool("m1", "", "SendMessage")
+	th.startJob("a1", "m1", "local_agent")
+	if j := th.s.job("a1"); j.ToolCallID != "c1" {
+		t.Fatalf("resumed agent's call = %q, want c1", j.ToolCallID)
+	}
+	th.s = roundTrip(t, th.s)
+	th.tool("b1", "c1", "sleep 100")
+	th.startJob("sh1", "b1", "local_bash")
+	if j := th.s.job("sh1"); j.ParentJobID != "a1" {
+		t.Fatalf("resumed agent's shell = %+v, want under a1", j)
+	}
+	th.tool("r1", "c1", "Read")
+	th.finishJob("a1", proto.JobCompleted)
+	if it, _ := th.s.ItemByID("r1"); it.Status != proto.StatusCancelled {
+		t.Fatalf("agent's call after it finished = %q, want cancelled", it.Status)
+	}
+}

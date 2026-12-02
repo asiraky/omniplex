@@ -307,7 +307,9 @@ function applyJob(s: ThreadState, ev: Event, p: JobPayload, row: "started" | "up
   }
   const j: Job = { ...jobs[i], usage: { ...jobs[i].usage } };
   jobs[i] = j;
-  if (p.toolCallId) j.toolCallId = p.toolCallId;
+  // The spawn call stays the job's: a resumed subagent's row names the
+  // SendMessage call that woke it, but its work runs inside its Task call.
+  if (p.toolCallId && !j.toolCallId) j.toolCallId = p.toolCallId;
   if (p.parentJobId) {
     j.parentJobId = p.parentJobId;
     const parent = jobs.find((x) => x.id === p.parentJobId);

@@ -811,7 +811,13 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 		}
 	}
 	if p.ToolCallID != "" {
-		j.ToolCallID = p.ToolCallID
+		// The spawn call stays the job's. A resumed subagent's row names the
+		// SendMessage call that woke it, but its work still runs inside its
+		// Task call, which is where its parent is derived from and what its
+		// finish settles.
+		if j.ToolCallID == "" {
+			j.ToolCallID = p.ToolCallID
+		}
 		s.jobByCall[p.ToolCallID] = at
 	}
 	if p.ParentJobID != "" {

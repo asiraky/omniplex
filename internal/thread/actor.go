@@ -3065,7 +3065,7 @@ func (a *Actor) write(em proto.Emission) error {
 		// the head past the read cursor, so the row goes out again.
 		a.notifyRollup()
 	}
-	a.fanout(ev)
+	a.fanout(a.state.WithJobParent(ev))
 	if a.turnActive == "" || clearsTurnStatus(em) {
 		a.setTurnStatus(nil)
 	}
@@ -3415,6 +3415,16 @@ func (a *Actor) Attach(ctx context.Context, afterSeq int64, hasCursor bool, snap
 			return AttachResult{}, err
 		}
 		if wire, ok := wireReplay(evs); ok {
+			// The parents the projection derived since, as the live rows
+			// carried them.
+			if _, err := a.read(ctx, func(s *projection.State) any {
+				for i := range wire {
+					wire[i] = s.WithJobParent(wire[i])
+				}
+				return nil
+			}); err != nil {
+				return AttachResult{}, err
+			}
 			seq := afterSeq
 			if len(evs) > 0 {
 				seq = evs[len(evs)-1].Seq

@@ -188,6 +188,35 @@ func WireEvent(ev proto.Event) proto.Event {
 	return ev
 }
 
+// WithJobParent returns a job event with the parent the projection derived
+// for its job written in, and any other event unchanged. Claude never names a
+// job's parent: the projection reads it off the spawning call, which sits
+// inside the subagent's Task call, and that inner call is often not in the
+// client's window (see wireItems) for the client to read it there itself.
+// Call it after s has folded ev.
+func (s *State) WithJobParent(ev proto.Event) proto.Event {
+	switch ev.Type {
+	case proto.JobStarted, proto.JobUpdated, proto.JobFinished:
+	default:
+		return ev
+	}
+	var p proto.JobPayload
+	if json.Unmarshal(ev.Payload, &p) != nil || p.ParentJobID != "" {
+		return ev
+	}
+	j := s.job(p.JobID)
+	if j == nil || j.ParentJobID == "" {
+		return ev
+	}
+	p.ParentJobID = j.ParentJobID
+	b, err := json.Marshal(p)
+	if err != nil {
+		return ev
+	}
+	ev.Payload = b
+	return ev
+}
+
 // wireItems copies s.Items[lo:hi] for a client, Input-capped. A child item
 // rides along only while its parent is still running — the call itself, or a
 // job it spawned, since a background agent's call settles as soon as the agent

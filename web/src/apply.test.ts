@@ -452,6 +452,18 @@ describe("jobs", () => {
     expect(s.jobs[1]).toMatchObject({ parentJobId: "agent", depth: 1 });
   });
 
+  it("keeps a resumed subagent on its Task call, so its new shells still nest", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "task", kind: "agent", status: "in_progress", title: "Task" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "agent", toolCallId: "task", taskType: "subagent" }));
+    s = applyEvent(s, ev(3, "tool_call.started", { toolCallId: "send", kind: "other", status: "in_progress", title: "SendMessage" }));
+    s = applyEvent(s, ev(4, "job.started", { jobId: "agent", toolCallId: "send", taskType: "subagent" }));
+    expect(s.jobs[0].toolCallId).toBe("task");
+    s = applyEvent(s, ev(5, "tool_call.started", { toolCallId: "bash", parentToolCallId: "task", kind: "execute", status: "in_progress", title: "sleep 9" }));
+    s = applyEvent(s, ev(6, "job.started", { jobId: "shell", toolCallId: "bash", taskType: "local_bash" }));
+    expect(s.jobs[1]).toMatchObject({ parentJobId: "agent", depth: 1 });
+  });
+
   it("derives a job's parent and kind when its call lands after its row", () => {
     let s = emptyState("s");
     s = applyEvent(s, ev(1, "tool_call.started", { toolCallId: "task", kind: "agent", status: "in_progress", title: "Task" }));
