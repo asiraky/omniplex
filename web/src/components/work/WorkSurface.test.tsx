@@ -223,6 +223,17 @@ describe("WorkSurface sections", () => {
     expect(fetchWorkHistory).toHaveBeenCalledWith("s1", undefined, expect.anything());
   });
 
+  it("lists in History only the finished jobs no section above shows", async () => {
+    const unseen = job("unseen", { name: "sleep 1700", status: "interrupted", finishedSeq: 9 });
+    const old = job("old", { name: "pnpm build", status: "completed", exitCode: 0, finishedSeq: 3 });
+    vi.mocked(fetchWorkHistory).mockResolvedValue({ turns: [{ turnId: "t1", jobs: [unseen, old] }] });
+    mount({ jobs: [unseen], historyCount: 1, lastViewedSeq: 5 });
+
+    fireEvent.click(screen.getByRole("button", { name: /History · 1/ }));
+    await screen.findByText("pnpm build");
+    expect(screen.getAllByText("sleep 1700")).toHaveLength(1);
+  });
+
   it("folds a long list of what finished since the reader looked", () => {
     const finished = Array.from({ length: 40 }, (_, i) =>
       job(`done${i}`, { status: "completed", exitCode: 0, finishedSeq: 10 + i, finishedAt: NOW - i }),

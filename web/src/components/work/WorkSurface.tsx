@@ -597,14 +597,7 @@ function RootView({
 
   // Finished jobs the snapshot holds but no section shows (seen, or folded
   // under a running parent) are history too.
-  const shown = useMemo(() => {
-    const ids = new Set<string>();
-    const mark = (ns: readonly WorkNode[]) => ns.forEach((n) => (ids.add(n.id), mark(n.children)));
-    mark(s.running);
-    mark(s.sinceLastLooked);
-    s.failed.forEach((j) => ids.add(j.id));
-    return ids;
-  }, [s]);
+  const shown = useMemo(() => shownIds(s), [s]);
   const unseen = state.jobs.filter((j) => !jobLive(j) && !j.hidden && j.kind !== "inert" && !shown.has(j.id)).length;
   const historyCount = s.historyCount + unseen;
 
@@ -638,7 +631,14 @@ function RootView({
           <>
             <Sections s={s} owner={owner} rootId={threadId} tree={tree} phone={phone} now={now} actions={actions} act={act} />
             {historyCount > 0 && (
-              <History threadId={threadId} count={historyCount} phone={phone} turns={state.turns} onOpen={onOpenHistoryJob} />
+              <History
+                threadId={threadId}
+                count={historyCount}
+                phone={phone}
+                turns={state.turns}
+                hide={shown}
+                onOpen={onOpenHistoryJob}
+              />
             )}
           </>
         )}
@@ -716,6 +716,17 @@ export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[]) 
 
 // ---- history ----
 
+/** Every job id the sections show, at any depth: a history page lists every
+    finished job, and one already on screen above is not history. */
+function shownIds(s: { running: readonly WorkNode[]; sinceLastLooked: readonly WorkNode[]; failed: readonly Job[] }): Set<string> {
+  const ids = new Set<string>();
+  const mark = (ns: readonly WorkNode[]) => ns.forEach((n) => (ids.add(n.id), mark(n.children)));
+  mark(s.running);
+  mark(s.sinceLastLooked);
+  s.failed.forEach((j) => ids.add(j.id));
+  return ids;
+}
+
 /** "Turn 14 · 3 agents · 2 shells". */
 function turnLabel(t: WorkHistoryTurn, turns: readonly Turn[]): string {
   const i = t.turnId ? turns.findIndex((x) => x.id === t.turnId) : -1;
@@ -731,15 +742,21 @@ function History({
   count,
   phone,
   turns,
+  hide,
   onOpen,
 }: {
   threadId: string;
   count: number;
   phone: boolean;
   turns: readonly Turn[];
+  /** Jobs a section above already shows. */
+  hide: ReadonlySet<string>;
   onOpen: (j: Job) => void;
 }) {
   const history = useWorkHistory(threadId);
+  const pages = history.turns
+    .map((t) => ({ ...t, jobs: t.jobs.filter((j) => !hide.has(j.id)) }))
+    .filter((t) => t.jobs.length > 0);
   const [open, setOpen] = useState(false);
   const toggle = () => {
     if (!open && history.turns.length === 0) history.more();
@@ -757,7 +774,7 @@ function History({
       </FoldRow>
       {open && (
         <div className="space-y-1 pt-1">
-          {history.turns.map((t) => (
+          {pages.map((t) => (
             <div key={t.turnId || "none"}>
               <p className="text-muted-foreground px-1.5 pt-1.5 pb-0.5 text-[10.5px] font-medium">{turnLabel(t, turns)}</p>
               {t.jobs.map((j) => {
@@ -881,6 +898,7 @@ function ChildView({
             count={work.historyCount}
             phone={phone}
             turns={NO_TURNS}
+            hide={shownIds(s)}
             onOpen={(j) =>
               act(owner)({ kind: j.kind as WorkNode["kind"], id: j.id, state: "done", job: j, children: [], moreDone: 0 }, "drill")
             }
