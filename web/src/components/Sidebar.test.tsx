@@ -1158,6 +1158,18 @@ describe("delegated threads", () => {
     renderSidebar({ threads: [thread("a", { ...parent, doneSeq: 9 }), kid] });
     expect(within(row()).getByLabelText("New since you last looked")).toBeTruthy();
   });
+
+  it("keeps a parent's own unread done heavy while a child's wait takes the badge", () => {
+    renderSidebar({
+      threads: [
+        thread("a", { attention: "needs_prompt", headSeq: 9, lastViewedSeq: 5, doneSeq: 9 }),
+        thread("kid", { parentId: "a", attention: "needs_answer" }),
+      ],
+    });
+    const row = screen.getByRole("button", { name: /^Thread a/ });
+    expect(row.textContent).toContain("needs you");
+    expect(within(row).getByText("Thread a").className).toContain("font-semibold");
+  });
 });
 
 describe("Sidebar: agents", () => {

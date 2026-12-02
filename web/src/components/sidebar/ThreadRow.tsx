@@ -361,9 +361,10 @@ export const ThreadRow = memo(function ThreadRow({
           ? "new"
           : null;
   const selected = active || childActive;
-  // Unread with nothing done and nobody waiting (a loop's tick, a progress
-  // note) earns a heavier title, never the badge.
-  const bold = badge === "new" || (status === "unread" && !active);
+  // Anything here nobody has read earns a heavier title: with the badge when
+  // it is new, alone when it is only unread (a loop's tick, a progress note),
+  // and still when a child's wait has the badge instead.
+  const bold = !active && (status === "new" || status === "unread");
   // Only a badged or unread row is at full strength. Everything else — read,
   // idle, or busy with work nobody has to watch — recedes, so the badges stand
   // out by contrast.
