@@ -524,3 +524,35 @@ func TestUserOnlyFollowsDisableModelInvocation(t *testing.T) {
 		}
 	}
 }
+
+func TestAProjectPluginAppliesHoweverEitherPathIsSpelt(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(filepath.Join(project, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	via := filepath.Join(base, "via")
+	if err := os.Symlink(project, via); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, scope, projectPath, root string
+		want                           bool
+	}{
+		{"recorded through the link", "project", via, project, true},
+		{"seen through the link", "local", project, filepath.Join(via, "sub"), true},
+		{"another project", "project", filepath.Join(base, "other"), project, false},
+		{"no project in view", "project", project, "", false},
+		{"a user plugin", "user", "", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := pluginApplies(tt.scope, tt.projectPath, tt.root); got != tt.want {
+				t.Errorf("pluginApplies(%q, %q, %q) = %v, want %v", tt.scope, tt.projectPath, tt.root, got, tt.want)
+			}
+		})
+	}
+}

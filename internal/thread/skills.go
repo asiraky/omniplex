@@ -23,15 +23,42 @@ func (m *Manager) SkillRoots(ctx context.Context, threadID, projectID string) (s
 	if BundledPlugin != "" {
 		roots.Bundled = adapter.PluginSkills(BundledPlugin)
 	}
-	if err != nil || roots.ProjectRoot == "" {
+	if err != nil {
 		return roots, "", err
 	}
-	if projectID != "" {
-		if p, err := m.store.Project(ctx, projectID); err == nil && p.Name != "" {
-			return roots, p.Name, nil
+	name := ""
+	if roots.ProjectRoot != "" {
+		name = filepath.Base(roots.ProjectRoot)
+		if projectID != "" {
+			if p, err := m.store.Project(ctx, projectID); err == nil && p.Name != "" {
+				name = p.Name
+			}
 		}
 	}
-	return roots, filepath.Base(roots.ProjectRoot), nil
+	return canonicalRoots(roots), name, nil
+}
+
+// canonicalRoots names the project's folders by their resolved paths. Git
+// names a thread's checkout that way, a stored folder is named however it was
+// added, and the web matches a skill's folder to a destination by its exact
+// string, so one folder spelt two ways (macOS /var is /private/var) loses its
+// label.
+func canonicalRoots(r skills.Roots) skills.Roots {
+	if r.ProjectRoot != "" {
+		r.ProjectRoot = canonicalPath(r.ProjectRoot)
+	}
+	if r.ProjectHome != "" {
+		r.ProjectHome = canonicalPath(r.ProjectHome)
+	}
+	if r.Repos != nil {
+		repos := make([]skills.Repo, len(r.Repos))
+		for i, repo := range r.Repos {
+			repo.Dir = canonicalPath(repo.Dir)
+			repos[i] = repo
+		}
+		r.Repos = repos
+	}
+	return r
 }
 
 // harnessRoots works out the roots, and the project they are in when there
@@ -105,14 +132,12 @@ func (m *Manager) skillHome(ctx context.Context, projectID string) string {
 }
 
 // gitRepos is every folder of the project that is a repository, each in its
-// main checkout. A checkout is named by its resolved path, as git names a
-// thread's (macOS /var is /private/var), so a repo is spelt the same from a
-// project as from any of its threads.
+// main checkout.
 func gitRepos(p project.Project) []skills.Repo {
 	var out []skills.Repo
 	for _, f := range p.Folders {
 		if f.Git {
-			out = append(out, skills.Repo{Dir: canonicalPath(f.Path), Name: filepath.Base(f.Path), Main: true})
+			out = append(out, skills.Repo{Dir: f.Path, Name: filepath.Base(f.Path), Main: true})
 		}
 	}
 	return out
