@@ -182,7 +182,7 @@ type Actor struct {
 	// the middle of, or background work the agent was waiting on. Recover
 	// consumes it; see recovery.go.
 	recovery *recoveryPlan
-	// workAck is the thread's WorkAckSeq: failed jobs that finished at or
+	// workAck is the thread's WorkAckSeq: failed subagents that finished at or
 	// before it are dismissed. storedWork is the rollup last written to the
 	// thread's row, so a write happens only when it changes. Actor-loop only;
 	// both are seeded from the row the actor starts from (seedWork).
