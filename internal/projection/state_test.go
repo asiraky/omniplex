@@ -466,6 +466,24 @@ func TestReopenedJobClearsFinishedAt(t *testing.T) {
 	}
 }
 
+// A job that died with its process stays interrupted when the next process
+// reports it stopped: the agent's news of dead work reads that status. A
+// stop of a job still running is a stop. Mirrored by web/src/apply.test.ts.
+func TestLateStopKeepsAnInterruptedJobInterrupted(t *testing.T) {
+	s := New("s1")
+	s.Apply(event(t, 1, proto.JobStarted, proto.JobPayload{JobID: "dead", TaskType: "subagent"}))
+	s.Apply(event(t, 2, proto.JobStarted, proto.JobPayload{JobID: "live", TaskType: "subagent"}))
+	s.Apply(event(t, 3, proto.JobFinished, proto.JobPayload{JobID: "dead", Status: proto.JobInterrupted}))
+	s.Apply(event(t, 4, proto.JobFinished, proto.JobPayload{JobID: "dead", Status: proto.JobStopped}))
+	s.Apply(event(t, 5, proto.JobFinished, proto.JobPayload{JobID: "live", Status: proto.JobStopped}))
+	if j := s.job("dead"); j.Status != proto.JobInterrupted || j.FinishedAt != 3000 {
+		t.Fatalf("interrupted job after a late stop = %+v, want interrupted at 3000", j)
+	}
+	if j := s.job("live"); j.Status != proto.JobStopped {
+		t.Fatalf("running job after a stop = %q, want stopped", j.Status)
+	}
+}
+
 // Only a running subagent keeps the thread busy once its turn is over. A
 // live shell alone is not work anyone waits on — a dev server runs for as
 // long as it likes — and a monitor sits quiet for half an hour, so the
