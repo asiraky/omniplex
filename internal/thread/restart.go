@@ -208,9 +208,9 @@ func (a *Actor) restart(ctx context.Context) error {
 		a.planRestartWake()
 	}
 	a.noteRestart(nil)
-	// A continuation is owed: this restart's wake, or one a server restart
-	// left for a process this start replaces.
-	if a.owedPhase() != "" {
+	// This restart's wake. One a server restart left owed, on a thread with
+	// no process, stays the manager's recovery's to send.
+	if !fresh && a.owedPhase() != "" {
 		a.mu.Lock()
 		wake := a.onRecover
 		a.mu.Unlock()
