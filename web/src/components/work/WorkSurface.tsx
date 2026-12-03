@@ -16,9 +16,9 @@ import {
   dismissal,
   foldDone,
   jobPath,
-  jobState,
   kindCounts,
   listed,
+  nodeState,
   threadRollup,
   workSections,
   type WorkNode,
@@ -416,13 +416,10 @@ function Sections({
               <FailedCard
                 key={j.id}
                 job={j}
-                threadId={owner.id}
-                command={actions.command}
                 phone={phone}
                 crumb={[...prefix, ...jobPath(owner.jobs, j.parentJobId).map((p) => `agent: ${jobLabel(p)}`)]}
                 onDismiss={() => run(node, "dismiss")}
                 onOpen={() => run(node, "open")}
-                onCopy={j.kind === "shell" ? () => run(node, "copy") : undefined}
               />
             );
           })}
@@ -838,7 +835,7 @@ function History({
                 const n: WorkNode = {
                   kind: (j.kind === "inert" ? "agent" : j.kind) as WorkNode["kind"],
                   id: j.id,
-                  state: jobState(j, Date.now(), new Set()),
+                  state: nodeState(j, Date.now(), new Set()),
                   job: j,
                   children: [],
                   moreDone: 0,
@@ -1021,7 +1018,7 @@ function JobView({
         .map<WorkNode>((j) => ({
           kind: j.kind as WorkNode["kind"],
           id: j.id,
-          state: jobState(j, now, new Set()),
+          state: nodeState(j, now, new Set()),
           job: j,
           children: [],
           moreDone: 0,
@@ -1044,7 +1041,7 @@ function JobView({
       </>
     );
   }
-  const node: WorkNode = { kind: job.kind as WorkNode["kind"], id: job.id, state: jobState(job, now, new Set()), job, children: [], moreDone: 0 };
+  const node: WorkNode = { kind: job.kind as WorkNode["kind"], id: job.id, state: nodeState(job, now, new Set()), job, children: [], moreDone: 0 };
   const menu = nodeActions(node, ctx).filter((a) => a.key !== "open" && a.key !== "tail");
 
   if (tails(job)) {
@@ -1053,7 +1050,6 @@ function JobView({
         threadId={owner.id}
         job={job}
         command={actions.command}
-        workAckSeq={owner.workAckSeq}
         phone={phone}
         actions={menu}
         onAction={(k) => run(node, k)}

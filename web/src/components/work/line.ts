@@ -4,6 +4,7 @@
 
 import { jobLabel } from "~/lib/jobs";
 import type { LiveRow, WorkNode } from "~/lib/work";
+import type { Job } from "~/protocol";
 import { childStatus } from "~/threadTree";
 
 export function nodeTitle(n: WorkNode): string {
@@ -35,14 +36,13 @@ export function nodeLine(n: WorkNode, now: number): { text: string; tone?: "warn
     case "quiet":
       return { text: `quiet ${minutes(now - (j.lastActivityAt ?? j.startedAt ?? now))}`, tone: "warn" };
     case "failed":
-      return {
-        text: [j.exitCode !== undefined ? `exit ${j.exitCode}` : "", lastLine(j.error) || "failed"].filter(Boolean).join(" · "),
-        tone: "fail",
-      };
+      // Only a subagent fails (nodeState).
+      return { text: lastLine(j.error) || "failed", tone: "fail" };
     case "done":
       return { text: j.exitCode !== undefined ? `passed · exit ${j.exitCode}` : lastLine(j.activity) || "done" };
     case "stopped":
-      return { text: "stopped" };
+      // A failed shell or monitor (nodeState): how it ended, muted.
+      return { text: j.status === "failed" ? howItEnded(j) : "stopped" };
     case "interrupted":
       return { text: lastLine(j.error) ? `interrupted · ${lastLine(j.error)}` : "interrupted" };
     default:
@@ -65,6 +65,11 @@ export function rowLine({ node, state }: LiveRow, now: number): ReturnType<typeo
 /** When a row's clock started. */
 export function rowSince({ node }: LiveRow): number | undefined {
   return node.job?.startedAt ?? node.thread?.createdAt;
+}
+
+/** "exit 144 · <its last error line>", or as much of it as the job says. */
+function howItEnded(j: Job): string {
+  return [j.exitCode !== undefined ? `exit ${j.exitCode}` : "", lastLine(j.error)].filter(Boolean).join(" · ") || "ended";
 }
 
 function lastLine(s: string | undefined): string {

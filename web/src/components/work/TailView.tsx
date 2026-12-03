@@ -1,11 +1,10 @@
-import { ArrowDownToLineIcon, ArrowLeftIcon, CheckIcon, CopyIcon, CrosshairIcon, SquareIcon } from "lucide-react";
+import { ArrowDownToLineIcon, ArrowLeftIcon, CopyIcon, CrosshairIcon, SquareIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import { jobLabel } from "~/lib/jobs";
 import { RETRY_MS } from "~/lib/useThreadWork";
 import { cn } from "~/lib/utils";
-import { failedUnacked } from "~/lib/work";
 import type { Job, JobOutputResult } from "~/protocol";
 import { formatDuration } from "~/rows";
 import { useLatest } from "~/useLatest";
@@ -37,7 +36,6 @@ export function TailView({
   threadId,
   job,
   command,
-  workAckSeq,
   phone,
   actions,
   onAction,
@@ -48,7 +46,6 @@ export function TailView({
   threadId: string;
   job: Job;
   command: (name: string, args: unknown) => Promise<any>;
-  workAckSeq: number;
   phone: boolean;
   /** The ⋯ menu's actions. Stop is in the bar only when it is here too:
       nodeActions leaves it out for a harness that cannot stop a job. */
@@ -145,9 +142,7 @@ export function TailView({
     lastActivityAt: read.lastActivityAt ?? job.lastActivityAt,
   };
   const running = state.status === "running" || state.status === "paused";
-  const failed = state.status === "failed";
   const bar = tailBar(state, {
-    failedUnacked: failedUnacked({ ...job, ...state }, workAckSeq),
     canJump,
     canStop: actions.some((a) => a.key === "stop"),
   });
@@ -173,8 +168,7 @@ export function TailView({
           <Pill>{since ? `last output ${ago(now - since)} ago` : "running"}</Pill>
         ) : (
           <>
-            {state.exitCode !== undefined && <Pill fail={failed || state.exitCode !== 0}>exit {state.exitCode}</Pill>}
-            {state.exitCode === undefined && failed && <Pill fail>failed</Pill>}
+            {state.exitCode !== undefined && <Pill>exit {state.exitCode}</Pill>}
             {job.startedAt && state.finishedAt ? <Pill>{formatDuration(state.finishedAt - job.startedAt)}</Pill> : null}
             {state.status === "stopped" || state.status === "interrupted" ? <Pill>{state.status}</Pill> : null}
           </>
@@ -204,12 +198,6 @@ export function TailView({
               return (
                 <Button key={b} variant="outline" className={cn(big, "text-destructive")} onClick={() => onAction("stop")}>
                   <SquareIcon className="size-3 fill-current" /> Stop
-                </Button>
-              );
-            case "dismiss":
-              return (
-                <Button key={b} variant="outline" className={big} onClick={() => onAction("dismiss")}>
-                  <CheckIcon /> Dismiss
                 </Button>
               );
             case "copy":
@@ -258,12 +246,11 @@ export function TailView({
   );
 }
 
-function Pill({ fail, warn, children }: { fail?: boolean; warn?: boolean; children: ReactNode }) {
+function Pill({ warn, children }: { warn?: boolean; children: ReactNode }) {
   return (
     <span
       className={cn(
         "bg-card inline-flex items-center rounded-full border px-2 py-0.5 whitespace-nowrap tabular-nums",
-        fail && "border-destructive/55 text-destructive",
         warn && "border-attention/55 text-attention-foreground",
       )}
     >

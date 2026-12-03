@@ -58,10 +58,15 @@ describe("nodeActions", () => {
     expect(keys(jobNode(job()), { ...own, harness: "claude" })).toContain("stop");
   });
 
-  it("dismisses a failure until it is acknowledged", () => {
-    const failed = jobNode(job({ status: "failed", finishedSeq: 5 }));
-    expect(keys(failed, { ...own, workAckSeq: 4 })).toEqual(["tail", "copy", "jump", "dismiss"]);
-    expect(keys(failed, { ...own, workAckSeq: 5 })).toEqual(["tail", "copy", "jump"]);
+  it("dismisses a failed subagent until it is acknowledged", () => {
+    const failed = jobNode(job({ kind: "agent", status: "failed", finishedSeq: 5 }));
+    expect(keys(failed, { ...own, workAckSeq: 4 })).toEqual(["open", "jump", "dismiss"]);
+    expect(keys(failed, { ...own, workAckSeq: 5 })).toEqual(["open", "jump"]);
+  });
+
+  it("never dismisses a failed shell or monitor: there is nothing to dismiss", () => {
+    for (const kind of ["shell", "monitor"] as const)
+      expect(keys(jobNode(job({ kind, status: "failed", finishedSeq: 5 })), { ...own, workAckSeq: 0 })).not.toContain("dismiss");
   });
 
   it("interrupts a child thread that is working, or still has work running", () => {

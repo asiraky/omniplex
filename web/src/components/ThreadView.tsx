@@ -14,7 +14,7 @@ import { useChildPrompts, type ChildPromptControls } from "~/app/useChildPrompts
 import type { ThreadCommands } from "~/app/useThreadCommands";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { DraftPreset } from "~/app/useThreadSelection";
-import type { WorkAck } from "~/app/workAcks";
+import { useClearSeenFailures, type AckWork } from "~/app/seenFailures";
 import type { Client, ConnectionStatus } from "~/client";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
@@ -150,7 +150,7 @@ export function ThreadView({
       close a delegated thread. */
   clientRef: RefObject<Client | null>;
   /** Dismisses failures, on the row at once (useWire). */
-  onAckWork: (threadId: string, ack: WorkAck) => void;
+  onAckWork: AckWork;
 }) {
   const { layoutRef, overlayRef } = useOverlayHeight(activeId);
   const stateTitle = useThread(useThreadStore(), titleOf);
@@ -283,7 +283,21 @@ export function ThreadView({
   const waitingUnder = useMemo(() => needsYouUnder(tree, activeId), [tree, activeId]);
   // "Since you last looked" measures from where the reader was when this
   // thread opened, not from the read report opening it has just sent.
-  const lastViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq) ?? 0;
+  const latchedViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq);
+  const lastViewedSeq = latchedViewedSeq ?? 0;
+  // A failed subagent the user has seen clears itself on the next visit or
+  // the next message; the composer's send goes through here to say so.
+  const clearOnSend = useClearSeenFailures(activeId, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
+  const dockCommands = useMemo(
+    () => ({
+      ...commands,
+      send: (...args: Parameters<ThreadCommands["send"]>) => {
+        clearOnSend();
+        return commands.send(...args);
+      },
+    }),
+    [commands, clearOnSend],
+  );
   const focusQuestion = useCallback(() => focusPrompt("question"), [focusPrompt]);
   // Once this thread has had work, its transcript keeps the room the strip's
   // list opens over, so the list coming and going moves nothing.
@@ -427,7 +441,7 @@ export function ThreadView({
           activeId={activeId}
           meta={meta}
           harnesses={harnesses}
-          commands={commands}
+          commands={dockCommands}
           harness={harness}
           panel={panel}
           recents={recents}

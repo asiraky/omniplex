@@ -223,7 +223,8 @@ export function useWire() {
   // on its row at once, then on the server, which every device's row
   // follows. A refused ack is let go and the row's failures come back as
   // the server last sent them; one a later ack still holds stays held.
-  const ackWork = useCallback((threadId: string, ack: WorkAck) => {
+  // Quiet for a clear the user did not ask for (seenFailures.ts).
+  const ackWork = useCallback((threadId: string, ack: WorkAck, opts?: { quiet?: boolean }) => {
     addAck(workAcks.current, threadId, ack);
     setThreads((prev) => {
       // The row as the server sent it, unless an earlier ack already holds
@@ -237,7 +238,7 @@ export function useWire() {
     const client = clientRef.current;
     const sent = client ? client.ackWork(threadId, ack.seq) : Promise.reject(new Error("Not connected."));
     return sent.catch((e: Error) => {
-      toast.error("Could not dismiss that", { description: e.message });
+      if (!opts?.quiet) toast.error("Could not dismiss that", { description: e.message });
       // Superseded by a later ack, or caught up by a frame: nothing of this
       // one's is on the row to take back.
       if (workAcks.current.get(threadId) !== ack) return;
