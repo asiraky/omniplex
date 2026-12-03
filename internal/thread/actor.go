@@ -188,6 +188,14 @@ type Actor struct {
 	// both are seeded from the row the actor starts from (seedWork).
 	workAck    int64
 	storedWork store.Work
+	// onRecover sends the pending continuation from outside the loop, with
+	// the manager's retries: a thread restart that killed work the agent was
+	// waiting on asks for it once the new process is up. Guarded by mu.
+	onRecover func()
+	// restarting is set while restart replaces the process, so the moment
+	// between the old process's jobs closing and the outcome being known does
+	// not read as a thread with nothing left to do. Actor-loop only.
+	restarting bool
 	// heldNote is dead work the agent is owed news of that did not warrant a
 	// turn of its own: shells a restart killed on an idle thread. The next
 	// prompt a human sends carries it. Actor-loop only.
@@ -1489,11 +1497,13 @@ func (a *Actor) handle(c command) (stop bool) {
 		// request since, a turn started, or a prompt waiting to start one
 		// means it has moved on, and the next look judges it afresh. A
 		// usage-limit continuation still to go out is the request's work
-		// carrying on, not finished: the done waits for it. So does a job
+		// carrying on, not finished: the done waits for it, as it does for
+		// the wake a restart owes the thread. So does a job
 		// started since the server's RequestHold read, which the list
 		// change it makes brings back to judge.
 		owed := a.state.Owed() && a.state.RequestSeq == c.request &&
-			a.turnActive == "" && len(a.state.Queued) == 0 && !a.limitArmed() && !a.jobsHold()
+			a.turnActive == "" && len(a.state.Queued) == 0 && !a.limitArmed() && !a.jobsHold() &&
+			a.owedPhase() == ""
 		if owed {
 			kind := proto.SignalDone
 			if last := a.lastTurn(); last != nil && last.StopReason == proto.StopCancelled {
@@ -2539,7 +2549,7 @@ func (a *Actor) dispatchQueued(ctx context.Context) {
 func (a *Actor) noteAttention() {
 	att, failed := a.state.Attention(), a.state.LastTurnFailed()
 	waits := len(a.state.Pending) + len(a.state.Elicitations)
-	if att == projection.AttentionNeedsPrompt && (a.startsNext() || a.owedPhase() != "") {
+	if att == projection.AttentionNeedsPrompt && (a.startsNext() || a.owedPhase() != "" || a.restarting) {
 		att = projection.AttentionWorking
 	}
 	workChanged := a.noteWork()

@@ -347,7 +347,10 @@ function applyJob(s: ThreadState, ev: Event, p: JobPayload, row: "started" | "up
       j.finishedSeq = undefined;
       j.exitCode = undefined;
     }
-    j.status = p.status;
+    // A harness started after its predecessor was killed can still report the
+    // jobs that died with it as stopped. They were interrupted. Mirrors
+    // internal/projection/state.go.
+    if (!(j.status === "interrupted" && p.status === "stopped")) j.status = p.status;
   }
   let items = s.items;
   if (row === "finished") {

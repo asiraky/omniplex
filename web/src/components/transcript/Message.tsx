@@ -14,7 +14,7 @@ import { MessageMeta } from "./MessageMeta";
 import { UserMessage } from "./UserMessage";
 
 /** Why the server wrote a turn's prompt: what the note in its place says. */
-export type Recovered = "restart" | "continue" | "limit";
+export type Recovered = "restart" | "thread_restart" | "continue" | "limit";
 
 export function Message({
   item,
@@ -51,9 +51,11 @@ export function Message({
         <div className="text-muted-foreground rounded-full border px-3 py-1 text-[12px]">
           {recovered === "restart"
             ? "Server restarted — the agent was asked to pick the work back up"
-            : recovered === "limit"
-              ? "Usage limit reset — the agent was asked to pick the work back up"
-              : "Asked the agent to pick the work back up"}
+            : recovered === "thread_restart"
+              ? "Thread restarted — the agent was asked to pick the work back up"
+              : recovered === "limit"
+                ? "Usage limit reset — the agent was asked to pick the work back up"
+                : "Asked the agent to pick the work back up"}
         </div>
       </div>
     );

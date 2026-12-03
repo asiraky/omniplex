@@ -161,9 +161,14 @@ func (a *Actor) restartIfDue(ctx context.Context) {
 // next command that needs a harness resumes the conversation the ordinary
 // way. Either way the outcome is logged, which also ends a requested
 // restart.
+//
+// Background work dies with the old process. A subagent or a monitor the
+// agent was waiting on wakes the thread on the new one, as a server restart
+// does (planRestartWake); news of shells waits for the next prompt.
 func (a *Actor) restart(ctx context.Context) error {
 	fresh := a.sess == nil
 	if !fresh {
+		a.restarting = true
 		// Dropping the process first is what marks its exit, still on its way
 		// through the inbox, as stale. It goes synchronously: the harness
 		// writes its conversation as it goes, and has to be gone before the
@@ -182,7 +187,13 @@ func (a *Actor) restart(ctx context.Context) error {
 		Cwd: a.Cwd, Model: a.state.Model, Mode: a.state.Mode, Effort: a.state.Effort, ServiceTier: a.state.ServiceTier,
 		Resume: true, Restart: hasRunATurn(a.state),
 	})
+	a.restarting = false
 	if err != nil {
+		if !fresh {
+			// No process to wake: the agent hears what died with its next
+			// prompt, which starts one.
+			a.holdRestartNote(nil)
+		}
 		a.noteRestart(err)
 		return err
 	}
@@ -193,8 +204,58 @@ func (a *Actor) restart(ctx context.Context) error {
 		a.settleResumed()
 	}
 	a.holdRestored()
+	if !fresh {
+		a.planRestartWake()
+	}
 	a.noteRestart(nil)
+	// A continuation is owed: this restart's wake, or one a server restart
+	// left for a process this start replaces.
+	if a.owedPhase() != "" {
+		a.mu.Lock()
+		wake := a.onRecover
+		a.mu.Unlock()
+		if wake != nil {
+			wake()
+		}
+	}
 	return nil
+}
+
+// planRestartWake decides, on a thread whose process a restart has just
+// replaced, whether the agent is woken to restart the background work that
+// died. A prompt the queue is about to start carries the news instead, so a
+// message sent behind the restart is the one turn; so does the next prompt
+// when nothing the agent was waiting on died.
+func (a *Actor) planRestartWake() {
+	plan, held := planRestartWake(a.state, proto.NowMillis())
+	if plan != nil && a.startsNext() {
+		plan, held = nil, plan.note
+	}
+	if plan == nil {
+		a.holdRestartNote(&held)
+		return
+	}
+	prev := a.wantedPhase()
+	a.heldNote = ""
+	a.setRecovery(plan)
+	a.writePhase(prev)
+}
+
+// holdRestartNote holds the news of work a restart killed for the next prompt.
+// The list is worked out again from the log, which also holds anything an
+// earlier note was keeping, so it replaces that note rather than repeating it.
+// held is the list when the caller already has it.
+func (a *Actor) holdRestartNote(held *string) {
+	if held == nil {
+		plan, note := planRestartWake(a.state, proto.NowMillis())
+		if plan != nil {
+			note = plan.note
+		}
+		held = &note
+	}
+	if *held != "" {
+		a.heldNote = *held
+	}
 }
 
 // noteRestart logs a restart's outcome as the timeline's note, which also ends

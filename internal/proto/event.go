@@ -654,6 +654,10 @@ const (
 	RecoveryRestart = "restart"
 	// RecoveryContinue: a human asked to continue a turn that ended in error.
 	RecoveryContinue = "continue"
+	// RecoveryThreadRestart: the thread's harness process was replaced — a
+	// saved prompt, the thread menu's Restart — and background work the agent
+	// was waiting on died with the old one. The server did not restart.
+	RecoveryThreadRestart = "thread_restart"
 )
 
 // ChangedFile is one path a change set touched, aggregated over the whole set:

@@ -887,7 +887,12 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 		if !finished && !proto.JobDone(p.Status) {
 			j.FinishedAt, j.FinishedSeq, j.ExitCode = 0, 0, nil
 		}
-		j.Status = p.Status
+		// A harness started after its predecessor was killed can still
+		// report the jobs that died with it as stopped. They were
+		// interrupted, and the news the agent is owed reads that.
+		if !(j.Status == proto.JobInterrupted && p.Status == proto.JobStopped) {
+			j.Status = p.Status
+		}
 	}
 	if finished {
 		if !proto.JobDone(j.Status) {

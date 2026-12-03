@@ -40,6 +40,12 @@ const maxRecoveryAttempts = 3
 // again now is not crash-looping; it is just unlucky twice.
 const recoveryWindow = 5 * time.Minute
 
+// threadRestartIntro heads the news a thread restart owes the agent. The
+// server did not restart, so the wake must not say it did: the thread's own
+// harness process was replaced, and its background work went with it.
+const threadRestartIntro = "[omniplex] This thread was restarted: its harness process was replaced so it runs on the thread's current setup (system prompt, MCP servers, skills). " +
+	"The conversation is intact."
+
 // restartPrompt is deliberately about the state of the world rather than the
 // state of the conversation. The harness repairs its own transcript on resume
 // (an interrupted tool call is closed off before the next request), so what
@@ -107,8 +113,38 @@ func planRecovery(state *projection.State, now int64) (plan *recoveryPlan, held 
 	last, heard := lastHeard(state)
 	dead := deadWork(state, heardSince(heard), true)
 	list := deadWorkNote(dead)
-	note := ownNote(list)
 	cut := heard != nil && (!heard.Done || heard.Failure == proto.FailureRestart)
+	plan, held = wakePlan(last, dead, ownNote(list), cut, now, proto.RecoveryRestart)
+	if plan != nil && cut {
+		plan.prompt = withNote(restartPrompt, list)
+		plan.phase = "turn"
+	}
+	return plan, held
+}
+
+// planRestartWake is planRecovery for a thread whose harness process a
+// thread restart has just replaced, called once the old process's jobs are
+// closed as interrupted. The same rules decide: a subagent or a monitor that
+// died wakes the thread, shells alone are held for the next prompt. No turn
+// is cut: a restart waits for the turn to end.
+func planRestartWake(state *projection.State, now int64) (plan *recoveryPlan, held string) {
+	if state.Closed {
+		return nil, ""
+	}
+	last, heard := lastHeard(state)
+	dead := deadWork(state, heardSince(heard), false)
+	note := ""
+	if list := deadWorkNote(dead); list != "" {
+		note = threadRestartIntro + " " + list
+	}
+	return wakePlan(last, dead, note, false, now, proto.RecoveryThreadRestart)
+}
+
+// wakePlan is the continuation a thread owes itself once its process went
+// away, cause saying how: one when its turn was cut, or when work the agent
+// was waiting on died. Otherwise note, if any, is held for the next prompt.
+// The prompt is note alone; a cut turn's caller writes its own.
+func wakePlan(last *projection.Turn, dead []projection.Job, note string, cut bool, now int64, cause string) (plan *recoveryPlan, held string) {
 	if !cut && !awaited(dead) {
 		return nil, note
 	}
@@ -120,15 +156,9 @@ func planRecovery(state *projection.State, now int64) (plan *recoveryPlan, held 
 		// Left for a human, who should still hear what died.
 		return nil, note
 	}
-	plan = &recoveryPlan{rec: proto.TurnRecovery{Attempt: attempt, Cause: proto.RecoveryRestart}, note: note, phase: "background"}
+	plan = &recoveryPlan{rec: proto.TurnRecovery{Attempt: attempt, Cause: cause}, prompt: note, note: note, phase: "background"}
 	if last != nil {
 		plan.rec.ResumeOf = last.ID
-	}
-	if cut {
-		plan.prompt = withNote(restartPrompt, list)
-		plan.phase = "turn"
-	} else {
-		plan.prompt = note
 	}
 	return plan, ""
 }
