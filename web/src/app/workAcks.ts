@@ -7,6 +7,10 @@ export interface WorkAck {
   failedLeft: number;
 }
 
+/** Dismisses failures, on the row at once (useWire's ackWork). Quiet: a
+    clear the user did not ask for says nothing when it does not land. */
+export type AckWork = (threadId: string, ack: WorkAck, opts?: { quiet?: boolean }) => void;
+
 /** Acks sent, by thread, until a list frame shows the server caught up. */
 export type WorkAcks = Map<string, WorkAck>;
 

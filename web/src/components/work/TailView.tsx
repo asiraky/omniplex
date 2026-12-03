@@ -168,7 +168,11 @@ export function TailView({
           <Pill>{since ? `last output ${ago(now - since)} ago` : "running"}</Pill>
         ) : (
           <>
-            {state.exitCode !== undefined && <Pill>exit {state.exitCode}</Pill>}
+            {state.exitCode !== undefined ? (
+              <Pill>exit {state.exitCode}</Pill>
+            ) : state.status === "failed" ? (
+              <Pill>ended</Pill>
+            ) : null}
             {job.startedAt && state.finishedAt ? <Pill>{formatDuration(state.finishedAt - job.startedAt)}</Pill> : null}
             {state.status === "stopped" || state.status === "interrupted" ? <Pill>{state.status}</Pill> : null}
           </>

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Job, ThreadState } from "~/protocol";
 
-import { seenAck, useClearSeenFailures, type AckWork } from "./seenFailures";
+import { forgetOnScreen, seenAck, useClearSeenFailures } from "./seenFailures";
 import { createThreadStore, ThreadStoreContext } from "./threadStore";
+import type { AckWork } from "./workAcks";
 
 const agent = (id: string, finishedSeq: number, status: Job["status"] = "failed") =>
   ({ id, kind: "agent", status, finishedSeq }) as Job;
@@ -33,7 +34,7 @@ describe("seenAck", () => {
  * Thread "a" open in a store the test moves the way frames would, with a
  * row whose workAckSeq follows the acks the way useWire's held row does.
  */
-function setup(initial: ThreadState, latched: number | undefined) {
+function setup(initial: ThreadState, latched: number | undefined, onScreen = true) {
   const store = createThreadStore(initial);
   const row = { workAckSeq: 0 };
   const acks: { seq: number; failedLeft: number }[] = [];
@@ -44,9 +45,9 @@ function setup(initial: ThreadState, latched: number | undefined) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ThreadStoreContext.Provider value={store}>{children}</ThreadStoreContext.Provider>
   );
-  const props = { threadId: "a" as string | null, latched };
+  const props = { threadId: "a" as string | null, latched, onScreen };
   const hook = renderHook(
-    (p: typeof props) => useClearSeenFailures(p.threadId, p.latched, row.workAckSeq, ackWork),
+    (p: typeof props) => useClearSeenFailures(p.threadId, p.onScreen, p.latched, row.workAckSeq, ackWork),
     { initialProps: props, wrapper },
   );
   const rerender = (next: Partial<typeof props>) => {
@@ -58,6 +59,8 @@ function setup(initial: ThreadState, latched: number | undefined) {
 }
 
 describe("useClearSeenFailures", () => {
+  beforeEach(forgetOnScreen);
+
   it("clears on opening a subagent failure an earlier visit showed", () => {
     const { acks } = setup(state(30, [agent("x", 12)]), 20);
     expect(acks).toEqual([{ seq: 12, failedLeft: 0 }]);
@@ -81,6 +84,39 @@ describe("useClearSeenFailures", () => {
     expect(acks).toEqual([{ seq: 35, failedLeft: 0 }]);
   });
 
+  it("clears on reopening a failure seen during a turn, which held the read cursor back", () => {
+    const { acks, rerender, frame } = setup(state(30, []), 20);
+    frame(state(40, [agent("x", 35)]));
+    rerender({ threadId: "b", latched: 0 });
+    // The turn still runs, so no read report moved the cursor.
+    rerender({ threadId: "a", latched: 20 });
+    expect(acks).toEqual([{ seq: 35, failedLeft: 0 }]);
+  });
+
+  it("counts the thread coming back on screen as the next visit", () => {
+    const { acks, rerender, frame } = setup(state(30, []), 30);
+    frame(state(40, [agent("x", 35)]));
+    rerender({ onScreen: false });
+    expect(acks).toEqual([]);
+    rerender({ onScreen: true });
+    expect(acks).toEqual([{ seq: 35, failedLeft: 0 }]);
+  });
+
+  it("does not count a failure that landed while the page was hidden as seen", () => {
+    const { acks, rerender, frame } = setup(state(30, []), 30);
+    rerender({ onScreen: false });
+    frame(state(40, [agent("x", 35)]));
+    rerender({ onScreen: true });
+    expect(acks).toEqual([]);
+  });
+
+  it("clears nothing until the thread is on screen", () => {
+    const { acks, rerender } = setup(state(30, [agent("x", 12)]), 20, false);
+    expect(acks).toEqual([]);
+    rerender({ onScreen: true });
+    expect(acks).toEqual([{ seq: 12, failedLeft: 0 }]);
+  });
+
   it("clears only what was seen and leaves the rest counted", () => {
     const { acks } = setup(state(40, [agent("x", 12), agent("y", 35)]), 20);
     expect(acks).toEqual([{ seq: 12, failedLeft: 1 }]);
@@ -100,6 +136,14 @@ describe("useClearSeenFailures", () => {
     rerender({});
     frame(state(31, [agent("x", 12)]));
     expect(ackWork).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries a clear that did not land again on the next visit", () => {
+    const { ackWork, row, rerender } = setup(state(30, [agent("x", 12)]), 20);
+    row.workAckSeq = 0;
+    rerender({ onScreen: false });
+    rerender({ onScreen: true });
+    expect(ackWork).toHaveBeenCalledTimes(2);
   });
 
   it("waits for the thread's own state before clearing", () => {

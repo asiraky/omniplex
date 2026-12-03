@@ -14,7 +14,8 @@ import { useChildPrompts, type ChildPromptControls } from "~/app/useChildPrompts
 import type { ThreadCommands } from "~/app/useThreadCommands";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { DraftPreset } from "~/app/useThreadSelection";
-import { useClearSeenFailures, type AckWork } from "~/app/seenFailures";
+import { useClearSeenFailures } from "~/app/seenFailures";
+import type { AckWork } from "~/app/workAcks";
 import type { Client, ConnectionStatus } from "~/client";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
@@ -113,6 +114,7 @@ export function ThreadView({
   onOpenThread,
   clientRef,
   onAckWork,
+  onScreen,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -151,6 +153,8 @@ export function ThreadView({
   clientRef: RefObject<Client | null>;
   /** Dismisses failures, on the row at once (useWire). */
   onAckWork: AckWork;
+  /** In front of the user: not covered, the page not hidden. */
+  onScreen: boolean;
 }) {
   const { layoutRef, overlayRef } = useOverlayHeight(activeId);
   const stateTitle = useThread(useThreadStore(), titleOf);
@@ -287,13 +291,17 @@ export function ThreadView({
   const lastViewedSeq = latchedViewedSeq ?? 0;
   // A failed subagent the user has seen clears itself on the next visit or
   // the next message; the composer's send goes through here to say so.
-  const clearOnSend = useClearSeenFailures(activeId, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
+  const clearOnSend = useClearSeenFailures(activeId, onScreen, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
   const dockCommands = useMemo(
     () => ({
       ...commands,
       send: (...args: Parameters<ThreadCommands["send"]>) => {
         clearOnSend();
         return commands.send(...args);
+      },
+      sendQueued: (...args: Parameters<ThreadCommands["sendQueued"]>) => {
+        clearOnSend();
+        return commands.sendQueued(...args);
       },
     }),
     [commands, clearOnSend],
@@ -369,7 +377,7 @@ export function ThreadView({
                     onPickRecent={recents.pick}
                     onDequeue={commands.dequeue}
                     onEditQueued={commands.editQueued}
-                    onSendQueued={commands.sendQueued}
+                    onSendQueued={dockCommands.sendQueued}
                     onResumeQueue={commands.resumeQueue}
                     onQueuedEditLost={commands.keepLostEdit}
                     steers={steers}

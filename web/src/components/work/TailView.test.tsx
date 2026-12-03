@@ -102,6 +102,12 @@ describe("TailView", () => {
     expect(bar()).toEqual(["Copy", "Show in chat"]);
   });
 
+  it("says a failed shell with no exit code ended, with nothing red", () => {
+    mount(shell({ status: "failed", finishedSeq: 7 }), []);
+    expect(screen.getByText("ended")).toBeTruthy();
+    expect(screen.queryByText("failed")).toBeNull();
+  });
+
   it("reads a job the server has since finished as finished, though the snapshot says it runs", async () => {
     mount(shell(), [reply({ text: "boom\n", offset: 5, done: true, status: "failed", exitCode: 2, finishedAt: Date.now() })]);
     expect(bar()).toContain("Stop");
