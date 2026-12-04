@@ -1732,6 +1732,7 @@ func (m *Manager) adopt(a *Actor) {
 	a.onPhase = func() { m.notifyThread(id) }
 	a.onRollup = func() { m.notifyRollup(id) }
 	a.onAgents = m.notifyAgents
+	a.onRecover = func() { go m.recoverActor(a) }
 	a.imagePath = m.imagePath
 	a.toolImage = m.toolImage
 	a.cardLive = m.liveCard

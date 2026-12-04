@@ -322,10 +322,12 @@ export interface TurnRecovery {
   attempt: number;
   /**
    * What left the earlier turn unfinished: "restart" when the server died
-   * under it, "continue" when a human asked to carry on from an error. Only a
-   * restart may be described as one.
+   * under it, "continue" when a human asked to carry on from an error,
+   * "thread_restart" when the thread's own process was replaced (a saved
+   * prompt, the menu's Restart) and took work the agent was waiting on with
+   * it. Only "restart" may be described as the server restarting.
    */
-  cause?: "restart" | "continue";
+  cause?: "restart" | "continue" | "thread_restart";
 }
 
 export interface Turn {

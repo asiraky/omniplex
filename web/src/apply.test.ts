@@ -396,6 +396,17 @@ describe("jobs", () => {
     expect(s.jobs[0]).toMatchObject({ status: "completed", finishedAt: 4000 });
   });
 
+  it("keeps a job interrupted when the next process reports it stopped, and stops a running one", () => {
+    let s = emptyState("s");
+    s = applyEvent(s, ev(1, "job.started", { jobId: "dead", taskType: "subagent" }));
+    s = applyEvent(s, ev(2, "job.started", { jobId: "live", taskType: "subagent" }));
+    s = applyEvent(s, ev(3, "job.finished", { jobId: "dead", status: "interrupted" }));
+    s = applyEvent(s, ev(4, "job.finished", { jobId: "dead", status: "stopped" }));
+    s = applyEvent(s, ev(5, "job.finished", { jobId: "live", status: "stopped" }));
+    expect(s.jobs[0]).toMatchObject({ status: "interrupted", finishedAt: 3000 });
+    expect(s.jobs[1].status).toBe("stopped");
+  });
+
   it("classifies by task type and nests children", () => {
     let s = emptyState("s");
     s = applyEvent(s, ev(1, "job.started", { jobId: "a", taskType: "local_bash" }));

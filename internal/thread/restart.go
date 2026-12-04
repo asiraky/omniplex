@@ -161,9 +161,20 @@ func (a *Actor) restartIfDue(ctx context.Context) {
 // next command that needs a harness resumes the conversation the ordinary
 // way. Either way the outcome is logged, which also ends a requested
 // restart.
+//
+// Background work dies with the old process. A subagent or a monitor the
+// agent was waiting on wakes the thread on the new one, as a server restart
+// does (planRestartWake); news of shells waits for the next prompt.
 func (a *Actor) restart(ctx context.Context) error {
 	fresh := a.sess == nil
+	killed := map[string]bool{}
 	if !fresh {
+		a.restarting = true
+		for _, j := range a.state.Jobs {
+			if !proto.JobDone(j.Status) {
+				killed[j.ID] = true
+			}
+		}
 		// Dropping the process first is what marks its exit, still on its way
 		// through the inbox, as stale. It goes synchronously: the harness
 		// writes its conversation as it goes, and has to be gone before the
@@ -182,7 +193,14 @@ func (a *Actor) restart(ctx context.Context) error {
 		Cwd: a.Cwd, Model: a.state.Model, Mode: a.state.Mode, Effort: a.state.Effort, ServiceTier: a.state.ServiceTier,
 		Resume: true, Restart: hasRunATurn(a.state),
 	})
+	a.restarting = false
 	if err != nil {
+		if !fresh {
+			// No process to wake, and none replaced: the agent hears what
+			// died with its next prompt, which starts one, in the words a
+			// process going away gets.
+			a.holdRestartNote(owedNote(a.state))
+		}
 		a.noteRestart(err)
 		return err
 	}
@@ -193,8 +211,51 @@ func (a *Actor) restart(ctx context.Context) error {
 		a.settleResumed()
 	}
 	a.holdRestored()
+	if !fresh {
+		a.planRestartWake(killed)
+	}
 	a.noteRestart(nil)
+	// This restart's wake. One a server restart left owed, on a thread with
+	// no process, stays the manager's recovery's to send.
+	if !fresh && a.owedPhase() != "" {
+		a.mu.Lock()
+		wake := a.onRecover
+		a.mu.Unlock()
+		if wake != nil {
+			wake()
+		}
+	}
 	return nil
+}
+
+// planRestartWake decides, on a thread whose process a restart has just
+// replaced, whether the agent is woken to restart the background work that
+// died. A prompt the queue is about to start carries the news instead, so a
+// message sent behind the restart is the one turn; so does the next prompt
+// when nothing the agent was waiting on died. killed is the jobs the restart
+// closed.
+func (a *Actor) planRestartWake(killed map[string]bool) {
+	plan, held := planRestartWake(a.state, proto.NowMillis(), killed)
+	if plan != nil && a.dispatchesNext() {
+		plan, held = nil, plan.note
+	}
+	if plan == nil {
+		a.holdRestartNote(held)
+		return
+	}
+	prev := a.wantedPhase()
+	a.heldNote = ""
+	a.setRecovery(plan)
+	a.writePhase(prev)
+}
+
+// holdRestartNote holds the news of work a restart killed for the next prompt.
+// The list is worked out again from the log, which also holds anything an
+// earlier note was keeping, so it replaces that note rather than repeating it.
+func (a *Actor) holdRestartNote(note string) {
+	if note != "" {
+		a.heldNote = note
+	}
 }
 
 // noteRestart logs a restart's outcome as the timeline's note, which also ends

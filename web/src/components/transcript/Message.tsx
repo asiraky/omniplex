@@ -4,7 +4,7 @@ import { Markdown } from "~/components/Markdown";
 import type { Artefact } from "~/lib/artefacts";
 import { SPEAK_ROOT_ATTR } from "~/lib/speechAttrs";
 import { cn } from "~/lib/utils";
-import type { Item } from "~/protocol";
+import type { Item, TurnRecovery } from "~/protocol";
 import type { LocalSend } from "~/rows";
 import { useSmoothText } from "~/useSmoothText";
 
@@ -14,7 +14,16 @@ import { MessageMeta } from "./MessageMeta";
 import { UserMessage } from "./UserMessage";
 
 /** Why the server wrote a turn's prompt: what the note in its place says. */
-export type Recovered = "restart" | "continue" | "limit";
+export type Recovered = NonNullable<TurnRecovery["cause"]> | "limit";
+
+// What the note standing in for a server-written prompt says. Only "restart"
+// may say the server restarted.
+const RECOVERED_NOTE: Record<Recovered, string> = {
+  restart: "Server restarted — the agent was asked to pick the work back up",
+  thread_restart: "Thread restarted — the agent was asked to pick the work back up",
+  limit: "Usage limit reset — the agent was asked to pick the work back up",
+  continue: "Asked the agent to pick the work back up",
+};
 
 export function Message({
   item,
@@ -49,11 +58,7 @@ export function Message({
     return (
       <div data-item-id={item.id} className="fade-in flex justify-center">
         <div className="text-muted-foreground rounded-full border px-3 py-1 text-[12px]">
-          {recovered === "restart"
-            ? "Server restarted — the agent was asked to pick the work back up"
-            : recovered === "limit"
-              ? "Usage limit reset — the agent was asked to pick the work back up"
-              : "Asked the agent to pick the work back up"}
+          {RECOVERED_NOTE[recovered]}
         </div>
       </div>
     );

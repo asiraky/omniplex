@@ -1359,3 +1359,24 @@ func TestPlanRecoveryAttempt(t *testing.T) {
 		t.Errorf("past the cap: plan %+v, held %q; want no plan and the note held", plan, held)
 	}
 }
+
+// A restart wakes the thread only for work it killed itself. A subagent a Stop
+// killed before it is news, held for the next prompt, but nothing to restart.
+func TestPlanRestartWakeWakesOnlyForWorkTheRestartKilled(t *testing.T) {
+	stopped := interruptedJob("a", proto.JobAgent, "lint", time.Minute)
+	shell := interruptedJob("s", proto.JobShell, "npm run dev", time.Millisecond)
+	s := planState([]projection.Turn{doneTurn("t1")}, stopped, shell)
+
+	plan, held := planRestartWake(s, planNow, map[string]bool{"s": true})
+	if plan != nil {
+		t.Fatalf("plan = %+v; want no wake for a subagent the restart did not kill", plan)
+	}
+	if !strings.HasPrefix(held, threadRestartIntro) || !strings.Contains(held, "- agent: lint") || !strings.Contains(held, "- shell: npm run dev") {
+		t.Fatalf("held = %q; want the thread restart's note naming both", held)
+	}
+
+	plan, held = planRestartWake(s, planNow, map[string]bool{"a": true, "s": true})
+	if plan == nil || held != "" || plan.rec.Cause != proto.RecoveryThreadRestart {
+		t.Fatalf("plan = %+v, held %q; want a thread restart wake", plan, held)
+	}
+}
