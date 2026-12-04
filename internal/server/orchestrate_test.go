@@ -213,7 +213,8 @@ func newOrchRig(t *testing.T) *orchRig {
 	return newOrchRigOn(t, func(h *orchAdapter) adapter.Adapter { return h })
 }
 
-// newOrchRigOn is newOrchRig on the harness wrap makes of orchAdapter.
+// newOrchRigOn is newOrchRig with its threads on wrap(orchAdapter), a
+// harness built around the rig's fake one.
 func newOrchRigOn(t *testing.T, wrap func(*orchAdapter) adapter.Adapter) *orchRig {
 	t.Helper()
 	prev := wakeWindow

@@ -144,7 +144,8 @@ func (a *Actor) steer(st adapter.Steerer, queueID string, in adapter.PromptInput
 			reply <- cmdResult{err: err}
 			return
 		}
-		reply <- cmdResult{value: PromptResult{QueueID: queueID, Steered: err == nil}}
+		q := a.queuedEntry(queueID)
+		reply <- cmdResult{value: PromptResult{QueueID: queueID, Steered: err == nil, Held: err != nil && q != nil && q.Held}}
 	})
 }
 

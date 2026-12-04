@@ -72,9 +72,11 @@ type Digest struct {
 func (a *Actor) Digest(ctx context.Context) (Digest, error) {
 	v, err := a.read(ctx, func(s *projection.State) any {
 		d := Digest{Attention: a.Attention(), TurnFailed: a.TurnFailed(), Turns: len(s.Turns)}
-		for _, q := range s.Queued {
-			if !q.Held && !s.HeldByLimit(q) && (a.sess != nil || a.preparing) {
-				d.Queued++
+		if a.sess != nil || a.preparing {
+			for _, q := range s.Queued {
+				if !q.Held && !s.HeldByLimit(q) {
+					d.Queued++
+				}
 			}
 		}
 		if n := len(s.Turns); n > 0 {

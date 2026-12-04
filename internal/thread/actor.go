@@ -1029,6 +1029,9 @@ type PromptResult struct {
 	// into the running turn, or starts a turn with it if that one ends
 	// first (adapter.Steerer). Its QueueID names it until it does.
 	Steered bool
+	// Held is a prompt queued behind ones that wait on a human: it runs
+	// only once someone releases them.
+	Held bool
 }
 
 // Queued reports whether the prompt is waiting rather than running. A
@@ -1868,9 +1871,10 @@ func (a *Actor) handle(c command) (stop bool) {
 			// be the first thing to run once the turn ends, jumping a queue
 			// someone has yet to look at. A steer goes to the running turn,
 			// not the queue.
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding(), CommandID: c.commandID, Origin: c.origin}))
+			held := !steer && a.holding()
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID, Origin: c.origin}))
 			if !steer {
-				c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
+				c.reply <- cmdResult{value: PromptResult{QueueID: queueID, Held: held}}
 				return false
 			}
 			a.steer(st, queueID, adapter.PromptInput{QueueID: queueID, Text: c.prompt, Images: c.images}, c.reply, false)
@@ -1887,7 +1891,7 @@ func (a *Actor) handle(c command) (stop bool) {
 				a.sendFirst, held = queueID, false
 			}
 			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID, Origin: c.origin}))
-			c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
+			c.reply <- cmdResult{value: PromptResult{QueueID: queueID, Held: held}}
 			return false
 		}
 		if a.sess == nil {

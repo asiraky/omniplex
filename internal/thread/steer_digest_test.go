@@ -136,7 +136,7 @@ func TestHeldPromptIsNotCountedAsQueued(t *testing.T) {
 		}
 
 		res, err := r.actor.Prompt(ctx, "steer me", nil, proto.OriginHuman)
-		if err != nil || !res.Steered {
+		if err != nil || !res.Steered || res.Held {
 			t.Fatalf("prompt mid-turn past the hold = %+v, %v; want steered", res, err)
 		}
 		nextInput(t, r.fa.thread())
@@ -149,11 +149,22 @@ func TestHeldPromptIsNotCountedAsQueued(t *testing.T) {
 		r := restartWithQueue(t, &fakeAdapter{steer: true, steerRefuse: errors.New("pipe closed")})
 		ctx := context.Background()
 		res, err := r.actor.Prompt(ctx, "steer me", nil, proto.OriginHuman)
-		if err != nil || res.Steered || !res.Queued() {
-			t.Fatalf("refused steer = %+v, %v; want queued and not steered", res, err)
+		if err != nil || res.Steered || !res.Held {
+			t.Fatalf("refused steer = %+v, %v; want held behind the restart's prompt, not steered", res, err)
 		}
 		if s, _ := r.actor.State(ctx); len(s.Queued) != 2 {
 			t.Fatalf("queue = %+v, want the held prompt and the refused steer", s.Queued)
+		}
+		if n := digestQueued(t, r.actor); n != 0 {
+			t.Fatalf("digest queued with both held = %d, want 0", n)
+		}
+	})
+
+	t.Run("queued behind a restart hold", func(t *testing.T) {
+		r := restartWithQueue(t, &fakeAdapter{})
+		res, err := r.actor.Prompt(context.Background(), "later", nil, proto.OriginHuman)
+		if err != nil || !res.Held {
+			t.Fatalf("prompt behind the hold = %+v, %v; want held", res, err)
 		}
 		if n := digestQueued(t, r.actor); n != 0 {
 			t.Fatalf("digest queued with both held = %d, want 0", n)

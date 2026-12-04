@@ -802,15 +802,21 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 	// one when the harness took it mid-turn, else the next. A thread still
 	// owing the caller an earlier result keeps owing that one too (owe).
 	since, how := before.Turns, "started a turn"
+	then := "You will be woken with its result when it finishes"
 	switch {
 	case res.Steered:
 		since, how = pendingTurn(before), "steered into its running turn (or run next, if that turn ends before it reads it)"
+	case res.Held:
+		// The thread does not run it on its own, so the wake comes when the
+		// running turn ends, without it.
+		how = "held behind prompts waiting on the user, so it runs only once they release them"
+		then = "You will be woken when its running turn ends, with that turn's result and not this message's"
 	case res.Queued():
 		how = "queued behind its running turn"
 	}
 	s.orch.owe(meta.ID, t.id, since)
 	s.mgr.NotifyThread(meta.ID)
-	return fmt.Sprintf("Sent to %s: %s. You will be woken with its result when it finishes; do not poll it.", meta.ID, how), nil
+	return fmt.Sprintf("Sent to %s: %s. %s; do not poll it.", meta.ID, how, then), nil
 }
 
 func (s *Server) threadInterrupt(ctx context.Context, t toolThread, body []byte) (string, error) {
