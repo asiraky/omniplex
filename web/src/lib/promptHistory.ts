@@ -3,8 +3,9 @@ import type { Item, Turn } from "~/protocol";
 /**
  * The prompts the user sent in this thread, oldest first, for ArrowUp recall
  * and the composer's recent-prompts menu. A subagent's messages carry a
- * parentId and were never typed by the user, so they are left out, as is the
- * prompt the server writes to pick up a recovered turn. Sending the same prompt
+ * parentId and were never typed by the user, so they are left out, as are the
+ * prompt the server writes to pick up a recovered turn and anything else
+ * Omniplex sent (a delegated thread's result, a schedule, a parent's brief). Sending the same prompt
  * twice in a row is kept once, as a shell does, so ArrowUp never lands on what
  * looks like the same entry again.
  */
@@ -12,7 +13,7 @@ export function promptHistory(items: readonly Item[], turns: readonly Turn[]): s
   const recovered = new Set(turns.filter((turn) => turn.recovery).map((turn) => turn.id));
   const out: string[] = [];
   for (const item of items) {
-    if (item.kind !== "message" || item.role !== "user" || item.parentId) continue;
+    if (item.kind !== "message" || item.role !== "user" || item.parentId || item.origin) continue;
     if (item.turnId !== undefined && recovered.has(item.turnId)) continue;
     const text = item.text?.trim();
     if (!text || out[out.length - 1] === text) continue;

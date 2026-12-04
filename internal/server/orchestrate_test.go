@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -366,6 +368,112 @@ func TestChildrenFinishingTogetherWakeTheParentOnce(t *testing.T) {
 			t.Fatalf("wake %q lacks %q", w[0], want)
 		}
 	}
+}
+
+// delegateTitled is delegate with a title, so a wake has one to name.
+func (r *orchRig) delegateTitled(parent, prompt, title string) string {
+	r.t.Helper()
+	text := r.ok(parent, "delegate_task", map[string]any{"prompt": prompt, "title": title})
+	id, _, _ := strings.Cut(strings.TrimPrefix(text, "Started delegated thread "), " ")
+	return id
+}
+
+// state is a thread's projection as the actor holds it.
+func (r *orchRig) state(id string) *projection.State {
+	r.t.Helper()
+	a, err := r.mgr.View(context.Background(), id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	s, err := a.State(context.Background())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+// wakeItems are the prompt items Omniplex woke the thread with.
+func (r *orchRig) wakeItems(id string) []projection.Item {
+	var out []projection.Item
+	for _, it := range r.state(id).Items {
+		if it.Role == "user" && it.Origin == proto.OriginChildResult {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// wantThreads checks a wake's threads against the order its text names them.
+func wantThreads(t *testing.T, got []proto.PromptThread, text string, want ...proto.PromptThread) {
+	t.Helper()
+	slices.SortFunc(want, func(a, b proto.PromptThread) int {
+		return strings.Index(text, a.ID) - strings.Index(text, b.ID)
+	})
+	if !slices.Equal(got, want) {
+		t.Fatalf("wake threads = %+v, want %+v in the order its text gives", got, want)
+	}
+}
+
+// A wake names each thread it reports on, so the transcript can list them
+// without reading its text.
+func TestAWakeNamesEachThreadItReportsOn(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	a := r.delegateTitled(parent, "HOLD a", "Alpha")
+	b := r.delegateTitled(parent, "HOLD b", "Beta")
+
+	r.h.release(t, "HOLD a")
+	r.h.release(t, "HOLD b")
+	eventually(t, "the parent is woken", func() bool { return len(r.wakeItems(parent)) > 0 })
+	w := r.wakeItems(parent)
+	if len(w) != 1 {
+		t.Fatalf("parent woken %d times: %+v", len(w), w)
+	}
+	wantThreads(t, w[0].Threads, w[0].Text,
+		proto.PromptThread{ID: a, Title: "Alpha", Status: "completed"},
+		proto.PromptThread{ID: b, Title: "Beta", Status: "completed"})
+}
+
+// A wake that waits in a busy parent's queue and takes in later news names
+// the threads that news came from too, in its queue entry and in the turn it
+// starts.
+func TestAWakeThatGrowsWhileQueuedNamesEveryThread(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	ctx := context.Background()
+	p, err := r.mgr.Get(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Prompt(ctx, "HOLD parent", nil, proto.OriginHuman); err != nil {
+		t.Fatal(err)
+	}
+	r.running("HOLD parent")
+	a := r.delegateTitled(parent, "HOLD a", "Alpha")
+	b := r.delegateTitled(parent, "HOLD b", "Beta")
+
+	r.h.release(t, "HOLD a")
+	eventually(t, "the wake waits in the parent's queue", func() bool {
+		q := r.state(parent).Queued
+		return len(q) == 1 && len(q[0].Threads) == 1
+	})
+	r.h.release(t, "HOLD b")
+	eventually(t, "the queued wake takes in the second thread", func() bool {
+		q := r.state(parent).Queued
+		return len(q) == 1 && len(q[0].Threads) == 2
+	})
+	alpha := proto.PromptThread{ID: a, Title: "Alpha", Status: "completed"}
+	beta := proto.PromptThread{ID: b, Title: "Beta", Status: "completed"}
+	q := r.state(parent).Queued[0]
+	if q.Origin != proto.OriginChildResult {
+		t.Fatalf("queued wake origin = %q", q.Origin)
+	}
+	wantThreads(t, q.Threads, q.Prompt, alpha, beta)
+
+	r.h.release(t, "HOLD parent")
+	eventually(t, "the wake starts", func() bool { return len(r.wakeItems(parent)) == 1 })
+	w := r.wakeItems(parent)[0]
+	wantThreads(t, w.Threads, w.Text, alpha, beta)
 }
 
 func TestASendIsOwedBackAsAWake(t *testing.T) {
@@ -1213,5 +1321,21 @@ func TestOrchestratorCloseEndsAWindowAndTakesNoMoreWork(t *testing.T) {
 	o.bg.Wait()
 	if ran {
 		t.Fatal("work started after close")
+	}
+}
+
+func TestAWakeListsEachThreadOnceAsItStandsNow(t *testing.T) {
+	got := wakeThreads([]wakeEntry{
+		{id: "a", title: "A", status: "needs answer"},
+		{id: "b", title: "B", status: "completed"},
+		{id: "c", title: "C", status: "failed", gone: true},
+		{id: "a", title: "A", status: "completed"},
+	})
+	want := []proto.PromptThread{
+		{ID: "a", Title: "A", Status: "completed"},
+		{ID: "b", Title: "B", Status: "completed"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("wakeThreads = %+v, want %+v", got, want)
 	}
 }

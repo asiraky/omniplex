@@ -402,7 +402,7 @@ func TestARestartRedeliversAQueuedWakeOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.running("HOLD parent")
-	r.delegate(parent, "quick")
+	child := r.delegate(parent, "quick")
 	eventually(t, "the wake waits in the parent's queue", func() bool {
 		s, err := a.State(ctx)
 		return err == nil && len(s.Queued) == 1 && strings.HasPrefix(s.Queued[0].Prompt, "[Omniplex]")
@@ -412,6 +412,11 @@ func TestARestartRedeliversAQueuedWakeOnce(t *testing.T) {
 	w := r.wokenOnce(parent)
 	if !strings.Contains(w, "done: quick") {
 		t.Fatalf("wake = %q, want the child's result", w)
+	}
+	// Sent again from what the last process kept, it still names the thread.
+	eventually(t, "the wake's prompt is in the transcript", func() bool { return len(r.wakeItems(parent)) == 1 })
+	if th := r.wakeItems(parent)[0].Threads; len(th) != 1 || th[0].ID != child || th[0].Status != "completed" {
+		t.Fatalf("restored wake threads = %+v, want %s", th, child)
 	}
 	prompts := r.h.promptsOf(parent)
 	cont := slices.IndexFunc(prompts, func(p string) bool { return strings.HasPrefix(p, "[omniplex]") })

@@ -34,4 +34,17 @@ describe("transcriptMarkdown", () => {
       "## User\n\nQuestion\n\n## Assistant\n\nAnswer",
     );
   });
+
+  it("leaves out what Omniplex sent but keeps a parent's brief, as the brief", () => {
+    const items: Item[] = [
+      { id: "k", kind: "message", role: "user", origin: "kickoff", text: "Fix the webhook" },
+      { id: "a1", kind: "message", role: "agent", contentKind: "text", text: "Fixed" },
+      { id: "w", kind: "message", role: "user", origin: "child_result", text: "[Omniplex] Delegated threads finished." },
+      { id: "a2", kind: "message", role: "agent", contentKind: "text", text: "Merged" },
+    ];
+
+    expect(transcriptMarkdown(items, [])).toBe(
+      "## Brief\n\nFix the webhook\n\n## Assistant\n\nFixed\n\n## Assistant\n\nMerged",
+    );
+  });
 });

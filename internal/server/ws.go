@@ -625,7 +625,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		}
 		// The thread exists now, so failing the command would have a retry
 		// make a second one. The message is handed back instead.
-		if _, err := actor.PromptWith(ctx, a.Text, nil, proto.DeliveryDefault, proto.OriginHuman, f.CommandID); err != nil {
+		if _, err := actor.PromptWith(ctx, a.Text, nil, proto.DeliveryDefault, proto.OriginHuman, f.CommandID, nil); err != nil {
 			return map[string]any{"threadId": actor.ID, "promptError": err.Error()}, nil
 		}
 		c.srv.mgr.NotifyThread(actor.ID)
@@ -670,7 +670,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 			c.srv.mgr.NotifyThread(a.ThreadID)
 			return map[string]any{"scheduleId": a.ID}, nil
 		}
-		res, err := actor.PromptWith(ctx, a.Text, images, a.Delivery, proto.OriginHuman, f.CommandID)
+		res, err := actor.PromptWith(ctx, a.Text, images, a.Delivery, proto.OriginHuman, f.CommandID, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -733,7 +733,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 			}
 			images = &resolved
 		}
-		if err := actor.EditQueuedPrompt(ctx, a.QueueID, a.Text, images); err != nil {
+		if err := actor.EditQueuedPrompt(ctx, a.QueueID, a.Text, images, nil); err != nil {
 			return nil, err
 		}
 		return map[string]any{"status": "edited"}, nil

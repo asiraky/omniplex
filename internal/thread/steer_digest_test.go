@@ -77,7 +77,7 @@ func TestQueuedPromptIsNotSteered(t *testing.T) {
 				t.Fatal(err)
 			}
 			nextInput(t, fa.thread())
-			res, err := actor.PromptWith(ctx, "later", nil, tc.delivery, proto.OriginHuman, "")
+			res, err := actor.PromptWith(ctx, "later", nil, tc.delivery, proto.OriginHuman, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
