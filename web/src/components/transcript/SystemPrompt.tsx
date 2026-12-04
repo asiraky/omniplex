@@ -7,7 +7,6 @@ import {
   CornerLeftUpIcon,
   MessagesSquareIcon,
   RotateCwIcon,
-  type LucideIcon,
 } from "lucide-react";
 import { useContext, useMemo, useRef, type ReactNode } from "react";
 
@@ -209,6 +208,12 @@ export function KickoffMessage({ item, threadId }: { item: Item; threadId: strin
   ) : (
     "Sent automatically"
   );
+  const label = (
+    <>
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">{words}</span>
+    </>
+  );
   const from: ReactNode =
     parent && openThread ? (
       <button
@@ -217,14 +222,10 @@ export function KickoffMessage({ item, threadId }: { item: Item; threadId: strin
         aria-label={`Open thread ${parentTitle}`}
         className="hover:text-foreground focus-visible:ring-ring flex min-h-6 max-w-full min-w-0 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 pointer-coarse:min-h-9"
       >
-        <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{words}</span>
+        {label}
       </button>
     ) : (
-      <span className="flex min-h-6 min-w-0 items-center gap-1">
-        <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{words}</span>
-      </span>
+      <span className="flex min-h-6 min-w-0 items-center gap-1">{label}</span>
     );
 
   return (

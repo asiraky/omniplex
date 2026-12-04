@@ -62,6 +62,14 @@ describe("a prompt Omniplex sent", () => {
     expect(bubble()).toBeNull();
   });
 
+  it("shows a scheduled prompt's pictures with its words once opened", () => {
+    mount(prompt({ origin: "scheduled", text: "check this", images: [{ id: "img1", mediaType: "image/png" }] }));
+    expect(screen.queryByAltText("Attachment")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Scheduled prompt" }));
+    expect(screen.getByAltText("Attachment")).toBeTruthy();
+    expect(screen.getByText("check this")).toBeTruthy();
+  });
+
   it("still draws a human's prompt as their bubble", () => {
     const { bubble } = mount(prompt({ text: "fix the build" }));
     expect(bubble()).not.toBeNull();
@@ -108,14 +116,6 @@ describe("a delegated thread's result", () => {
     expect(open).toHaveBeenLastCalledWith("c2");
     fireEvent.click(screen.getByRole("button", { name: "Open thread #788 Flaky test" }));
     expect(open).toHaveBeenLastCalledWith("c3");
-  });
-
-  it("shows a scheduled prompt's pictures with its words once opened", () => {
-    mount(prompt({ origin: "scheduled", text: "check this", images: [{ id: "img1", mediaType: "image/png" }] }));
-    expect(screen.queryByAltText("Attachment")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Scheduled prompt" }));
-    expect(screen.getByAltText("Attachment")).toBeTruthy();
-    expect(screen.getByText("check this")).toBeTruthy();
   });
 
   it("opens a wake's full report on a tap, keeping its thread lines", () => {
