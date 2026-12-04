@@ -1025,9 +1025,14 @@ func (a *Actor) call(ctx context.Context, c command) (any, error) {
 type PromptResult struct {
 	TurnID  string
 	QueueID string
+	// Steered is a prompt sent mid-turn that the harness took: it reads it
+	// into the running turn, or starts a turn with it if that one ends
+	// first (adapter.Steerer). Its QueueID names it until it does.
+	Steered bool
 }
 
-// Queued reports whether the prompt is waiting rather than running.
+// Queued reports whether the prompt is waiting rather than running. A
+// steered prompt is queued until the harness reads it.
 func (r PromptResult) Queued() bool { return r.QueueID != "" }
 
 // Prompt starts a turn, or queues one if a turn is already running: the

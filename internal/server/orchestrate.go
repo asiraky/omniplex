@@ -564,16 +564,19 @@ func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error
 }
 
 // finished is what became of a thread whose work is over for now, judged
-// by its turns from index since on: completed, failed or stopped. ok is
-// false while it is still at work, waiting on someone, or yet to start.
-func finished(att string, d thread.Digest, since int) (status string, ok bool) {
+// by its latest turn: completed, failed or stopped. ok is false while it is
+// still at work, waiting on someone, yet to start, or holding a prompt that
+// will still run. An idle thread with nothing left to run is finished
+// whatever turn its result was owed from: a prompt the harness read into
+// the turn already running never gets a turn of its own.
+func finished(att string, d thread.Digest) (status string, ok bool) {
 	switch att {
 	case projection.AttentionClosed:
 		return "stopped", true
 	case projection.AttentionFailed:
 		return "failed", true
 	case projection.AttentionNeedsPrompt:
-		if d.Last == nil || !d.Last.Done || d.Last.Index < since {
+		if d.Last == nil || !d.Last.Done || d.Queued > 0 {
 			return "", false
 		}
 		switch {
@@ -590,7 +593,7 @@ func finished(att string, d thread.Digest, since int) (status string, ok bool) {
 // result is what became of a thread whose result is in: finished, and not
 // still collecting what it delegated.
 func (s *Server) result(l look) (status string, ok bool) {
-	st, ok := finished(l.att, l.d, s.orch.since(l.meta.ID))
+	st, ok := finished(l.att, l.d)
 	return st, ok && !s.orch.busy(l.meta.ID)
 }
 
@@ -608,7 +611,7 @@ func statusWord(att string, d thread.Digest) string {
 	case projection.AttentionWorking, projection.AttentionBackground:
 		return "working"
 	}
-	if st, ok := finished(att, d, 0); ok {
+	if st, ok := finished(att, d); ok {
 		if st == "completed" {
 			return "done"
 		}
@@ -784,13 +787,14 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 		return "", err
 	}
 	// The result is owed from the turn this prompt lands in: the running
-	// one when it steered in, else the next.
+	// one when the harness took it mid-turn, else the next. A thread still
+	// owing the caller an earlier result keeps owing that one too (owe).
 	since, how := before.Turns, "started a turn"
 	switch {
+	case res.Steered:
+		since, how = pendingTurn(before), "steered into its running turn"
 	case res.Queued():
 		how = "queued behind its running turn"
-	case before.Last != nil && !before.Last.Done && res.TurnID == before.Last.ID:
-		since, how = before.Last.Index, "steered into its running turn"
 	}
 	s.orch.owe(meta.ID, t.id, since)
 	s.mgr.NotifyThread(meta.ID)
@@ -1079,11 +1083,14 @@ func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout
 		fmt.Fprintf(&b, "Thread %s %q: %s", w.l.meta.ID, w.l.title(), w.status)
 		switch {
 		case w.done:
-			s.orch.delivered(w.l.meta.ID)
 			reply := ""
 			if w.l.d.Last != nil {
 				reply = w.l.d.Last.Reply
+				if since, ok := s.orch.owedTo(w.l.meta.ID, t.id); ok {
+					reply = s.owedReply(ctx, w.l.meta.ID, since, *w.l.d.Last, reply)
+				}
 			}
+			s.orch.delivered(w.l.meta.ID)
 			if w.l.d.Last != nil && w.l.d.Last.Error != "" {
 				fmt.Fprintf(&b, " (%s)", w.l.d.Last.Error)
 			}
@@ -1224,6 +1231,47 @@ func inline(id, reply string, budget *int) string {
 		return out
 	}
 	return "… use thread_read with id " + id + " to read the result."
+}
+
+// owedReply is what a finished thread tells the thread its result is owed
+// to: what every turn from since on said, so a turn that ended with a
+// prompt queued behind it is not lost to the one after. lastText is how
+// the caller puts the latest turn; on its own when since reaches it.
+func (s *Server) owedReply(ctx context.Context, id string, since int, last thread.TurnDigest, lastText string) string {
+	if since >= last.Index {
+		return lastText
+	}
+	a, ok := s.mgr.Peek(id)
+	if !ok {
+		var err error
+		if a, err = s.mgr.View(ctx, id); err != nil {
+			return lastText
+		}
+	}
+	turns, _, err := a.Transcript(ctx, max(since, 0), 0)
+	if err != nil {
+		return lastText
+	}
+	var parts []string
+	for _, t := range turns {
+		if t.Index >= last.Index {
+			break
+		}
+		parts = append(parts, fmt.Sprintf("Turn %d:\n%s", t.Index+1, cmp.Or(turnText(t), "(no reply)")))
+	}
+	if len(parts) == 0 {
+		return lastText
+	}
+	parts = append(parts, fmt.Sprintf("Turn %d:\n%s", last.Index+1, cmp.Or(lastText, "(no reply)")))
+	return strings.Join(parts, "\n\n")
+}
+
+// turnText is a turn's reply with the error it ended in, if any.
+func turnText(t thread.TurnDigest) string {
+	if t.Error == "" {
+		return t.Reply
+	}
+	return strings.TrimSpace(t.Reply + "\n(error: " + t.Error + ")")
 }
 
 // ---- thread_pending ----
@@ -1797,9 +1845,14 @@ func (o *orchestrator) poke() {
 	}
 }
 
-// owe records that parent is owed child's result from turn since on.
+// owe records that parent is owed child's result from turn since on. A child
+// already owing parent keeps the earlier turn: a send while a result is
+// still owed adds to that result, never skips past it.
 func (o *orchestrator) owe(child, parent string, since int) {
 	o.mu.Lock()
+	if w, ok := o.owed[child]; ok && w.parent == parent {
+		since = min(since, w.since)
+	}
 	o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 	delete(o.abandoned, child)
 	o.persistOwed(child)
@@ -1955,10 +2008,16 @@ func (o *orchestrator) awaitingNow() map[string]int {
 	return maps.Clone(o.awaiting)
 }
 
-func (o *orchestrator) since(child string) int {
+// owedTo is the turn child's result is owed to parent from, and whether it
+// is owed to parent at all.
+func (o *orchestrator) owedTo(child, parent string) (since int, ok bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.owed[child].since
+	w, ok := o.owed[child]
+	if !ok || w.parent != parent || o.abandoned[child] {
+		return 0, false
+	}
+	return w.since, true
 }
 
 // hold turns parent's wait on ids on or off. A wait owes its threads to the
@@ -2065,17 +2124,14 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			d, _ = a.Digest(ctx)
 		}
 		title := cmp.Or(meta.Title, "untitled")
-		if st, ok := finished(att, d, c.since); ok {
+		if st, ok := finished(att, d); ok {
 			if o.busy(c.child) {
 				// It waits on what it delegated: its answer comes after.
 				continue
 			}
 			reply := ""
 			if d.Last != nil {
-				reply = d.Last.Reply
-				if d.Last.Error != "" {
-					reply = strings.TrimSpace(reply + "\n(error: " + d.Last.Error + ")")
-				}
+				reply = o.s.owedReply(ctx, c.child, c.since, *d.Last, turnText(*d.Last))
 			}
 			// Taken off owed and put in the parent's batch in one step, so
 			// the parent is never seen with neither.
