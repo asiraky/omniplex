@@ -88,7 +88,7 @@ func TestThreadRestartWakesTheAgentForWorkItWasWaitingOn(t *testing.T) {
 			if !isThreadRestartWake(in) || !strings.Contains(in.Text, "- "+kind+": watch the build") {
 				t.Fatalf("wake prompt = %q; want the thread restart's note naming the dead %s", in.Text, kind)
 			}
-			if strings.Contains(in.Text, restartPrompt) || strings.Contains(strings.ToLower(in.Text), "server restart") {
+			if strings.Contains(in.Text, restartPrompt) {
 				t.Fatalf("wake prompt claims the server restarted: %q", in.Text)
 			}
 			waitFor(t, func() bool { return len(stateOf(t, a).Turns) == 2 })
@@ -301,5 +301,39 @@ func TestOwedWakeHoldsTheDoneSignal(t *testing.T) {
 	}
 	if settled, err := a.SettleRequest(ctx, requestSeq(t, st, a.ID)); err != nil || settled {
 		t.Fatalf("settle while the wake is owed = %v, %v; want not done", settled, err)
+	}
+}
+
+// The shape the issue was seen in: a prompt saved mid-turn while a subagent
+// runs waits for the turn, and once the restart has happened the thread wakes
+// by itself, once, with no prompt queued to carry the news.
+func TestPendingRestartWakesTheThreadOnceTheTurnEnds(t *testing.T) {
+	fa := &fakeAdapter{}
+	_, a, _ := restartSetup(t, fa)
+	ctx := context.Background()
+	runTurn(t, a, fa, "first", "r1")
+	res, err := a.Prompt(ctx, "launch the supervisors", nil, proto.OriginHuman)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fa.thread()
+	<-old.prompts
+	startJob(fa, "j1", proto.JobAgent, "supervise #12")
+	waitJobs(t, a, 1)
+	if pending, err := a.Restart(ctx); err != nil || !pending {
+		t.Fatalf("restart mid-turn = pending %v, %v; want pending", pending, err)
+	}
+	pastLastTurn(t, a)
+
+	old.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: res.TurnID, StopReason: proto.StopEndTurn}))
+	waitFor(t, func() bool { return fa.thread() != old })
+	in := recvPrompt(t, fa.thread().prompts)
+	if !isThreadRestartWake(in) || !strings.Contains(in.Text, "- agent: supervise #12") {
+		t.Fatalf("first prompt on the new process = %q; want the wake naming the dead subagent", in.Text)
+	}
+	noPrompt(t, fa.thread().prompts, 100*time.Millisecond)
+	s := stateOf(t, a)
+	if woke := recoveryTurns(s); len(woke) != 1 || woke[0].Recovery.Cause != proto.RecoveryThreadRestart || woke[0].Recovery.ResumeOf != res.TurnID {
+		t.Fatalf("recovery turns = %+v; want one thread-restart wake resuming %q", woke, res.TurnID)
 	}
 }

@@ -1498,9 +1498,9 @@ func (a *Actor) handle(c command) (stop bool) {
 		// means it has moved on, and the next look judges it afresh. A
 		// usage-limit continuation still to go out is the request's work
 		// carrying on, not finished: the done waits for it, as it does for
-		// the wake a restart owes the thread. So does a job
-		// started since the server's RequestHold read, which the list
-		// change it makes brings back to judge.
+		// the wake a restart owes the thread. So does a job started since
+		// the server's RequestHold read, which the list change it makes
+		// brings back to judge.
 		owed := a.state.Owed() && a.state.RequestSeq == c.request &&
 			a.turnActive == "" && len(a.state.Queued) == 0 && !a.limitArmed() && !a.jobsHold() &&
 			a.owedPhase() == ""

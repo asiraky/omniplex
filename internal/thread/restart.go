@@ -190,9 +190,10 @@ func (a *Actor) restart(ctx context.Context) error {
 	a.restarting = false
 	if err != nil {
 		if !fresh {
-			// No process to wake: the agent hears what died with its next
-			// prompt, which starts one.
-			a.holdRestartNote(nil)
+			// No process to wake, and none replaced: the agent hears what
+			// died with its next prompt, which starts one, in the words a
+			// process going away gets.
+			a.holdRestartNote(owedNote(a.state))
 		}
 		a.noteRestart(err)
 		return err
@@ -232,7 +233,7 @@ func (a *Actor) planRestartWake() {
 		plan, held = nil, plan.note
 	}
 	if plan == nil {
-		a.holdRestartNote(&held)
+		a.holdRestartNote(held)
 		return
 	}
 	prev := a.wantedPhase()
@@ -244,17 +245,9 @@ func (a *Actor) planRestartWake() {
 // holdRestartNote holds the news of work a restart killed for the next prompt.
 // The list is worked out again from the log, which also holds anything an
 // earlier note was keeping, so it replaces that note rather than repeating it.
-// held is the list when the caller already has it.
-func (a *Actor) holdRestartNote(held *string) {
-	if held == nil {
-		plan, note := planRestartWake(a.state, proto.NowMillis())
-		if plan != nil {
-			note = plan.note
-		}
-		held = &note
-	}
-	if *held != "" {
-		a.heldNote = *held
+func (a *Actor) holdRestartNote(note string) {
+	if note != "" {
+		a.heldNote = note
 	}
 }
 
