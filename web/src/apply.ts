@@ -696,7 +696,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
     case "prompt.scheduled": {
       const old = s.scheduledPrompts?.find((q) => q.id === p.id);
       const next = { ...s, scheduledPrompts: [...(s.scheduledPrompts ?? []).filter(q => q.id !== p.id), p] };
-      // A firing the server was down for gets one line in the thread, in the
+      // A missed firing gets one line in the thread, in the
       // schedule's own words. It is new when its due time is: edits and later
       // records keep lastFiredAt. Mirrors internal/projection/state.go.
       const missed = !p.kind && p.lastOutcome === "missed" &&
