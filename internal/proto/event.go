@@ -1132,7 +1132,47 @@ type ScheduledPrompt struct {
 	// Kind is empty for a prompt a human scheduled. ScheduleLimit marks the
 	// continuation the server arms when a turn stops at a usage limit.
 	Kind string `json:"kind,omitempty"`
+	// Title is shown in lists; a target-new run is titled "<title> · <date>".
+	Title string `json:"title,omitempty"`
+	// Cron is a 5-field expression read in TimeZone; "" is a one-off. A
+	// repeating schedule is pending (DueAt is its next firing), ready or
+	// cancelled, never sent or missed: Last* say how its firings went.
+	Cron string `json:"cron,omitempty"`
+	// Target is where a firing goes: "" or ScheduleTargetThis sends the
+	// prompt into this thread, ScheduleTargetNew starts a delegated thread.
+	Target string `json:"target,omitempty"`
+	// Run is what each target-new run starts with.
+	Run *ScheduleRun `json:"run,omitempty"`
+	// By is ScheduleByAgent when an agent made it with the tool; "" a human.
+	By string `json:"by,omitempty"`
+	// LastFiredAt is the due time of the last firing, whatever came of it.
+	LastFiredAt int64 `json:"lastFiredAt,omitempty"`
+	// LastOutcome: sent | started | skipped | missed | failed. Error has the
+	// reason for missed and failed.
+	LastOutcome string `json:"lastOutcome,omitempty"`
+	// LastThreadID is the last target-new run's thread.
+	LastThreadID string `json:"lastThreadId,omitempty"`
+	// Runs are target-new run threads not yet closed, oldest first.
+	Runs []string `json:"runs,omitempty"`
+}
+
+// ScheduleRun is how a target-new firing's run starts, as delegate_task
+// takes it.
+type ScheduleRun struct {
+	Harness   string `json:"harness,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Workspace string `json:"workspace,omitempty"` // worktree | shared | "" as delegate_task
+	Branch    string `json:"branch,omitempty"`
+	Base      string `json:"base,omitempty"`
 }
 
 // ScheduleLimit is the ScheduledPrompt.Kind of a usage-limit continuation.
 const ScheduleLimit = "limit"
+
+const (
+	ScheduleTargetThis = "this"
+	ScheduleTargetNew  = "new"
+	ScheduleByAgent    = "agent"
+)
