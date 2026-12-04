@@ -191,6 +191,9 @@ func New(o Options) *Server {
 	s.orch = newOrchestrator(s)
 	if s.mgr != nil {
 		s.mgr.SetCardLive(s.cards.live)
+		// Before the manager's scheduler starts, so a firing due at boot
+		// can start its run.
+		s.mgr.SetScheduleRunner(scheduleRunner{s})
 		s.orch.start()
 	}
 	if o.BoxDir != "" {

@@ -257,6 +257,7 @@ type Actor struct {
 
 type command struct {
 	schedule     *proto.ScheduledPrompt
+	scheduleRun  *ScheduleRunUpdate // schedule_run: a target-new firing's outcome
 	now          int64
 	kind         string
 	prompt       string
@@ -1464,8 +1465,9 @@ func (a *Actor) handle(c command) (stop bool) {
 	}
 
 	switch c.kind {
-	case "schedule_prompt", "cancel_schedule", "send_schedule", "schedule_tick":
-		c.reply <- cmdResult{err: a.handleSchedule(c)}
+	case "schedule_prompt", "cancel_schedule", "send_schedule", "schedule_tick", "schedule_run":
+		v, err := a.handleSchedule(c)
+		c.reply <- cmdResult{value: v, err: err}
 	case "state":
 		c.reply <- cmdResult{value: a.state.Clone()}
 	case cmdAckWork:

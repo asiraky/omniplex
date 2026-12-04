@@ -158,3 +158,14 @@ describe("NoticeCard agent start", () => {
     expect(screen.queryByRole("button", { name: "Inspect" })).toBeNull();
   });
 });
+
+describe("NoticeCard missed schedule", () => {
+  it("reads as the server's warning, not a compaction", () => {
+    const { container } = render(
+      <NoticeCard
+        item={notice({ id: "schedule:9", noticeKind: "schedule", level: "warning", text: "Missed the 9:00 firing of Backlog watch." })}
+      />,
+    );
+    expect(container.textContent).toBe("Warning: Missed the 9:00 firing of Backlog watch.");
+  });
+});

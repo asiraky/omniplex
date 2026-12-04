@@ -22,7 +22,10 @@ func updateScheduleIndex(ctx context.Context, tx *sql.Tx, threadID string, em pr
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE scheduled_prompts SET status='sent' WHERE thread_id=? AND schedule_id=?`, threadID, p.QueueID)
+		// Only a ready schedule is sent by its turn starting: a one-off is
+		// always ready when its turn starts. A repeating one has already
+		// moved on to its next firing, pending, and stays due then.
+		_, err := tx.ExecContext(ctx, `UPDATE scheduled_prompts SET status='sent' WHERE thread_id=? AND schedule_id=? AND status='ready'`, threadID, p.QueueID)
 		return err
 	case proto.ThreadClosed:
 		_, err := tx.ExecContext(ctx, `DELETE FROM scheduled_prompts WHERE thread_id=?`, threadID)

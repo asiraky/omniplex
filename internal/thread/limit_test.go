@@ -392,7 +392,7 @@ func TestHandSendBehindASettingsChangeGoesAheadOfASchedule(t *testing.T) {
 		t.Fatalf("send during SetMode = %+v, %v; want it queued", res, err)
 	}
 	p := scheduleInput("mine")
-	if err := a.Schedule(ctx, p); err != nil {
+	if _, err := a.Schedule(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.scheduleTick(ctx, p.DueAt); err != nil {
@@ -490,7 +490,7 @@ func TestHumanScheduleWaitsWhileAContinuationIsArmed(t *testing.T) {
 		th := fa.thread()
 		turn := hitLimit(t, a, th, time.Now().Add(time.Hour).UnixMilli(), queue)
 		p := scheduleInput("mine")
-		if err := a.Schedule(ctx, p); err != nil {
+		if _, err := a.Schedule(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 		if err := a.scheduleTick(ctx, p.DueAt); err != nil {
@@ -518,7 +518,7 @@ func TestHumanScheduleJumpsAHeldQueueWithNoContinuation(t *testing.T) {
 	th := fa.thread()
 	hitLimit(t, a, th, 0, "after")
 	p := scheduleInput("mine")
-	if err := a.Schedule(ctx, p); err != nil {
+	if _, err := a.Schedule(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.scheduleTick(ctx, p.DueAt); err != nil {

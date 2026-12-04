@@ -60,7 +60,7 @@ func TestAssistantChatRunsOnTheAssistantPrompt(t *testing.T) {
 	fa.mu.Lock()
 	o := fa.opts[len(fa.opts)-1]
 	fa.mu.Unlock()
-	if o.Instructions != "Answer like a pirate." || o.Ephemeral {
+	if o.Instructions != "Answer like a pirate.\n\n"+scheduleInstruction || o.Ephemeral {
 		t.Fatalf("instructions %q ephemeral %v; want the assistant prompt, kept", o.Instructions, o.Ephemeral)
 	}
 }

@@ -121,6 +121,12 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 		text, err = s.taskStatus(ctx, t, body)
 	case "thread_pending":
 		text, err = s.threadPending(ctx, t, body)
+	case "schedule":
+		text, err = s.scheduleTool(ctx, t, body)
+	case "schedule_list":
+		text, err = s.scheduleList(ctx, t)
+	case "schedule_cancel":
+		text, err = s.scheduleCancel(ctx, t, body)
 	case "list_mcp_servers":
 		text, err = s.listMCPServers(ctx, t)
 	case "list_skills":

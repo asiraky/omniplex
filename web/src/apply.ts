@@ -608,8 +608,19 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
     }
 
     case "thread.closed":
-      // Nothing keeps a closed thread's extension statuses (state.go).
-      return { ...s, closed: true, phase: "closed", extensionStatuses: [] };
+      // Nothing keeps a closed thread's extension statuses, and its
+      // schedules will never fire (state.go).
+      return {
+        ...s,
+        closed: true,
+        phase: "closed",
+        extensionStatuses: [],
+        scheduledPrompts: s.scheduledPrompts?.map((q) =>
+          q.status === "pending" || q.status === "ready"
+            ? { ...q, status: "cancelled", revision: q.revision + 1 }
+            : q,
+        ),
+      };
 
     case "workspace.requested":
       return { ...s, phase: "provisioning", workspace: { phase: "provisioning", projectId: p.projectId, projectRoot: p.projectRoot, mode: p.mode, branch: p.branch, baseRef: p.baseRef, startedAt: ev.timestamp } };
@@ -652,8 +663,17 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
         // names the thread.
         title: marked.title || (p.recovery ? "" : prompt.slice(0, 60) || imageTitle(images?.length ?? 0)),
         turns: [...marked.turns, { id: p.turnId, prompt, images, done: false, recovery: p.recovery, startedAt: ev.timestamp }],
-        // Starting is what takes a prompt out of the queue.
-        scheduledPrompts: (marked.scheduledPrompts ?? []).map(q => q.id === p.queueId ? {...q, status: "sent", turnId: p.turnId, revision: q.revision + 1} : q),
+        // Starting is what takes a prompt out of the queue. A repeating
+        // schedule moved on to its next firing before the turn started and
+        // stays pending: the turn is only what a failure is matched by.
+        // Mirrors internal/projection/state.go.
+        scheduledPrompts: (marked.scheduledPrompts ?? []).map((q) =>
+          q.id !== p.queueId
+            ? q
+            : q.cron
+              ? { ...q, turnId: p.turnId }
+              : { ...q, status: "sent", turnId: p.turnId, revision: q.revision + 1 },
+        ),
         queuedPrompts: p.queueId ? (marked.queuedPrompts ?? []).filter((q) => q.queueId !== p.queueId) : marked.queuedPrompts,
         // A harness-initiated turn has no prompt — nobody asked anything —
         // so there is no prompt item to add. A prompt that is nothing but
@@ -673,8 +693,26 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
       };
     }
 
-    case "prompt.scheduled":
-      return { ...s, scheduledPrompts: [...(s.scheduledPrompts ?? []).filter(q => q.id !== p.id), p] };
+    case "prompt.scheduled": {
+      const old = s.scheduledPrompts?.find((q) => q.id === p.id);
+      const next = { ...s, scheduledPrompts: [...(s.scheduledPrompts ?? []).filter(q => q.id !== p.id), p] };
+      // A missed firing gets one line in the thread, in the
+      // schedule's own words. It is new when its due time is: edits and later
+      // records keep lastFiredAt. Mirrors internal/projection/state.go.
+      const missed = !p.kind && p.lastOutcome === "missed" &&
+        (!old || old.lastOutcome !== "missed" || old.lastFiredAt !== p.lastFiredAt);
+      if (!missed) return next;
+      return {
+        ...next,
+        items: upsert(s, `schedule:${ev.seq}`, (it) => {
+          it.kind = "notice";
+          it.receivedAt ??= ev.timestamp;
+          it.noticeKind = "schedule";
+          it.level = "warning";
+          it.text = p.error;
+        }),
+      };
+    }
     case "prompt.queued":
       return {
         ...s,
@@ -758,7 +796,15 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
         ...s,
         ...settled,
         phase: match ? "idle" : s.phase,
-        scheduledPrompts: (s.scheduledPrompts ?? []).map(q => q.turnId === p.turnId && p.stopReason === "error" ? {...q, status: "failed", error: p.error, revision: q.revision + 1} : q),
+        // A failed firing fails a one-off; a repeating schedule records it
+        // and keeps its next firing. Mirrors internal/projection/state.go.
+        scheduledPrompts: (s.scheduledPrompts ?? []).map((q) =>
+          q.turnId !== p.turnId || p.stopReason !== "error"
+            ? q
+            : q.cron
+              ? { ...q, lastOutcome: "failed", error: p.error, revision: q.revision + 1 }
+              : { ...q, status: "failed", error: p.error, revision: q.revision + 1 },
+        ),
         turns: s.turns.map((t) =>
           t.id === p.turnId
             ? {
