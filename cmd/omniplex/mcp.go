@@ -157,7 +157,7 @@ var orchestrationTools = []agentTool{
 	},
 	{
 		name:        "thread_send",
-		description: "Send a message to a thread you delegated: it starts a turn when the thread is idle and waits its turn when it is busy. You are woken with the result.",
+		description: "Send a message to a thread you delegated: it starts a turn when the thread is idle. When it is busy, a harness that takes messages mid-turn reads it into the running turn; others run it as the next turn. You are woken once the thread has finished, with the result.",
 		properties: map[string]any{
 			"id":     str("The delegated thread's id."),
 			"prompt": str("The message."),

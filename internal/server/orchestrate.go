@@ -604,16 +604,19 @@ func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error
 }
 
 // finished is what became of a thread whose work is over for now, judged
-// by its turns from index since on: completed, failed or stopped. ok is
-// false while it is still at work, waiting on someone, or yet to start.
-func finished(att string, d thread.Digest, since int) (status string, ok bool) {
+// by its latest turn: completed, failed or stopped. ok is false while it is
+// still at work, waiting on someone, yet to start, or holding a prompt that
+// will still run. An idle thread with nothing left to run is finished
+// whatever turn its result was owed from: a prompt the harness read into
+// the turn already running never gets a turn of its own.
+func finished(att string, d thread.Digest) (status string, ok bool) {
 	switch att {
 	case projection.AttentionClosed:
 		return "stopped", true
 	case projection.AttentionFailed:
 		return "failed", true
 	case projection.AttentionNeedsPrompt:
-		if d.Last == nil || !d.Last.Done || d.Last.Index < since {
+		if d.Last == nil || !d.Last.Done || d.Queued > 0 {
 			return "", false
 		}
 		switch {
@@ -630,7 +633,7 @@ func finished(att string, d thread.Digest, since int) (status string, ok bool) {
 // result is what became of a thread whose result is in: finished, and not
 // still collecting what it delegated.
 func (s *Server) result(l look) (status string, ok bool) {
-	st, ok := finished(l.att, l.d, s.orch.since(l.meta.ID))
+	st, ok := finished(l.att, l.d)
 	return st, ok && !s.orch.busy(l.meta.ID)
 }
 
@@ -648,7 +651,11 @@ func statusWord(att string, d thread.Digest) string {
 	case projection.AttentionWorking, projection.AttentionBackground:
 		return "working"
 	}
-	if st, ok := finished(att, d, 0); ok {
+	if d.Queued > 0 {
+		// Idle only until the harness runs what it was sent.
+		return "working"
+	}
+	if st, ok := finished(att, d); ok {
 		if st == "completed" {
 			return "done"
 		}
@@ -749,8 +756,10 @@ func (s *Server) threadRead(ctx context.Context, t toolThread, body []byte) (str
 	default:
 		fmt.Fprintf(&b, "\nThat is the end. Pass since %d to read only what comes after.", next)
 	}
-	// Reading the end of a finished delegated thread is its result delivered.
-	if desc && next >= l.d.Turns && len(turns) > 0 {
+	// Reading the end of a finished delegated thread is its result
+	// delivered, when the read took in every turn the result is owed from.
+	from, owedHere := s.orch.owedTo(meta.ID, t.id)
+	if desc && next >= l.d.Turns && len(turns) > 0 && (!owedHere || since <= from) {
 		if _, done := s.result(l); done {
 			s.orch.delivered(meta.ID)
 		}
@@ -785,9 +794,15 @@ func (s *Server) taskStatus(ctx context.Context, t toolThread, body []byte) (str
 		reply := l.d.Last.Reply
 		cut := utf8.RuneCountInString(reply) > statusReply
 		fmt.Fprintf(&b, "\n\nLast reply (%s):\n%s", st, cmp.Or(thread.KeepTail(reply, statusReply), "(no reply)"))
-		if cut {
+		// A result owed from an earlier turn is more than this reply: it is
+		// still owed until a wake or a read delivers the rest.
+		from, owedHere := s.orch.owedTo(meta.ID, t.id)
+		switch {
+		case owedHere && from < l.d.Last.Index:
+			fmt.Fprintf(&b, "\n\nIts result starts at turn %d; thread_read with id %s and since %d has all of it.", from, meta.ID, from)
+		case cut:
 			fmt.Fprintf(&b, "\n\nThat is its end; thread_read with id %s has all of it.", meta.ID)
-		} else {
+		default:
 			s.orch.delivered(meta.ID)
 		}
 	}
@@ -824,17 +839,24 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 		return "", err
 	}
 	// The result is owed from the turn this prompt lands in: the running
-	// one when it steered in, else the next.
+	// one when the harness took it mid-turn, else the next. A thread still
+	// owing the caller an earlier result keeps owing that one too (owe).
 	since, how := before.Turns, "started a turn"
+	then := "You will be woken with its result when it finishes"
 	switch {
+	case res.Steered:
+		since, how = pendingTurn(before), "steered into its running turn (or run next, if that turn ends before it reads it)"
+	case res.Held:
+		// The thread does not run it on its own, so the wake comes when the
+		// running turn ends, without it.
+		how = "held behind prompts waiting on the user, so it runs only once they release them"
+		then = "You will be woken when its running turn ends, with that turn's result and not this message's"
 	case res.Queued():
 		how = "queued behind its running turn"
-	case before.Last != nil && !before.Last.Done && res.TurnID == before.Last.ID:
-		since, how = before.Last.Index, "steered into its running turn"
 	}
 	s.orch.owe(meta.ID, t.id, since)
 	s.mgr.NotifyThread(meta.ID)
-	return fmt.Sprintf("Sent to %s: %s. You will be woken with its result when it finishes; do not poll it.", meta.ID, how), nil
+	return fmt.Sprintf("Sent to %s: %s. %s; do not poll it.", meta.ID, how, then), nil
 }
 
 func (s *Server) threadInterrupt(ctx context.Context, t toolThread, body []byte) (string, error) {
@@ -1119,11 +1141,14 @@ func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout
 		fmt.Fprintf(&b, "Thread %s %q: %s", w.l.meta.ID, w.l.title(), w.status)
 		switch {
 		case w.done:
-			s.orch.delivered(w.l.meta.ID)
 			reply := ""
 			if w.l.d.Last != nil {
 				reply = w.l.d.Last.Reply
+				if since, ok := s.orch.owedTo(w.l.meta.ID, t.id); ok {
+					reply = s.owedReply(ctx, w.l.meta.ID, since, *w.l.d.Last, reply)
+				}
 			}
+			s.orch.delivered(w.l.meta.ID)
 			if w.l.d.Last != nil && w.l.d.Last.Error != "" {
 				fmt.Fprintf(&b, " (%s)", w.l.d.Last.Error)
 			}
@@ -1264,6 +1289,49 @@ func inline(id, reply string, budget *int) string {
 		return out
 	}
 	return "… use thread_read with id " + id + " to read the result."
+}
+
+// owedReply is what a finished thread tells the thread its result is owed
+// to: what every turn from since on said, so a turn that ended with a
+// prompt queued behind it is not lost to the one after. Earlier turns carry
+// their errors in the text; lastText is the latest turn as the caller puts
+// it, as thread_wait states that turn's error in its header instead. On its
+// own when since reaches the latest turn.
+func (s *Server) owedReply(ctx context.Context, id string, since int, last thread.TurnDigest, lastText string) string {
+	if since >= last.Index {
+		return lastText
+	}
+	a, ok := s.mgr.Peek(id)
+	if !ok {
+		var err error
+		if a, err = s.mgr.View(ctx, id); err != nil {
+			return lastText
+		}
+	}
+	turns, _, err := a.Transcript(ctx, max(since, 0), 0)
+	if err != nil {
+		return lastText
+	}
+	var parts []string
+	for _, t := range turns {
+		if t.Index >= last.Index {
+			break
+		}
+		parts = append(parts, fmt.Sprintf("Turn %d:\n%s", t.Index, cmp.Or(turnText(t), "(no reply)")))
+	}
+	if len(parts) == 0 {
+		return lastText
+	}
+	parts = append(parts, fmt.Sprintf("Turn %d:\n%s", last.Index, cmp.Or(lastText, "(no reply)")))
+	return strings.Join(parts, "\n\n")
+}
+
+// turnText is a turn's reply with the error it ended in, if any.
+func turnText(t thread.TurnDigest) string {
+	if t.Error == "" {
+		return t.Reply
+	}
+	return strings.TrimSpace(t.Reply + "\n(error: " + t.Error + ")")
 }
 
 // ---- thread_pending ----
@@ -1583,7 +1651,7 @@ func (f field) value(raw json.RawMessage) (any, error) {
 // owed is a delegated thread whose result its parent has not had yet.
 type owed struct {
 	parent string
-	since  int // the result is the first turn finished from this index on
+	since  int // the result is every turn from this index on, once finished
 	// at is when it became owed, in ms: the request it was asked during
 	// waits on it. One read back after a restart takes the load's time, so
 	// the request open then still waits.
@@ -1593,6 +1661,8 @@ type owed struct {
 // wakeEntry is one delegated thread's news in a parent's wake.
 type wakeEntry struct {
 	id, title, status, text string
+	// since is the turn a result starts at; -1 for news that is no result.
+	since int
 	// gone is news delivered another way before its wake went: left out.
 	gone bool
 }
@@ -1742,7 +1812,7 @@ func (o *orchestrator) load() []string {
 	for _, r := range wakeRows {
 		b := &wakeBatch{queueID: r.QueueID, sent: min(max(r.Sent, 0), len(r.Entries)), restored: r.QueueID != ""}
 		for _, e := range r.Entries {
-			b.entries = append(b.entries, wakeEntry{id: e.ID, title: e.Title, status: e.Status, text: e.Text, gone: e.Gone})
+			b.entries = append(b.entries, wakeEntry{id: e.ID, title: e.Title, status: e.Status, text: e.Text, since: e.Since, gone: e.Gone})
 		}
 		if !b.restored {
 			// Never queued: all of it is still to send.
@@ -1786,7 +1856,7 @@ func (o *orchestrator) persistWake(parent string) {
 	if b := o.batches[parent]; b != nil {
 		w := store.PendingWake{Parent: parent, QueueID: b.queueID, Sent: b.sent, Entries: make([]store.WakeEntry, 0, len(b.entries))}
 		for _, e := range b.entries {
-			w.Entries = append(w.Entries, store.WakeEntry{ID: e.id, Title: e.title, Status: e.status, Text: e.text, Gone: e.gone})
+			w.Entries = append(w.Entries, store.WakeEntry{ID: e.id, Title: e.title, Status: e.status, Text: e.text, Since: e.since, Gone: e.gone})
 		}
 		err = o.s.store.SaveWake(ctx, w)
 	} else {
@@ -1837,9 +1907,14 @@ func (o *orchestrator) poke() {
 	}
 }
 
-// owe records that parent is owed child's result from turn since on.
+// owe records that parent is owed child's result from turn since on. A child
+// already owing parent keeps the earlier turn: a send while a result is
+// still owed adds to that result, never skips past it.
 func (o *orchestrator) owe(child, parent string, since int) {
 	o.mu.Lock()
+	if w, ok := o.owed[child]; ok && w.parent == parent {
+		since = min(since, w.since)
+	}
 	o.owed[child] = owed{parent: parent, since: since, at: proto.NowMillis()}
 	delete(o.abandoned, child)
 	o.persistOwed(child)
@@ -1995,10 +2070,25 @@ func (o *orchestrator) awaitingNow() map[string]int {
 	return maps.Clone(o.awaiting)
 }
 
-func (o *orchestrator) since(child string) int {
+// owedTo is the turn child's result for parent starts at, and whether
+// parent is still to get it: owed, or in a wake not yet sent.
+func (o *orchestrator) owedTo(child, parent string) (since int, ok bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.owed[child].since
+	if w, ok := o.owed[child]; ok {
+		if w.parent != parent || o.abandoned[child] {
+			return 0, false
+		}
+		return w.since, true
+	}
+	if b := o.batches[parent]; b != nil {
+		for _, e := range b.entries[b.sent:] {
+			if e.id == child && !e.gone && e.since >= 0 {
+				return e.since, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // hold turns parent's wait on ids on or off. A wait owes its threads to the
@@ -2105,17 +2195,14 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			d, _ = a.Digest(ctx)
 		}
 		title := cmp.Or(meta.Title, "untitled")
-		if st, ok := finished(att, d, c.since); ok {
+		if st, ok := finished(att, d); ok {
 			if o.busy(c.child) {
 				// It waits on what it delegated: its answer comes after.
 				continue
 			}
 			reply := ""
 			if d.Last != nil {
-				reply = d.Last.Reply
-				if d.Last.Error != "" {
-					reply = strings.TrimSpace(reply + "\n(error: " + d.Last.Error + ")")
-				}
+				reply = o.s.owedReply(ctx, c.child, c.since, *d.Last, turnText(*d.Last))
 			}
 			// Taken off owed and put in the parent's batch in one step, so
 			// the parent is never seen with neither.
@@ -2127,7 +2214,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			delete(o.owed, c.child)
 			o.persistOwed(c.child)
 			o.noteAwaiting()
-			fresh, queued := o.enqueue(c.parent, wakeEntry{id: c.child, title: title, status: st, text: reply})
+			fresh, queued := o.enqueue(c.parent, wakeEntry{id: c.child, title: title, status: st, text: reply, since: c.since})
 			o.mu.Unlock()
 			o.sendAfter(c.parent, fresh, queued)
 			// A scheduled run that finished may push an older one past
@@ -2160,7 +2247,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 				}
 			}
 			fmt.Fprintf(&b, "\nRead and answer it with thread_pending (id %s, request_id %s), or ask the user. Its result will still wake you when it finishes.", c.child, q.RequestID)
-			o.add(c.parent, wakeEntry{id: c.child, title: title, status: "needs answer", text: b.String()})
+			o.add(c.parent, wakeEntry{id: c.child, title: title, status: "needs answer", text: b.String(), since: -1})
 		}
 	}
 }
