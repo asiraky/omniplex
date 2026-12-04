@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -101,5 +102,16 @@ func TestParseCron(t *testing.T) {
 	}
 	if _, err := NextCron("0 9 * * *", "Mars/Olympus", time.Now()); err == nil {
 		t.Error("an unknown zone was accepted")
+	}
+}
+
+// An hour field that matches every hour, however it is written, keeps the
+// hourly cadence through the repeated hour, as "*" does.
+func TestNextCronEveryHourSpelledOutMatchesWildcardAcrossFallBack(t *testing.T) {
+	want := walls(firings(t, "0 * * * *", "America/New_York", "2026-11-01 00:30", 4))
+	for _, expr := range []string{"0 */1 * * *", "0 0-23 * * *"} {
+		if got := walls(firings(t, expr, "America/New_York", "2026-11-01 00:30", 4)); !slices.Equal(got, want) {
+			t.Fatalf("%s fires %v, want %v as 0 * * * *", expr, got, want)
+		}
 	}
 }

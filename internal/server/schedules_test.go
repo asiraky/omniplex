@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -414,4 +415,90 @@ func TestScheduledRunsStartAfterARestart(t *testing.T) {
 	eventually(t, "the parent is woken", func() bool {
 		return slices.ContainsFunc(r.wakes(parent), func(w string) bool { return strings.Contains(w, "done: after restart") })
 	})
+}
+
+// A one-off sent into this thread lists its last firing at its due time,
+// sent.
+func TestScheduleListShowsAOneOffSentIntoThisThread(t *testing.T) {
+	r := newScheduleRig(t)
+	parent, _ := r.parent()
+	at := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Minute)
+	id := r.schedule(parent, map[string]any{"prompt": "once", "at": at.Format(time.RFC3339), "time_zone": "UTC"})
+	r.fire(parent, at.UnixMilli())
+	eventually(t, "the one-off is sent", func() bool { return r.one(parent, id).Status == "sent" })
+	r.finishes(parent)
+	if list, want := r.ok(parent, "schedule_list", nil), "Last firing: "+when(at.UnixMilli(), time.UTC)+", sent"; !strings.Contains(list, want) {
+		t.Fatalf("schedule_list = %q, lacks %q", list, want)
+	}
+}
+
+// A local time the clock skips is refused rather than moved; one it
+// repeats, or one clear of a change, is read as given.
+func TestScheduleAtRefusesATimeTheClockSkips(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := parseAt("2027-03-14T02:30", ny); err == nil {
+		t.Fatalf("2027-03-14T02:30 in New York read as %v, want refused", got)
+	}
+	for _, at := range []string{"2027-03-14T03:30", "2027-03-14 01:59", "2026-11-01T01:30"} {
+		got, err := parseAt(at, ny)
+		if err != nil {
+			t.Fatalf("%s: %v", at, err)
+		}
+		if wall := got.In(ny).Format("2006-01-02 15:04"); wall != strings.Replace(at, "T", " ", 1) {
+			t.Fatalf("%s read as %s", at, wall)
+		}
+	}
+}
+
+// A run chosen for closing that changes before it is closed (here, pinned)
+// is looked at again and kept.
+func TestScheduledRunPinnedWhileBeingPrunedIsKept(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		chosen []string
+		st     *store.Store
+	)
+	pruneChosen = func(ids []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, id := range ids {
+			if err := st.SetThreadPinned(context.Background(), id, true); err != nil {
+				t.Error(err)
+			}
+		}
+		chosen = append(chosen, ids...)
+	}
+	t.Cleanup(func() { pruneChosen = nil })
+	r := newScheduleRig(t)
+	mu.Lock()
+	st = r.st
+	mu.Unlock()
+	parent, _ := r.parent()
+	id := r.schedule(parent, map[string]any{"prompt": "report", "cron": "* * * * *", "time_zone": "UTC", "target": "new"})
+	var runs []string
+	for range keepRuns + 1 {
+		s := r.fireNext(parent, id)
+		if s.LastOutcome != "started" {
+			t.Fatalf("firing: %+v", s)
+		}
+		r.finishes(s.LastThreadID)
+		runs = append(runs, s.LastThreadID)
+	}
+	eventually(t, "the oldest run is chosen", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(chosen, runs[0])
+	})
+	time.Sleep(3 * wakeWindow)
+	for _, run := range runs {
+		if ph := r.phase(run); ph == "closed" {
+			t.Fatalf("run %s closed after it was pinned", run)
+		}
+	}
+	if !slices.Contains(r.one(parent, id).Runs, runs[0]) {
+		t.Fatal("the schedule forgot a run that was kept")
+	}
 }

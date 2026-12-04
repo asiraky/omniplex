@@ -21,8 +21,8 @@ import (
 // is missed otherwise.
 const scheduleGrace = int64(time.Hour / time.Millisecond)
 
-// scheduleHorizon is how far ahead a one-off may be set.
-const scheduleHorizon = 30 * 24 * scheduleGrace
+// ScheduleHorizon is how far ahead a one-off may be set.
+const ScheduleHorizon = 30 * 24 * time.Hour
 
 // Schedule creates a schedule, or edits one (Revision > 0), and returns it as
 // stored, with DueAt its next firing. See handleSchedule for what a caller
@@ -137,7 +137,7 @@ func (a *Actor) handleSchedule(c command) (any, error) {
 		if strings.TrimSpace(p.Prompt) == "" && len(p.Images) == 0 {
 			return nil, errors.New("write a message first")
 		}
-		if _, err := loadZone(p.TimeZone); err != nil {
+		if _, err := LoadZone(p.TimeZone); err != nil {
 			return nil, err
 		}
 		p.Title = strings.TrimSpace(p.Title)
@@ -180,7 +180,7 @@ func (a *Actor) handleSchedule(c command) (any, error) {
 				p.Error, p.TurnID = old.Error, old.TurnID
 			}
 		} else {
-			if p.DueAt <= now || p.DueAt-now > scheduleHorizon {
+			if p.DueAt <= now || p.DueAt-now > ScheduleHorizon.Milliseconds() {
 				return nil, errors.New("choose a time in the next 30 days")
 			}
 			p.Error = ""
@@ -268,18 +268,20 @@ func (a *Actor) recordScheduleRun(u ScheduleRunUpdate) error {
 // missedScheduleText is the line the thread gets for a firing it missed.
 func missedScheduleText(p proto.ScheduledPrompt) string {
 	when := time.UnixMilli(p.DueAt)
-	if loc, err := loadZone(p.TimeZone); err == nil {
+	if loc, err := LoadZone(p.TimeZone); err == nil {
 		when = when.In(loc)
 	}
 	what := "a scheduled message"
-	if name := scheduleName(p); name != "" {
+	if name := ScheduleName(p); name != "" {
 		what = `scheduled "` + name + `"`
 	}
-	return fmt.Sprintf("Missed %s due %s — the server was down for more than an hour.", what, when.Format("Mon 2 Jan 15:04 MST"))
+	// The server may have been down, or the firing waited behind a busy
+	// thread and then a restart: either way, it did not go out in time.
+	return fmt.Sprintf("Missed %s due %s — it could not be sent within an hour of its time.", what, when.Format("Mon 2 Jan 15:04 MST"))
 }
 
-// scheduleName is the title, or the start of the prompt's first line.
-func scheduleName(p proto.ScheduledPrompt) string {
+// ScheduleName is the title, or the start of the prompt's first line.
+func ScheduleName(p proto.ScheduledPrompt) string {
 	if p.Title != "" {
 		return p.Title
 	}
@@ -321,10 +323,16 @@ func (a *Actor) dispatchScheduled(now int64) ([]scheduleFiring, error) {
 				grace = limitGrace
 			}
 			if now-p.DueAt > grace {
-				if err := a.missSchedule(p, now); err != nil {
-					return fired, err
+				// A repeating schedule fires once for its latest occurrence
+				// still within the grace; the ones before it are skipped.
+				latest, ok := latestOccurrence(p, now, grace)
+				if !ok {
+					if err := a.missSchedule(p, now); err != nil {
+						return fired, err
+					}
+					continue
 				}
-				continue
+				p.DueAt = latest
 			}
 		}
 		// A new thread's run never needs this thread's harness, nor waits
@@ -334,7 +342,9 @@ func (a *Actor) dispatchScheduled(now int64) ([]scheduleFiring, error) {
 			if err != nil {
 				return fired, err
 			}
-			fired = append(fired, f)
+			if f != nil {
+				fired = append(fired, *f)
+			}
 			continue
 		}
 		if p.Status == "pending" || !pickedUp {
@@ -390,7 +400,9 @@ func (a *Actor) dispatchScheduled(now int64) ([]scheduleFiring, error) {
 		// thread's active settings, visibly, just like a manual settings change.
 		// A continuation carries on with the thread as it now is: a model
 		// picked while waiting out the limit is not reverted under the human.
-		if p.Kind != proto.ScheduleLimit {
+		// So does an agent's schedule: restoring would let an agent undo a
+		// permission the user narrowed after it scheduled.
+		if p.Kind != proto.ScheduleLimit && p.By != proto.ScheduleByAgent {
 			if err := a.scheduleSettings(p); err != nil {
 				return fired, a.failSchedule(p, now, err)
 			}
@@ -433,8 +445,9 @@ func (a *Actor) dispatchScheduled(now int64) ([]scheduleFiring, error) {
 }
 
 // missSchedule records a firing more than the grace late: the server was
-// down when it came due. A one-off is missed; a repeating schedule moves on
-// to its next firing after now. Either way the thread is told, once (see the
+// down when it came due, or it waited behind a busy thread across a restart.
+// A one-off is missed; a repeating schedule, none of whose occurrences is
+// within the grace, moves on to its next firing after now. Either way the thread is told, once (see the
 // projection's PromptScheduled).
 func (a *Actor) missSchedule(p proto.ScheduledPrompt, now int64) error {
 	p.Revision++
@@ -455,20 +468,41 @@ func (a *Actor) missSchedule(p proto.ScheduledPrompt, now int64) error {
 
 // recordFiring records a target-new firing before its run starts: a one-off
 // is sent, a repeating schedule moves on to its next firing. Its outcome is
-// recorded once the run has started (UpdateScheduleRun).
-func (a *Actor) recordFiring(p proto.ScheduledPrompt, now int64) (scheduleFiring, error) {
-	firedAt := p.DueAt
-	p.Revision++
-	p.LastFiredAt, p.LastOutcome, p.Error, p.TurnID = firedAt, "", "", ""
+// recorded once the run has started (UpdateScheduleRun). A repeating schedule
+// with no next firing ends failed, and nothing is started (nil firing).
+func (a *Actor) recordFiring(p proto.ScheduledPrompt, now int64) (*scheduleFiring, error) {
+	f := p
+	f.Revision++
+	f.LastFiredAt, f.LastOutcome, f.Error, f.TurnID = p.DueAt, "", "", ""
 	if p.Cron == "" {
-		p.Status = "sent"
-	} else if err := advance(&p, now); err != nil {
-		return scheduleFiring{}, a.failSchedule(p, now, err)
+		f.Status = "sent"
+	} else if err := advance(&f, now); err != nil {
+		return nil, a.failSchedule(p, now, err)
 	}
-	if err := a.append(proto.Emit(proto.PromptScheduled, p)); err != nil {
-		return scheduleFiring{}, err
+	if err := a.append(proto.Emit(proto.PromptScheduled, f)); err != nil {
+		return nil, err
 	}
-	return scheduleFiring{schedule: p, firedAt: firedAt}, nil
+	return &scheduleFiring{schedule: f, firedAt: p.DueAt}, nil
+}
+
+// latestOccurrence is a repeating schedule's last occurrence at or before
+// now, if it is no more than grace before now. The walk starts at the grace's
+// edge, however long the server was down, so it covers at most an hour of
+// occurrences.
+func latestOccurrence(p proto.ScheduledPrompt, now, grace int64) (int64, bool) {
+	if p.Cron == "" {
+		return 0, false
+	}
+	var latest int64
+	after := time.UnixMilli(now - grace - 1)
+	for {
+		next, err := NextCron(p.Cron, p.TimeZone, after)
+		if err != nil || next.UnixMilli() > now {
+			break
+		}
+		latest, after = next.UnixMilli(), next
+	}
+	return latest, latest != 0
 }
 
 // failSchedule records a firing that could not go out. A one-off fails; a

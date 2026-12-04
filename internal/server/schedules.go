@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
@@ -27,8 +26,6 @@ const (
 	// keepRuns is how many finished runs a target-new schedule keeps open;
 	// older finished ones are closed as thread_close would.
 	keepRuns = 10
-	// scheduleAhead is how far ahead a one-off may be set.
-	scheduleAhead = 30 * 24 * time.Hour
 	// listedFor is how long a schedule that will not fire again stays in
 	// schedule_list after it last fired.
 	listedFor = 24 * time.Hour
@@ -59,15 +56,22 @@ type scheduleArgs struct {
 // localLayouts are the times without an offset `at` takes, read in the zone.
 var localLayouts = []string{"2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02 15:04"}
 
-// parseAt reads `at`: RFC3339, or a local time read in loc.
+// parseAt reads `at`: RFC3339, or a local time read in loc. A local time
+// the clock skips in loc (a spring-forward gap) is refused, not moved.
 func parseAt(at string, loc *time.Location) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, at); err == nil {
 		return t, nil
 	}
 	for _, l := range localLayouts {
-		if t, err := time.ParseInLocation(l, at, loc); err == nil {
-			return t, nil
+		t, err := time.ParseInLocation(l, at, loc)
+		if err != nil {
+			continue
 		}
+		// The wall clock as asked, against the one the instant shows there.
+		if asked, _ := time.Parse(l, at); t.Format(l) != asked.Format(l) {
+			return time.Time{}, badArgs("at %q does not exist in %s: the clock skips it when daylight saving starts; give another time, or RFC3339 with an offset", at, loc)
+		}
+		return t, nil
 	}
 	return time.Time{}, badArgs("at %q is not a time: give RFC3339 such as 2026-12-05T02:00:00+11:00, or a local time such as 2026-12-05T02:00 read in time_zone", at)
 }
@@ -76,8 +80,8 @@ func loadZone(zone string) (*time.Location, error) {
 	if zone == "" {
 		return nil, badArgs("time_zone is required: an IANA zone such as Australia/Melbourne or UTC")
 	}
-	loc, err := time.LoadLocation(zone)
-	if err != nil || zone == "Local" {
+	loc, err := thread.LoadZone(zone)
+	if err != nil {
 		return nil, badArgs("time_zone %q is not an IANA zone; use one such as Australia/Melbourne, Europe/London or UTC", zone)
 	}
 	return loc, nil
@@ -90,7 +94,7 @@ func when(ms int64, loc *time.Location) string {
 }
 
 func zoneOf(p proto.ScheduledPrompt) *time.Location {
-	if loc, err := time.LoadLocation(p.TimeZone); err == nil {
+	if loc, err := thread.LoadZone(p.TimeZone); err == nil {
 		return loc
 	}
 	return time.UTC
@@ -123,7 +127,7 @@ func (s *Server) scheduleTool(ctx context.Context, t toolThread, body []byte) (s
 		if !at.After(now) {
 			return "", badArgs("at %s is in the past; give a time from now on", at.In(loc).Format(whenLayout))
 		}
-		if at.Sub(now) > scheduleAhead {
+		if at.Sub(now) > thread.ScheduleHorizon {
 			return "", badArgs("at %s is more than 30 days ahead; a one-off can be at most 30 days out", at.In(loc).Format(whenLayout))
 		}
 		p.DueAt = at.UnixMilli()
@@ -262,8 +266,14 @@ func (s *Server) scheduleList(ctx context.Context, t toolThread) (string, error)
 		if active(p) {
 			fmt.Fprintf(&b, " Next firing: %s.", when(p.DueAt, loc))
 		}
-		if p.LastFiredAt != 0 {
-			fmt.Fprintf(&b, " Last firing: %s, %s", when(p.LastFiredAt, loc), cmp.Or(p.LastOutcome, "fired"))
+		lastAt, lastOutcome := p.LastFiredAt, p.LastOutcome
+		if lastAt == 0 && p.Cron == "" && (p.Status == "sent" || p.Status == "failed") {
+			// A one-off sent into this thread records only its status: it
+			// fired at its due time.
+			lastAt, lastOutcome = p.DueAt, p.Status
+		}
+		if lastAt != 0 {
+			fmt.Fprintf(&b, " Last firing: %s, %s", when(lastAt, loc), cmp.Or(lastOutcome, "fired"))
 			if p.LastThreadID != "" {
 				fmt.Fprintf(&b, ", run %s", p.LastThreadID)
 			}
@@ -331,14 +341,7 @@ var _ thread.ScheduleRunner = scheduleRunner{}
 // runTitle is "<title> · <date>", the date the firing's in the schedule's
 // zone. A schedule with no title is named by its prompt's start.
 func runTitle(p proto.ScheduledPrompt, firedAt int64) string {
-	name := p.Title
-	if name == "" {
-		name, _, _ = strings.Cut(strings.TrimSpace(p.Prompt), "\n")
-		if utf8.RuneCountInString(name) > 40 {
-			name = strings.TrimSpace(string([]rune(name)[:40])) + "…"
-		}
-	}
-	return name + " · " + time.UnixMilli(firedAt).In(zoneOf(p)).Format("Mon 2 Jan 15:04")
+	return thread.ScheduleName(p) + " · " + time.UnixMilli(firedAt).In(zoneOf(p)).Format("Mon 2 Jan 15:04")
 }
 
 // Working reports a run not yet finished: at work, waiting on someone, yet
@@ -407,50 +410,82 @@ func (r scheduleRunner) StartRun(ctx context.Context, parentID string, p proto.S
 // closed or deleted before.
 func (r scheduleRunner) PruneRuns(ctx context.Context, parentID string, runs []string) []string {
 	s := r.s
-	var (
-		gone []string
-		done []store.ThreadMeta // finished and closable, oldest first
-	)
+	var gone, done []string // done: finished and closable, oldest first
 	for _, id := range runs {
-		meta, err := s.store.Thread(ctx, id)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrNotFound) {
-				gone = append(gone, id)
-			}
-			continue
-		}
-		if meta.Deleting || meta.Phase == "closed" {
+		switch _, st := s.runState(ctx, id); st {
+		case runGone:
 			gone = append(gone, id)
-			continue
-		}
-		if meta.Pinned || s.orch.owes(id) {
-			continue
-		}
-		l, err := s.lookAt(ctx, meta)
-		if err != nil {
-			continue
-		}
-		if l.att == projection.AttentionClosed {
-			gone = append(gone, id)
-			continue
-		}
-		// finished is false for a run at work or waiting on the user;
-		// result is false too while it collects what it delegated.
-		if _, ok := s.result(l); ok {
-			done = append(done, meta)
+		case runClosable:
+			done = append(done, id)
 		}
 	}
-	for _, meta := range done[:max(0, len(done)-keepRuns)] {
+	old := done[:max(0, len(done)-keepRuns)]
+	if len(old) > 0 && pruneChosen != nil {
+		pruneChosen(old)
+	}
+	for _, id := range old {
+		// Looked at again just before it goes: since the pass above it may
+		// have been pinned, sent more work, or begun waiting on someone.
+		meta, st := s.runState(ctx, id)
+		if st == runGone {
+			gone = append(gone, id)
+		}
+		if st != runClosable {
+			continue
+		}
 		cctx, cancel := context.WithTimeout(ctx, pruneTimeout)
 		_, err := s.closeTree(cctx, meta)
 		cancel()
 		if err != nil {
-			s.logf("close old scheduled run %s: %v", meta.ID, err)
+			s.logf("close old scheduled run %s: %v", id, err)
 			continue
 		}
-		gone = append(gone, meta.ID)
+		gone = append(gone, id)
 	}
 	return gone
+}
+
+// pruneChosen, when set (by tests), is called with the runs PruneRuns chose
+// to close, before it closes them.
+var pruneChosen func(ids []string)
+
+// Where a scheduled run stands for pruning.
+const (
+	runKept     = iota // open, and not to be closed now
+	runGone            // closed, deleted or being deleted
+	runClosable        // finished, its result delivered, and not pinned
+)
+
+// runState is where a run stands for pruning, as it is now. A run at work,
+// waiting on the user, pinned, still collecting what it delegated, or whose
+// result has not reached the parent yet is kept.
+func (s *Server) runState(ctx context.Context, id string) (store.ThreadMeta, int) {
+	meta, err := s.store.Thread(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrNotFound) {
+			return meta, runGone
+		}
+		return meta, runKept
+	}
+	if meta.Deleting || meta.Phase == "closed" {
+		return meta, runGone
+	}
+	if meta.Pinned || s.orch.owes(id) {
+		return meta, runKept
+	}
+	l, err := s.lookAt(ctx, meta)
+	if err != nil {
+		return meta, runKept
+	}
+	if l.att == projection.AttentionClosed {
+		return meta, runGone
+	}
+	// finished is false for a run at work or waiting on the user; result
+	// is false too while it collects what it delegated.
+	if _, ok := s.result(l); ok {
+		return meta, runClosable
+	}
+	return meta, runKept
 }
 
 // pruneAfter closes a parent's old scheduled runs once one of them has

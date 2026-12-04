@@ -17,18 +17,18 @@ var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month 
 // ParseCron checks a five-field cron expression: minute hour day-of-month
 // month day-of-week.
 func ParseCron(expr string) error {
-	_, _, err := parseCron(expr)
+	_, err := parseCron(expr)
 	return err
 }
 
-func parseCron(expr string) (cron.Schedule, []string, error) {
+func parseCron(expr string) (*cron.SpecSchedule, error) {
 	fields := strings.Fields(expr)
 	if len(fields) != 5 {
-		return nil, nil, errors.New("cron must have 5 fields: minute hour day-of-month month day-of-week")
+		return nil, errors.New("cron must have 5 fields: minute hour day-of-month month day-of-week")
 	}
 	for _, f := range fields {
 		if strings.HasPrefix(f, "@") || strings.Contains(f, "=") {
-			return nil, nil, errors.New("cron must have 5 fields: minute hour day-of-month month day-of-week")
+			return nil, errors.New("cron must have 5 fields: minute hour day-of-month month day-of-week")
 		}
 	}
 	// The spec carries no zone (time.Local), which robfig reads as "the
@@ -36,9 +36,10 @@ func parseCron(expr string) (cron.Schedule, []string, error) {
 	// zone, and the gap check passes them in a fixed offset.
 	spec, err := cronParser.Parse(strings.Join(fields, " "))
 	if err != nil {
-		return nil, nil, fmt.Errorf("cron %q: %v", expr, err)
+		return nil, fmt.Errorf("cron %q: %v", expr, err)
 	}
-	return spec, fields, nil
+	// Five plain fields always parse to a SpecSchedule.
+	return spec.(*cron.SpecSchedule), nil
 }
 
 // NextCron is the first firing of expr strictly after `after`, read in zone.
@@ -49,19 +50,20 @@ func parseCron(expr string) (cron.Schedule, []string, error) {
 //     so a daily schedule would miss that day.
 //   - A wall time the clock repeats (01:30 on a fall-back night) fires on its
 //     first pass only. robfig fires both, so a daily schedule would run twice.
-//     An expression whose hour field is "*" is about cadence rather than a
-//     time of day, so it keeps firing through the repeated hour, as Vixie
-//     cron does with wildcard jobs.
+//     An expression that matches every hour (*, */1, 0-23) is about cadence
+//     rather than a time of day, so it keeps firing through the repeated
+//     hour, as Vixie cron does with wildcard jobs.
 func NextCron(expr, zone string, after time.Time) (time.Time, error) {
-	spec, fields, err := parseCron(expr)
+	spec, err := parseCron(expr)
 	if err != nil {
 		return time.Time{}, err
 	}
-	loc, err := loadZone(zone)
+	loc, err := LoadZone(zone)
 	if err != nil {
 		return time.Time{}, err
 	}
-	everyHour := fields[1] == "*"
+	const allHours = 1<<24 - 1
+	everyHour := spec.Hour&allHours == allHours
 	t := after.In(loc)
 	// Each pass skips one repeated wall time; a fall-back hour holds at most
 	// 60 of them.
@@ -82,7 +84,9 @@ func NextCron(expr, zone string, after time.Time) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("cron %q never fires", expr)
 }
 
-func loadZone(zone string) (*time.Location, error) {
+// LoadZone is a schedule's zone: an IANA name, never "" or Local, which
+// would mean whatever zone the server happens to run in.
+func LoadZone(zone string) (*time.Location, error) {
 	if zone == "" || zone == "Local" {
 		return nil, errors.New("choose a valid IANA timezone")
 	}

@@ -229,7 +229,7 @@ var scheduleTools = []agentTool{
 			"mode":      str("Only with target new. As delegate_task: never broader than this thread's."),
 			"workspace": strEnum("Only with target new. As delegate_task.", "shared", "worktree"),
 			"branch":    str("Only with target new, workspace worktree and at. As delegate_task."),
-			"base":      str("Only with target new and workspace worktree. As delegate_task."),
+			"base":      str("Only with target new and workspace worktree. As delegate_task; without it, each run branches from this thread's commit at firing time."),
 		},
 		required: []string{"prompt", "time_zone"},
 	},

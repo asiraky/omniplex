@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -948,5 +949,120 @@ func TestTargetNewOneOff(t *testing.T) {
 				t.Fatalf("%+v, starts %d", got, len(r.starts))
 			}
 		})
+	}
+}
+
+// A repeating schedule that came due while firings could not go out fires
+// once for its latest occurrence within the grace, however stale its stored
+// due time, and carries on from the occurrence after. Only when even the
+// latest is over the grace is it missed.
+func TestRepeatingScheduleCatchUpFiresTheLatestOccurrence(t *testing.T) {
+	const zone = "UTC"
+	for _, tc := range []struct {
+		name, cron, created, now string
+		fired, next, lastAt      string // wall times; fired "" = missed
+	}{
+		{"quarter-hourly", "*/15 * * * *", "2027-01-04 08:50", "2027-01-04 10:10", "2027-01-04 10:00", "2027-01-04 10:15", "2027-01-04 10:00"},
+		{"every minute after a month", "* * * * *", "2027-01-04 08:50", "2027-02-03 08:50", "2027-02-03 08:50", "2027-02-03 08:51", "2027-02-03 08:50"},
+		{"daily, latest over the grace", "0 9 * * *", "2027-01-04 08:50", "2027-01-05 10:10", "", "2027-01-06 09:00", "2027-01-04 09:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fa, _ := newTestActor(t)
+			ctx := context.Background()
+			p := scheduleAt(t, a, proto.ScheduledPrompt{ID: "rep", Prompt: "check", Cron: tc.cron, TimeZone: zone}, wallMillis(t, zone, tc.created))
+			now := wallMillis(t, zone, tc.now)
+			for range 2 {
+				if err := a.scheduleTick(ctx, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := scheduled(t, a, p.ID)
+			notices := scheduleNoticeTexts(t, a)
+			if tc.fired == "" {
+				noFiring(t, fa)
+				if got.LastOutcome != "missed" || len(notices) != 1 {
+					t.Fatalf("%+v, notices %v; want missed with one notice and no firing", got, notices)
+				}
+			} else {
+				if in := firedPrompt(t, fa); in.Text != "check" {
+					t.Fatalf("prompt = %q", in.Text)
+				}
+				noFiring(t, fa)
+				if got.LastOutcome != "sent" || len(notices) != 0 {
+					t.Fatalf("%+v, notices %v; want sent with no notice", got, notices)
+				}
+			}
+			if got.Status != "pending" || got.LastFiredAt != wallMillis(t, zone, tc.lastAt) || got.DueAt != wallMillis(t, zone, tc.next) {
+				t.Fatalf("after catch-up: %+v; want last %s, next %s", got, tc.lastAt, tc.next)
+			}
+		})
+	}
+}
+
+// At firing, a person's schedule restores the settings it was made with; an
+// agent's goes out with the thread as it now is, so it cannot undo a mode
+// the user narrowed after the agent scheduled it.
+func TestAgentScheduleFiresWithTheThreadsCurrentMode(t *testing.T) {
+	for _, tc := range []struct {
+		by, want string
+	}{{"", "bypassPermissions"}, {proto.ScheduleByAgent, "plan"}} {
+		t.Run(cmp.Or(tc.by, "human"), func(t *testing.T) {
+			a, fa, _ := newTestActor(t)
+			ctx := context.Background()
+			if err := a.SetMode(ctx, "bypassPermissions"); err != nil {
+				t.Fatal(err)
+			}
+			p := scheduleInput("later")
+			p.By = tc.by
+			if _, err := a.Schedule(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.SetMode(ctx, "plan"); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.scheduleTick(ctx, p.DueAt); err != nil {
+				t.Fatal(err)
+			}
+			firedPrompt(t, fa)
+			s, err := a.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Mode != tc.want || fa.thread().currentMode() != tc.want {
+				t.Fatalf("mode at firing = %q (harness %q), want %q", s.Mode, fa.thread().currentMode(), tc.want)
+			}
+		})
+	}
+}
+
+// A target-new firing after which the cron has no next occurrence ends the
+// schedule failed, and starts no run.
+func TestTargetNewScheduleWithNoNextOccurrenceStartsNothing(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "last.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m := newManager(st, t.Logf, &fakeAdapter{})
+	defer m.Shutdown()
+	a, err := m.Create(ctx, "fake", "", t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &fakeRunner{}
+	m.SetScheduleRunner(r)
+	// 29 February 2096 is the last one for over five years: 2100 is not a
+	// leap year, and the cron search gives up after five.
+	p := scheduleAt(t, a, proto.ScheduledPrompt{ID: "leap", Prompt: "leap day", Cron: "0 0 29 2 *", TimeZone: "UTC", Target: proto.ScheduleTargetNew}, wallMillis(t, "UTC", "2096-01-01 00:00"))
+	if p.DueAt != wallMillis(t, "UTC", "2096-02-29 00:00") {
+		t.Fatalf("due %v", time.UnixMilli(p.DueAt).UTC())
+	}
+	if err := m.FireSchedules(ctx, a.ID, p.DueAt); err != nil {
+		t.Fatal(err)
+	}
+	got := scheduled(t, a, p.ID)
+	if r.startCount() != 0 || got.Status != "failed" || got.Error == "" {
+		t.Fatalf("starts %d, %+v; want no run and the schedule failed", r.startCount(), got)
 	}
 }

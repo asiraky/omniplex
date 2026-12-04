@@ -1209,7 +1209,7 @@ func (s *State) Apply(ev proto.Event) {
 		if old == nil {
 			s.Scheduled = append(s.Scheduled, p)
 		}
-		// A firing the server was down for gets one line in the thread,
+		// A missed firing gets one line in the thread,
 		// carrying the schedule's own account of it. A firing is new when
 		// its due time is: edits and later records keep LastFiredAt as is.
 		// A usage-limit continuation is the thread's own housekeeping.
