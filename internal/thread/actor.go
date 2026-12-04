@@ -2638,10 +2638,13 @@ func (a *Actor) notifyRollup() {
 // would not start; the loop rereads it once dispatch has run. A failed turn
 // is the exception: its failure is news even with more queued behind it.
 func (a *Actor) startsNext() bool {
+	return !a.state.LastTurnFailed() && a.dispatchesNext()
+}
+
+// dispatchesNext is startsNext without the exception: whether dispatchQueued
+// will start a prompt, failed turn or not.
+func (a *Actor) dispatchesNext() bool {
 	if len(a.state.Queued) == 0 || a.turnActive != "" || a.sess == nil || a.state.Closed || a.controlPending > 0 || a.stopping != nil {
-		return false
-	}
-	if a.state.LastTurnFailed() {
 		return false
 	}
 	a.mu.Lock()

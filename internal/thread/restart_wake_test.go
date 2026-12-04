@@ -137,38 +137,43 @@ func TestThreadRestartHoldsShellNewsForTheNextPrompt(t *testing.T) {
 }
 
 // A message queued behind a pending restart is the one turn after it, and it
-// carries the news: no separate wake.
+// carries the news: no separate wake. A turn that failed still lets the
+// queue run, so the same holds behind one.
 func TestQueuedPromptCarriesTheRestartsNewsInsteadOfAWake(t *testing.T) {
-	fa := &fakeAdapter{}
-	_, a, _ := restartSetup(t, fa)
-	ctx := context.Background()
-	runTurn(t, a, fa, "first", "r1")
-	res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := fa.thread()
-	<-old.prompts
-	startJob(fa, "j1", proto.JobAgent, "map the auth flow")
-	waitJobs(t, a, 1)
-	if pending, err := a.Restart(ctx); err != nil || !pending {
-		t.Fatalf("restart mid-turn = pending %v, %v; want pending", pending, err)
-	}
-	if q, err := a.Prompt(ctx, "queued", nil, proto.OriginHuman); err != nil || !q.Queued() {
-		t.Fatalf("prompt mid-turn = %+v, %v; want queued", q, err)
-	}
-	pastLastTurn(t, a)
+	for _, stop := range []string{proto.StopEndTurn, proto.StopError} {
+		t.Run(stop, func(t *testing.T) {
+			fa := &fakeAdapter{}
+			_, a, _ := restartSetup(t, fa)
+			ctx := context.Background()
+			runTurn(t, a, fa, "first", "r1")
+			res, err := a.Prompt(ctx, "work", nil, proto.OriginHuman)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := fa.thread()
+			<-old.prompts
+			startJob(fa, "j1", proto.JobAgent, "map the auth flow")
+			waitJobs(t, a, 1)
+			if pending, err := a.Restart(ctx); err != nil || !pending {
+				t.Fatalf("restart mid-turn = pending %v, %v; want pending", pending, err)
+			}
+			if q, err := a.Prompt(ctx, "queued", nil, proto.OriginHuman); err != nil || !q.Queued() {
+				t.Fatalf("prompt mid-turn = %+v, %v; want queued", q, err)
+			}
+			pastLastTurn(t, a)
 
-	old.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: res.TurnID, StopReason: proto.StopEndTurn}))
-	waitFor(t, func() bool { return fa.thread() != old })
-	in := recvPrompt(t, fa.thread().prompts)
-	if !strings.Contains(in.Text, "- agent: map the auth flow") || !strings.HasSuffix(in.Text, "\n\nqueued") {
-		t.Fatalf("first prompt on the new process = %q; want the queued prompt carrying the note", in.Text)
-	}
-	noPrompt(t, fa.thread().prompts, 100*time.Millisecond)
-	s := stateOf(t, a)
-	if len(s.Turns) != 3 || len(recoveryTurns(s)) != 0 || lastTurnOf(s).Prompt != "queued" {
-		t.Fatalf("turns = %+v; want the queued prompt as the one turn after the restart", s.Turns)
+			old.emit(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: res.TurnID, StopReason: stop}))
+			waitFor(t, func() bool { return fa.thread() != old })
+			in := recvPrompt(t, fa.thread().prompts)
+			if !strings.Contains(in.Text, "- agent: map the auth flow") || !strings.HasSuffix(in.Text, "\n\nqueued") {
+				t.Fatalf("first prompt on the new process = %q; want the queued prompt carrying the note", in.Text)
+			}
+			noPrompt(t, fa.thread().prompts, 100*time.Millisecond)
+			s := stateOf(t, a)
+			if len(s.Turns) != 3 || len(recoveryTurns(s)) != 0 || lastTurnOf(s).Prompt != "queued" {
+				t.Fatalf("turns = %+v; want the queued prompt as the one turn after the restart", s.Turns)
+			}
+		})
 	}
 }
 

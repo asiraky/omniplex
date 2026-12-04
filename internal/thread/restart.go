@@ -236,7 +236,7 @@ func (a *Actor) restart(ctx context.Context) error {
 // closed.
 func (a *Actor) planRestartWake(killed map[string]bool) {
 	plan, held := planRestartWake(a.state, proto.NowMillis(), killed)
-	if plan != nil && a.startsNext() {
+	if plan != nil && a.dispatchesNext() {
 		plan, held = nil, plan.note
 	}
 	if plan == nil {

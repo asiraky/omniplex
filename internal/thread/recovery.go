@@ -141,21 +141,18 @@ func planRestartWake(state *projection.State, now int64, killed map[string]bool)
 	if list := deadWorkNote(dead); list != "" {
 		note = threadRestartIntro + " " + list
 	}
-	var ours []projection.Job
+	var killedHere []projection.Job
 	for _, j := range dead {
 		if killed[j.ID] {
-			ours = append(ours, j)
+			killedHere = append(killedHere, j)
 		}
 	}
-	if !awaited(ours) {
-		return nil, note
-	}
-	return wakePlan(last, dead, note, false, now, proto.RecoveryThreadRestart)
+	return wakePlan(last, killedHere, note, false, now, proto.RecoveryThreadRestart)
 }
 
 // wakePlan is the continuation a thread owes itself once its process went
-// away, cause saying how: one when its turn was cut, or when work the agent
-// was waiting on died. Otherwise note, if any, is held for the next prompt.
+// away, cause saying how: one when its turn was cut, or when dead holds work
+// the agent was waiting on. Otherwise note, if any, is held for the next prompt.
 // The prompt is note alone; a cut turn's caller writes its own.
 func wakePlan(last *projection.Turn, dead []projection.Job, note string, cut bool, now int64, cause string) (plan *recoveryPlan, held string) {
 	if !cut && !awaited(dead) {
