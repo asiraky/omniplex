@@ -158,3 +158,25 @@ describe("a send's card taking over from another view", () => {
     clock.mockRestore();
   });
 });
+
+describe("a prompt Omniplex queued", () => {
+  it("draws as its row, offering Send now and Remove but no Edit", () => {
+    const { onSend, onDequeue } = card({
+      prompt: "[Omniplex] Delegated threads finished.",
+      origin: "child_result",
+      threads: [{ id: "c1", title: "Webhook signature", status: "completed" }],
+    });
+    expect(screen.getByText("Delegated thread reported back")).toBeTruthy();
+    expect(screen.queryByText(/Delegated threads finished/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+    expect(onSend).toHaveBeenCalledWith("q1");
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(onDequeue).toHaveBeenCalledWith("q1");
+  });
+
+  it("keeps Edit for a human's", () => {
+    card({ origin: "human" });
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+  });
+});

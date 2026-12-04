@@ -545,6 +545,66 @@ func TestInjectedPromptJoinsTheTurn(t *testing.T) {
 	}
 }
 
+// A prompt Omniplex sent carries who sent it, and a wake the threads it
+// reports on, from the queue entry to the turn it starts. A human's prompt
+// carries no origin at all: absence is what says a person typed it.
+func TestPromptItemCarriesWhoSentIt(t *testing.T) {
+	threads := []proto.PromptThread{{ID: "c1", Title: "Fix it", Status: "completed"}, {ID: "c2", Title: "Ask", Status: "needs answer"}}
+	h := newThread(t)
+	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "go", Origin: proto.OriginHuman})
+	h.add(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q1", Prompt: "[Omniplex] wake", Origin: proto.OriginChildResult, Threads: threads})
+	h.add(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t1", StopReason: proto.StopEndTurn})
+	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2", QueueID: "q1"})
+
+	human, _ := h.s.ItemByID("prompt:t1")
+	if human.Origin != "" || human.Threads != nil {
+		t.Fatalf("human prompt = %+v, want no origin or threads", human)
+	}
+	wake, _ := h.s.ItemByID("prompt:t2")
+	if wake.Origin != proto.OriginChildResult || !reflect.DeepEqual(wake.Threads, threads) || wake.Text != "[Omniplex] wake" {
+		t.Fatalf("wake prompt = %+v", wake)
+	}
+}
+
+// A prompt the harness reads into a running turn takes who sent it, and the
+// threads it reports on, from its queue entry.
+func TestInjectedPromptCarriesWhoSentIt(t *testing.T) {
+	threads := []proto.PromptThread{{ID: "c1", Title: "Fix it", Status: "failed"}}
+	h := newThread(t)
+	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "go", Origin: proto.OriginHuman})
+	h.add(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q1", Prompt: "wake", Origin: proto.OriginChildResult, Threads: threads})
+	h.add(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q2", Prompt: "me too", Origin: proto.OriginHuman})
+	h.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q1", TurnID: "t1"})
+	h.add(proto.PromptInjected, proto.PromptInjectedPayload{QueueID: "q2", TurnID: "t1"})
+
+	wake, _ := h.s.ItemByID("prompt:q1")
+	if wake.Origin != proto.OriginChildResult || !reflect.DeepEqual(wake.Threads, threads) {
+		t.Fatalf("injected wake = %+v", wake)
+	}
+	human, _ := h.s.ItemByID("prompt:q2")
+	if human.Origin != "" || human.Threads != nil {
+		t.Fatalf("injected human prompt = %+v, want no origin or threads", human)
+	}
+}
+
+// A wake that grows while it waits replaces its threads; a human rewording
+// it sends none and leaves them be.
+func TestEditedPromptReplacesThreadsOnlyWhenGiven(t *testing.T) {
+	first := []proto.PromptThread{{ID: "c1", Title: "One", Status: "completed"}}
+	grown := append(first, proto.PromptThread{ID: "c2", Title: "Two", Status: "stopped"})
+	h := newThread(t)
+	h.add(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "go", Origin: proto.OriginHuman})
+	h.add(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: "q1", Prompt: "wake", Origin: proto.OriginChildResult, Threads: first})
+	h.add(proto.PromptEdited, proto.PromptEditedPayload{QueueID: "q1", Prompt: "wake, grown", Threads: grown})
+	if got := h.s.Queued[0].Threads; !reflect.DeepEqual(got, grown) {
+		t.Fatalf("threads after the wake grew = %+v, want %+v", got, grown)
+	}
+	h.add(proto.PromptEdited, proto.PromptEditedPayload{QueueID: "q1", Prompt: "reworded"})
+	if q := h.s.Queued[0]; q.Prompt != "reworded" || !reflect.DeepEqual(q.Threads, grown) {
+		t.Fatalf("queue entry after a human edit = %+v, want threads kept", q)
+	}
+}
+
 // TestSentMarksOnlyTheQueuedPrompt: prompt.sent marks the one entry it names.
 // The harness can read a prompt before its acknowledgement is recorded, so a
 // prompt.sent for an entry that already left the queue changes nothing.

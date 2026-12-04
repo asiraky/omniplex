@@ -11,7 +11,9 @@ import type {
   Item,
   Job,
   JobPayload,
+  Origin,
   PendingElicitation,
+  PromptThread,
   QuestionAnswer,
   ThreadState,
   ToolContent,
@@ -416,8 +418,12 @@ function touchJobs(jobs: Job[], calls: (string | undefined)[], ts: number): Job[
   return out;
 }
 
-// applyEvent returns a new state. Events at or below the applied cursor are
-// discarded, which is what makes at-least-once delivery safe.
+/** A prompt's origin as its item keeps it: only when Omniplex sent it. A
+    human's prompt carries none, as on the server. */
+function nonHuman(origin: Origin | undefined): Origin | undefined {
+  return origin && origin !== "human" ? origin : undefined;
+}
+
 /** Names a thread whose first prompt was pictures and no words. Mirrors
     proto.ImageTitle in Go. */
 function imageTitle(n: number): string {
@@ -574,6 +580,8 @@ function answered(q: QuestionAnswer, value: unknown): QuestionAnswer {
   return answer === undefined ? q : { ...q, answer };
 }
 
+// applyEvent returns a new state. Events at or below the applied cursor are
+// discarded, which is what makes at-least-once delivery safe.
 export function applyEvent(state: ThreadState, ev: Event): ThreadState {
   if (ev.seq <= state.seq) return state;
   const s: ThreadState = { ...state, seq: ev.seq };
@@ -653,6 +661,10 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
       // Which send it was, for the sender's own drawing of it to hand over
       // to. Mirrors internal/projection/state.go.
       const commandId: string | undefined = p.commandId || held?.commandId;
+      // Who sent it, and the threads a child_result reports on: the queue
+      // entry's when the event leaves them out.
+      const origin = nonHuman(p.origin || held?.origin);
+      const threads: PromptThread[] | undefined = p.threads?.length ? p.threads : held?.threads;
       return {
         ...marked,
         phase: "turn",
@@ -688,6 +700,8 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
               it.images = images;
               it.turnId = p.turnId;
               it.commandId = commandId;
+              it.origin = origin;
+              it.threads = threads;
             })
           : marked.items,
       };
@@ -716,7 +730,7 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
     case "prompt.queued":
       return {
         ...s,
-        queuedPrompts: [...(s.queuedPrompts ?? []), { queueId: p.queueId, prompt: p.prompt, images: p.images, queuedAt: ev.timestamp, held: p.held, commandId: p.commandId }],
+        queuedPrompts: [...(s.queuedPrompts ?? []), { queueId: p.queueId, prompt: p.prompt, images: p.images, queuedAt: ev.timestamp, held: p.held, commandId: p.commandId, origin: p.origin, threads: p.threads }],
       };
 
     case "prompt.sent":
@@ -732,11 +746,15 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
 
     case "prompt.edited":
       // The new text and pictures replace the old outright: no images in the
-      // edit means it has none now. Mirrors internal/projection/state.go.
+      // edit means it has none now. The threads are replaced only when the
+      // edit names some: a wake that grew while it waited does, a human's
+      // edit never. Mirrors internal/projection/state.go.
       return {
         ...s,
         queuedPrompts: (s.queuedPrompts ?? []).map((q) =>
-          q.queueId === p.queueId ? { ...q, prompt: p.prompt, images: p.images } : q,
+          q.queueId === p.queueId
+            ? { ...q, prompt: p.prompt, images: p.images, threads: p.threads?.length ? p.threads : q.threads }
+            : q,
         ),
       };
 
@@ -776,6 +794,8 @@ export function applyEvent(state: ThreadState, ev: Event): ThreadState {
           it.images = held.images;
           it.turnId = p.turnId;
           it.commandId = held.commandId;
+          it.origin = nonHuman(p.origin || held.origin);
+          it.threads = held.threads;
         }),
       };
     }

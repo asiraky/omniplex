@@ -60,6 +60,18 @@ export interface PromptImage {
   mediaType: string;
 }
 
+/** Who sent a prompt. Mirrors proto.Origin. */
+export type Origin = "human" | "scheduled" | "wakeup" | "task" | "child_result" | "recovery" | "kickoff";
+
+/** One delegated thread a child_result prompt reports on. `status` is the
+    server's word for it: completed, failed, stopped, needs approval, needs
+    answer, working. */
+export interface PromptThread {
+  id: string;
+  title: string;
+  status: string;
+}
+
 export interface Item {
   id: string;
   kind: "message" | "tool" | "notice" | "artefact" | "card" | "plan" | "approval" | "question";
@@ -81,6 +93,11 @@ export interface Item {
   /** On a user message: the client command that sent it, which is what the
       sender's own drawing of it (the outbox) is matched against. */
   commandId?: string;
+  /** On a user message Omniplex sent rather than a human: who did. Absent
+      means a human typed it, or the log is older than origins. */
+  origin?: Origin;
+  /** On a child_result message: the delegated threads it reports on. */
+  threads?: PromptThread[];
   toolKind?: ToolKind;
   title?: string;
   /** A tool's status; for a card "pending" until answered, then its result;
@@ -649,6 +666,10 @@ export interface QueuedPrompt {
   held?: boolean;
   /** The client command that sent it, if a client did. */
   commandId?: string;
+  /** Who sent it; absent or "human" for a person. */
+  origin?: Origin;
+  /** On a child_result wake: the delegated threads it reports on. */
+  threads?: PromptThread[];
 }
 
 /** How a prompt sent mid-turn reaches the harness: read into the running turn

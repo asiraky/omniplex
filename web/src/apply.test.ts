@@ -1647,6 +1647,57 @@ describe("applyEvent artefact.shown", () => {
   });
 });
 
+// Mirrors internal/projection: who sent a prompt, and for a delegated
+// thread's result which threads it reports on, land on the prompt's item.
+describe("prompt origins", () => {
+  const reported = [
+    { id: "c1", title: "Webhook signature", status: "completed" },
+    { id: "c2", title: "Retry budget", status: "failed" },
+  ];
+  const prompt = (s: ThreadState, id: string) => s.items.find((it) => it.id === id);
+
+  it("keeps a turn's origin and threads from the event", () => {
+    const s = applyEvent(
+      emptyState("s1"),
+      ev(1, "turn.started", { turnId: "t1", prompt: "[Omniplex] Delegated threads finished.", origin: "child_result", threads: reported }),
+    );
+    expect(prompt(s, "prompt:t1")).toMatchObject({ origin: "child_result", threads: reported });
+  });
+
+  it("keeps no origin for a human's prompt", () => {
+    const s = applyEvent(emptyState("s1"), ev(1, "turn.started", { turnId: "t1", prompt: "go", origin: "human" }));
+    expect(prompt(s, "prompt:t1")!.origin).toBeUndefined();
+  });
+
+  it("takes origin and threads from the queue entry a turn starts from", () => {
+    let s = applyEvent(
+      emptyState("s1"),
+      ev(1, "prompt.queued", { queueId: "q1", prompt: "wake", origin: "child_result", threads: reported }),
+    );
+    s = applyEvent(s, ev(2, "turn.started", { turnId: "t1", queueId: "q1" }));
+    expect(prompt(s, "prompt:t1")).toMatchObject({ text: "wake", origin: "child_result", threads: reported });
+    expect(s.queuedPrompts).toHaveLength(0);
+  });
+
+  it("takes origin and threads from the queue entry an injection reads", () => {
+    let s = applyEvent(emptyState("s1"), ev(1, "turn.started", { turnId: "t1", prompt: "go" }));
+    s = applyEvent(s, ev(2, "prompt.queued", { queueId: "q1", prompt: "wake", origin: "child_result", threads: reported }));
+    s = applyEvent(s, ev(3, "prompt.injected", { queueId: "q1", turnId: "t1" }));
+    expect(prompt(s, "prompt:q1")).toMatchObject({ origin: "child_result", threads: reported });
+  });
+
+  it("replaces a queued wake's threads only when the edit names some", () => {
+    let s = applyEvent(
+      emptyState("s1"),
+      ev(1, "prompt.queued", { queueId: "q1", prompt: "wake", origin: "child_result", threads: reported.slice(0, 1) }),
+    );
+    s = applyEvent(s, ev(2, "prompt.edited", { queueId: "q1", prompt: "wake, grown", threads: reported }));
+    expect(s.queuedPrompts[0].threads).toEqual(reported);
+    s = applyEvent(s, ev(3, "prompt.edited", { queueId: "q1", prompt: "reworded" }));
+    expect(s.queuedPrompts[0]).toMatchObject({ prompt: "reworded", threads: reported, origin: "child_result" });
+  });
+});
+
 describe("scheduled prompts", () => {
   const scheduled = (over: Record<string, unknown>) => ({
     id: "s1",

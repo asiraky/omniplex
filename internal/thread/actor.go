@@ -277,14 +277,15 @@ type command struct {
 	mode         string
 	effort       string
 	serviceTier  string
-	recovery     *proto.TurnRecovery // prompt: set when the server started this turn itself
-	plan         *recoveryPlan       // prompt: the restart continuation Recover is sending
-	delivery     string              // prompt: proto.DeliverySteer, proto.DeliveryQueue, or the default
-	origin       proto.Origin        // prompt: who sent it
-	commandID    string              // prompt: the client command frame that sent it, if a client did
-	request      int64               // settle: the request seq the server judged settled
-	keepImages   bool                // edit_queued_prompt: leave the entry's attachments as they are
-	restoreFiles bool                // rewind: put the checkout back too
+	recovery     *proto.TurnRecovery  // prompt: set when the server started this turn itself
+	plan         *recoveryPlan        // prompt: the restart continuation Recover is sending
+	delivery     string               // prompt: proto.DeliverySteer, proto.DeliveryQueue, or the default
+	origin       proto.Origin         // prompt: who sent it
+	threads      []proto.PromptThread // prompt, edit_queued_prompt: the delegated threads a child_result prompt reports on
+	commandID    string               // prompt: the client command frame that sent it, if a client did
+	request      int64                // settle: the request seq the server judged settled
+	keepImages   bool                 // edit_queued_prompt: leave the entry's attachments as they are
+	restoreFiles bool                 // rewind: put the checkout back too
 	// agentSettings are the settings SaveAgent hands the agent's live
 	// thread (adoptAgentSettings).
 	agentSettings *agentSettings
@@ -1037,7 +1038,7 @@ func (r PromptResult) Queued() bool { return r.QueueID != "" }
 // from. origin is who sent it (one of the proto Origin values); only a
 // human's prompt makes the thread owe a done signal.
 func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptImage, origin proto.Origin) (PromptResult, error) {
-	return a.PromptWith(ctx, text, images, proto.DeliveryDefault, origin, "")
+	return a.PromptWith(ctx, text, images, proto.DeliveryDefault, origin, "", nil)
 }
 
 // PromptWith is Prompt with the sender's say on what happens mid-turn:
@@ -1046,9 +1047,11 @@ func (a *Actor) Prompt(ctx context.Context, text string, images []proto.PromptIm
 // origin is who sent it (one of the proto Origin values). commandID is the
 // client command frame that sent it, "" when no client did;
 // the prompt's turn.started or prompt.queued carries it so the client can
-// match its own copy of the send to the server's.
-func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery string, origin proto.Origin, commandID string) (PromptResult, error) {
-	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery, origin: origin, commandID: commandID})
+// match its own copy of the send to the server's. threads, on a child_result
+// prompt, lists the delegated threads it reports on, so the transcript can
+// name them without parsing the text.
+func (a *Actor) PromptWith(ctx context.Context, text string, images []proto.PromptImage, delivery string, origin proto.Origin, commandID string, threads []proto.PromptThread) (PromptResult, error) {
+	v, err := a.call(ctx, command{kind: cmdPrompt, prompt: text, images: images, delivery: delivery, origin: origin, commandID: commandID, threads: threads})
 	if err != nil {
 		return PromptResult{}, err
 	}
@@ -1063,9 +1066,10 @@ func (a *Actor) DequeuePrompt(ctx context.Context, queueID string) error {
 
 // EditQueuedPrompt rewrites a prompt that is still waiting its turn. Nil
 // images keeps the attachments it has; anything else, empty included,
-// replaces them.
-func (a *Actor) EditQueuedPrompt(ctx context.Context, queueID, text string, images *[]proto.PromptImage) error {
-	c := command{kind: cmdEditQueued, reqID: queueID, prompt: text, keepImages: images == nil}
+// replaces them. Nil threads likewise keeps the entry's: only a wake that
+// grew while it waited has new ones to give.
+func (a *Actor) EditQueuedPrompt(ctx context.Context, queueID, text string, images *[]proto.PromptImage, threads []proto.PromptThread) error {
+	c := command{kind: cmdEditQueued, reqID: queueID, prompt: text, keepImages: images == nil, threads: threads}
 	if images != nil {
 		c.images = *images
 	}
@@ -1865,7 +1869,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			// be the first thing to run once the turn ends, jumping a queue
 			// someone has yet to look at. A steer goes to the running turn,
 			// not the queue.
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding(), CommandID: c.commandID, Origin: c.origin}))
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: !steer && a.holding(), CommandID: c.commandID, Origin: c.origin, Threads: c.threads}))
 			if !steer {
 				c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 				return false
@@ -1883,7 +1887,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			if held && a.queuedEntry(a.sendFirst) == nil {
 				a.sendFirst, held = queueID, false
 			}
-			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID, Origin: c.origin}))
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: c.prompt, Images: c.images, Held: held, CommandID: c.commandID, Origin: c.origin, Threads: c.threads}))
 			c.reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 			return false
 		}
@@ -1898,7 +1902,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			// one, puts it back.
 			a.setRecovery(nil)
 		}
-		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "", c.origin, c.commandID)
+		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "", c.origin, c.commandID, c.threads)
 		if err != nil {
 			// A usage limit takes the continuation over: whatever turn goes
 			// next past the held queue carries the note (followLimit).
@@ -1967,7 +1971,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			c.reply <- cmdResult{err: ErrEmptyPrompt}
 			return false
 		}
-		a.append(proto.Emit(proto.PromptEdited, proto.PromptEditedPayload{QueueID: c.reqID, Prompt: c.prompt, Images: images}))
+		a.append(proto.Emit(proto.PromptEdited, proto.PromptEditedPayload{QueueID: c.reqID, Prompt: c.prompt, Images: images, Threads: c.threads}))
 		c.reply <- cmdResult{}
 
 	case cmdSendQueued:
@@ -2381,8 +2385,9 @@ var takeBaseline = (*checkpointer).baseline
 
 // startTurn opens a turn for a prompt and sends it to the harness. The caller
 // has already checked that the thread is open, activated, and idle. origin is
-// who asked for the turn, one of the proto Origin values.
-func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID string, origin proto.Origin, commandID string) (string, error) {
+// who asked for the turn, one of the proto Origin values; threads, on a
+// child_result turn, the delegated threads it reports on.
+func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.PromptImage, recovery *proto.TurnRecovery, queueID string, origin proto.Origin, commandID string, threads []proto.PromptThread) (string, error) {
 	turnID := uuid.NewString()
 	a.turnActive = turnID
 
@@ -2391,7 +2396,7 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 	// large checkout runs to seconds, and a message that sits invisible for
 	// that long looks lost. append records the phase change; no SetPhase
 	// needed here.
-	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID, CommandID: commandID, Origin: origin})); err != nil {
+	if err := a.append(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: turnID, Prompt: prompt, Images: images, Recovery: recovery, QueueID: queueID, CommandID: commandID, Origin: origin, Threads: threads})); err != nil {
 		a.turnActive = ""
 		return "", err
 	}
@@ -2656,7 +2661,7 @@ func (a *Actor) dispatchesNext() bool {
 
 // startQueued starts a queued prompt's turn, and reports whether it did.
 func (a *Actor) startQueued(ctx context.Context, q projection.QueuedPrompt) bool {
-	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID, q.Origin, q.CommandID); err != nil {
+	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID, q.Origin, q.CommandID, q.Threads); err != nil {
 		a.logf("queued prompt on %s: %v", a.ID, err)
 		// A harness that refused one prompt — a login that expired, a
 		// checkout that went away — refuses the next for the same reason,
@@ -2795,7 +2800,7 @@ func (a *Actor) sendQueued(ctx context.Context, queueID string, reply chan cmdRe
 		reply <- cmdResult{value: PromptResult{QueueID: queueID}}
 		return
 	}
-	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID, q.Origin, q.CommandID)
+	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID, q.Origin, q.CommandID, q.Threads)
 	if err != nil {
 		reply <- cmdResult{err: err}
 		return

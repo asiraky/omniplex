@@ -819,7 +819,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 	if err != nil {
 		return "", err
 	}
-	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, proto.OriginKickoff, "")
+	res, err := actor.PromptWith(ctx, a.Prompt, nil, proto.DeliveryDefault, proto.OriginKickoff, "", nil)
 	if err != nil {
 		return "", err
 	}
@@ -2250,6 +2250,7 @@ func (o *orchestrator) flush(parent string) {
 			continue
 		}
 		text, some := wakeText(entries)
+		threads := wakeThreads(entries)
 		if !some && qid == "" {
 			// Everything in it was delivered another way or its thread
 			// deleted: unless more came meanwhile, there is nothing to wake
@@ -2271,7 +2272,7 @@ func (o *orchestrator) flush(parent string) {
 			return
 		}
 		if qid != "" {
-			if actor.EditQueuedPrompt(ctx, qid, text, nil) == nil {
+			if actor.EditQueuedPrompt(ctx, qid, text, nil, threads) == nil {
 				o.mu.Lock()
 				b.sent = len(entries)
 				o.persistWake(parent)
@@ -2293,7 +2294,7 @@ func (o *orchestrator) flush(parent string) {
 		if err := actor.Recover(ctx); err != nil {
 			o.s.logf("continue %s before its wake: %v", parent, err)
 		}
-		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, proto.OriginChildResult, "")
+		res, err := actor.PromptWith(ctx, text, nil, proto.DeliveryQueue, proto.OriginChildResult, "", threads)
 		if err != nil {
 			o.s.logf("wake %s: %v", parent, err)
 			o.forget(parent, b)
@@ -2454,6 +2455,28 @@ func wakeText(entries []wakeEntry) (text string, some bool) {
 		parts = append(parts, fmt.Sprintf("Delegated thread %s [%s]:\n%s", threadLink(e.id, e.title), e.status, inline(e.id, e.text, &budget)))
 	}
 	return strings.Join(parts, "\n\n"), len(parts) > 1
+}
+
+// wakeThreads is the threads wakeText reports on, in its order: what the
+// transcript lists for the wake without parsing its text. A thread with more
+// than one piece of news in the wake (a question, then its finish) is listed
+// once, where it first appears, with how it stands now.
+func wakeThreads(entries []wakeEntry) []proto.PromptThread {
+	var out []proto.PromptThread
+	at := map[string]int{}
+	for _, e := range entries {
+		if e.gone {
+			continue
+		}
+		t := proto.PromptThread{ID: e.id, Title: e.title, Status: e.status}
+		if i, ok := at[e.id]; ok {
+			out[i] = t
+			continue
+		}
+		at[e.id] = len(out)
+		out = append(out, t)
+	}
+	return out
 }
 
 // threadLink is a thread as an omniplex-thread:// link, which the web app

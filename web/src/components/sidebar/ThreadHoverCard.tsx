@@ -1,25 +1,21 @@
-import { FolderGit2Icon, FolderIcon, GitBranchIcon } from "lucide-react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useRef, useState, type ReactNode } from "react";
 
-import { HarnessBadge } from "~/components/HarnessBadge";
-import { fmtAgo } from "~/lib/format";
-import { cn } from "~/lib/utils";
-import type { ThreadMeta } from "~/protocol";
-import { attentionLabel } from "~/threadStatus";
+import { chunk } from "~/lib/chunk";
 import { CAN_HOVER, DESKTOP } from "~/useMediaQuery";
-import { useNow } from "~/useNow";
+
+import type { CardProps } from "./ThreadHoverCardBody";
 
 /** Long enough that sweeping the pointer down the list opens nothing. */
 const OPEN_DELAY_MS = 500;
 
-type CardProps = {
-  s: ThreadMeta;
-  /** The row's own `new` badge: the card says it in words, never on its own reckoning. */
-  isNew: boolean;
-  projectName: (id?: string) => string | undefined;
-  accentOf: (harness: string) => string | undefined;
-};
+// The card's contents, fetched once a mouse is over the list rather than with
+// the first paint: a phone never shows one, and a mouse resting on a row for
+// the open delay gives the fetch long enough to land.
+const body = chunk(() => import("./ThreadHoverCardBody").then((m) => m.ThreadHoverCardBody));
+
+/** Fetch the card's contents now, for a caller that cannot wait for the first hover. */
+export const loadThreadHoverCard = () => body.load();
 
 /**
  * Only with a mouse, and only beside a docked sidebar. Touch has no hover;
@@ -30,74 +26,6 @@ type CardProps = {
  */
 function previewable() {
   return window.matchMedia(CAN_HOVER).matches && window.matchMedia(DESKTOP).matches;
-}
-
-function Line({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 items-start gap-2">
-      <span className="flex h-4 shrink-0 items-center">{icon}</span>
-      <span className="min-w-0 break-all">{children}</span>
-    </div>
-  );
-}
-
-/**
- * The card itself. Everything on it is already in the sidebar's summary of
- * the thread: hovering never asks the server for anything.
- */
-function Card({ s, isNew, projectName, accentOf }: CardProps) {
-  const now = useNow();
-  const status = attentionLabel(s);
-  const project = projectName(s.projectId);
-  const ago = fmtAgo(s.updatedAt, now);
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="text-[13px] leading-snug font-medium [overflow-wrap:anywhere]">
-        {s.title || "Untitled"}
-      </div>
-      {status && (
-        <div className="flex items-center gap-2 text-xs">
-          <span
-            aria-hidden
-            className={cn(
-              "size-2 shrink-0 rounded-full",
-              status.tone === "busy" && "bg-primary motion-safe:animate-pulse",
-              status.tone === "waiting" && "bg-attention",
-              status.tone === "failed" && "bg-destructive",
-              status.tone === "quiet" && "bg-muted-foreground/50",
-            )}
-          />
-          <span>{status.label}</span>
-          {isNew && <span className="text-muted-foreground">· new since you last looked</span>}
-        </div>
-      )}
-      <div className="text-muted-foreground grid gap-1 font-mono text-[11px]">
-        {project && <Line icon={<FolderIcon aria-hidden className="size-3" />}>{project}</Line>}
-        {/* The row shortens the checkout to two segments, or drops it for the
-            branch; the whole path is what tells two worktrees of one project
-            apart. */}
-        <Line icon={<FolderGit2Icon aria-hidden className="size-3" />}>{s.cwd}</Line>
-        {s.branch && (
-          <Line icon={<GitBranchIcon aria-hidden className="size-3" />}>{s.branch}</Line>
-        )}
-        <Line
-          icon={
-            <HarnessBadge harness={s.harness} accent={accentOf(s.harness)} className="size-3" />
-          }
-        >
-          {[s.model || s.harness, s.mode].filter(Boolean).join(" · ")}
-        </Line>
-      </div>
-      <div className="text-muted-foreground flex flex-wrap gap-x-2 text-[11px]">
-        <span>Updated {ago === "now" ? "just now" : `${ago} ago`}</span>
-        {!!s.scheduledCount && (
-          <span>
-            · {s.scheduledCount} scheduled message{s.scheduledCount === 1 ? "" : "s"}
-          </span>
-        )}
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -128,20 +56,24 @@ export function ThreadHoverCard({
   const [open, setOpen] = useState(false);
   const pointerOn = useRef(false);
   if (disabled) return children;
+  const Body = body.get();
   return (
-    <TooltipPrimitive.Provider
-      delayDuration={OPEN_DELAY_MS}
-      skipDelayDuration={0}
-      disableHoverableContent
-    >
+    <TooltipPrimitive.Provider delayDuration={OPEN_DELAY_MS} skipDelayDuration={0} disableHoverableContent>
       <TooltipPrimitive.Root
         open={open}
-        onOpenChange={(next) => setOpen(next && pointerOn.current && previewable())}
+        onOpenChange={(next) => {
+          const show = next && pointerOn.current && previewable();
+          // Not here yet: open once it is, if the pointer stayed.
+          if (show && !body.get()) void body.load().then((got) => got && pointerOn.current && setOpen(true));
+          else setOpen(show);
+        }}
       >
         <TooltipPrimitive.Trigger
           asChild
           onPointerMove={(e) => {
-            if (e.pointerType !== "touch") pointerOn.current = true;
+            if (e.pointerType === "touch") return;
+            pointerOn.current = true;
+            void body.load();
           }}
           onPointerLeave={() => {
             pointerOn.current = false;
@@ -158,7 +90,7 @@ export function ThreadHoverCard({
             collisionPadding={8}
             className="bg-popover text-popover-foreground animate-in fade-in-0 zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 z-50 w-72 max-w-(--radix-tooltip-content-available-width) origin-(--radix-tooltip-content-transform-origin) rounded-lg border p-3 shadow-md"
           >
-            <Card {...card} />
+            {Body && <Body {...card} />}
           </TooltipPrimitive.Content>
         </TooltipPrimitive.Portal>
       </TooltipPrimitive.Root>

@@ -6,7 +6,7 @@ import type { Item, QueuedPrompt } from "~/protocol";
 import { buildRows, promptKey, reuseRows, sendRow, type LocalSend, type Row } from "~/rows";
 
 import { liveActivity } from "./liveActivity";
-import type { Recovered } from "./Message";
+import type { Recovered } from "./SystemPrompt";
 import type { TranscriptState } from "./transcriptState";
 import { backgroundCallsKey, parseBackgroundCalls } from "./workCalls";
 
@@ -18,10 +18,13 @@ function newestAgentText(items: Item[]): Item | undefined {
   return undefined;
 }
 
+// Only a prompt a person sent is lifted: one Omniplex sent (a delegated
+// thread reporting back, a schedule) lands while the reader is elsewhere in
+// the transcript, and moving the view for it would yank them away.
 function newestPrompt(items: Item[]): string | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.kind === "message" && it.role === "user") return promptKey(it);
+    if (it.kind === "message" && it.role === "user" && !it.origin) return promptKey(it);
   }
   return undefined;
 }
