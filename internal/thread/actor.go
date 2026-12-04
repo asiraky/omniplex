@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -182,7 +181,7 @@ type Actor struct {
 	// the middle of, or background work the agent was waiting on. Recover
 	// consumes it; see recovery.go.
 	recovery *recoveryPlan
-	// workAck is the thread's WorkAckSeq: failed jobs that finished at or
+	// workAck is the thread's WorkAckSeq: failed subagents that finished at or
 	// before it are dismissed. storedWork is the rollup last written to the
 	// thread's row, so a write happens only when it changes. Actor-loop only;
 	// both are seeded from the row the actor starts from (seedWork).
@@ -1207,10 +1206,8 @@ type JobOutput struct {
 	Replace bool `json:"replace,omitempty"`
 }
 
-// JobOutput reads the job's output file from offset, or with a negative
-// offset its last -offset bytes (from the start of the file if it is
-// shorter), so a reader can show how a job ended without reading it all.
-// Either way Offset is where the read stopped, ready for the next poll. A
+// JobOutput reads the job's output file from offset (a negative one is the
+// start). Offset is where the read stopped, ready for the next poll. A
 // job with no output file answers with its tool call's text in one piece
 // (see Replace); one with neither is refused.
 func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobOutput, error) {
@@ -1271,26 +1268,13 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobO
 		return JobOutput{}, fmt.Errorf("job %q output is not a regular file", jobID)
 	}
 	out.LastActivityAt = max(out.LastActivityAt, info.ModTime().UnixMilli())
-	tail := offset < 0
-	if tail {
-		offset = max(info.Size()+offset, 0)
-	}
-	if offset > info.Size() {
-		offset = info.Size()
-	}
+	offset = min(max(offset, 0), info.Size())
 	buf := make([]byte, jobOutputChunk)
 	n, err := f.ReadAt(buf, offset)
 	if err != nil && err != io.EOF {
 		return JobOutput{}, err
 	}
-	text := buf[:n]
-	if tail {
-		// A tail can start inside a character: drop its broken front.
-		for k := 0; k < utf8.UTFMax-1 && len(text) > 0 && !utf8.RuneStart(text[0]); k++ {
-			text = text[1:]
-		}
-	}
-	out.Text, out.Offset = string(text), offset+int64(n)
+	out.Text, out.Offset = string(buf[:n]), offset+int64(n)
 	out.Done = proto.JobDone(job.Status) && out.Offset >= info.Size()
 	return out, nil
 }

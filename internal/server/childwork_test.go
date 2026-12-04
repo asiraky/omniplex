@@ -121,7 +121,7 @@ func TestAckWorkResendsTheRowPromptly(t *testing.T) {
 		return ev.Seq
 	}
 	for _, id := range []string{"f1", "f2"} {
-		add(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: id, Kind: proto.JobShell, Status: proto.JobRunning}))
+		add(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: id, Kind: proto.JobAgent, Status: proto.JobRunning}))
 	}
 	first := add(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "f1", Status: proto.JobFailed}))
 	add(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "f2", Status: proto.JobFailed}))

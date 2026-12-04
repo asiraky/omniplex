@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { WorkNode, WorkRollup, WorkState } from "~/lib/work";
+import { nodeState, type WorkNode, type WorkRollup, type WorkState } from "~/lib/work";
 import type { Job, ThreadMeta } from "~/protocol";
 
 import { beyondItself, spentText } from "./format";
@@ -75,6 +75,28 @@ describe("nodeLine for a delegated thread", () => {
 
   it("says done when nothing runs under it", () => {
     expect(nodeLine({ ...thread("done"), rollup: none }, 0).text).toBe("done");
+  });
+});
+
+describe("nodeLine for a job", () => {
+  const ended = (over: Partial<Job>): WorkNode => {
+    const job = { id: "j", kind: "shell", status: "failed", usage: {}, ...over } as Job;
+    return { kind: job.kind as WorkNode["kind"], id: "j", state: nodeState(job, 0, new Set()), job, children: [], moreDone: 0 };
+  };
+
+  it("says how a failed shell or monitor ended, with no tone", () => {
+    expect(nodeLine(ended({ exitCode: 144, error: "polling\nTerminated\n" }), 0)).toEqual({ text: "exit 144 · Terminated" });
+    expect(nodeLine(ended({ kind: "monitor", error: "gone" }), 0)).toEqual({ text: "gone" });
+    expect(nodeLine(ended({}), 0)).toEqual({ text: "ended" });
+  });
+
+  it("says a failed subagent failed, in the fail tone", () => {
+    expect(nodeLine(ended({ kind: "agent", error: "context overflow" }), 0)).toEqual({ text: "context overflow", tone: "fail" });
+    expect(nodeLine(ended({ kind: "agent" }), 0)).toEqual({ text: "failed", tone: "fail" });
+  });
+
+  it("still says a plain stop is a stop", () => {
+    expect(nodeLine(ended({ status: "stopped" }), 0)).toEqual({ text: "stopped" });
   });
 });
 

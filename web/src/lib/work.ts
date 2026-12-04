@@ -35,7 +35,7 @@ export interface WorkRollup {
   /** Approvals and questions waiting on the user, and delegated threads
       that need them (one each, at least). */
   needsYou: number;
-  /** Failed jobs not yet dismissed. */
+  /** Failed subagents not yet dismissed (failedAgentUnacked). */
   failed: number;
 }
 
@@ -107,9 +107,11 @@ export function listed(j: Job): boolean {
 }
 
 /**
- * A job's state at `now` (unix ms). Waiting when a pending request names it,
- * or the harness paused it; quiet when live but silent past its kind's
- * threshold, measured from its last activity, else its start.
+ * A job's state at `now` (unix ms), as its status says. Waiting when a
+ * pending request names it, or the harness paused it; quiet when live but
+ * silent past its kind's threshold, measured from its last activity, else
+ * its start. The transcript's lines read this; the Work model reads
+ * nodeState.
  */
 export function jobState(job: Job, now: number, pendingJobIds: ReadonlySet<string>): WorkState {
   switch (job.status) {
@@ -130,10 +132,20 @@ export function jobState(job: Job, now: number, pendingJobIds: ReadonlySet<strin
   return since !== undefined && now - since > limit ? "quiet" : "running";
 }
 
-/** A failure the user has not dismissed: it finished after the thread's
-    workAckSeq. */
-export function failedUnacked(j: Job, workAckSeq: number): boolean {
-  return j.status === "failed" && (j.finishedSeq ?? 0) > workAckSeq;
+/** A job's state as the Work model shows it: a failed shell or monitor is
+    finished work like any other, muted, and its line says how it ended. Only
+    a failed subagent is a failure (failedAgentUnacked). */
+export function nodeState(job: Job, now: number, pendingJobIds: ReadonlySet<string>): WorkState {
+  const s = jobState(job, now, pendingJobIds);
+  return s === "failed" && job.kind !== "agent" ? "stopped" : s;
+}
+
+/** A failure the user is shown, counted and kept until dismissed: a listed
+    subagent that failed after the thread's workAckSeq. A shell or monitor
+    that fails is never one: the agent that started it has its result.
+    Mirrors failedAgent in internal/projection/work.go. */
+export function failedAgentUnacked(j: Job, workAckSeq: number): boolean {
+  return j.status === "failed" && j.kind === "agent" && listed(j) && (j.finishedSeq ?? 0) > workAckSeq;
 }
 
 /** The chain of jobs from the outermost down to `id`, for a breadcrumb.
@@ -194,10 +206,11 @@ export interface WorkNode {
 
 export interface WorkSections {
   needsYou: NeedsYouEntry[];
-  /** Failed jobs not yet dismissed, in start order. */
+  /** Failed subagents not yet dismissed, in start order. */
   failed: Job[];
   /** Live jobs nested by parentJobId (a finished job stays as the node that
-      holds a live one), then the delegated threads with anything going on,
+      holds a live one, and sits beside live work under the same parent),
+      then the delegated threads with anything going on,
       nested by parentId; all in start order. */
   running: WorkNode[];
   /** How many nodes in `running` are live (running, quiet or waiting), at
@@ -205,8 +218,8 @@ export interface WorkSections {
   runningCount: number;
   /** Finished since the latched lastViewedSeq, newest first: jobs, and
       direct children whose turn ended and that nobody has read since. A stop
-      fades like a finish (spec 6.2). Not failures (those are in `failed`),
-      not anything already in `running`. Fold with foldDone. */
+      fades like a finish (spec 6.2), and so does a failed shell or monitor.
+      Not failed subagents (those are in `failed`), not anything already in `running`. Fold with foldDone. */
   sinceLastLooked: WorkNode[];
   historyCount: number;
 }
@@ -279,7 +292,7 @@ export function workSections(input: WorkInput): WorkSections {
     if (!request.card) needs.push({ kind: "question", request, crumb: [] });
   for (const t of needsYouUnder(tree, threadId)) needs.push({ kind: "thread", thread: t, crumb: threadPath(tree, threadId, t.id) });
 
-  const failed = jobs.filter((j) => failedUnacked(j, workAckSeq));
+  const failed = jobs.filter((j) => failedAgentUnacked(j, workAckSeq));
   const failedIds = new Set(failed.map((j) => j.id));
 
   // The running tree: every live job and the jobs above it. A parent the
@@ -301,7 +314,8 @@ export function workSections(input: WorkInput): WorkSections {
     const shown =
       inTree.has(j.id) ||
       // A finished job beside live work under the same parent: what that
-      // parent got done so far. Not a failure: that is pulled out to the top.
+      // parent got done so far, a failed shell included. Not a failed
+      // subagent: that is pulled out to the top.
       (p !== undefined && inTree.has(p) && !failedIds.has(j.id));
     if (!shown) continue;
     placed.add(j.id);
@@ -325,7 +339,7 @@ export function workSections(input: WorkInput): WorkSections {
     return {
       kind: j.kind as WorkNode["kind"],
       id: j.id,
-      state: jobState(j, now, pendingJobIds),
+      state: nodeState(j, now, pendingJobIds),
       job: j,
       children,
       moreDone: done.length - keep.size,
@@ -366,7 +380,7 @@ export function workSections(input: WorkInput): WorkSections {
   for (const j of jobs) {
     if (live(j) || failedIds.has(j.id) || placed.has(j.id)) continue;
     if ((j.finishedSeq ?? 0) <= lastViewedSeq) continue;
-    since.push({ kind: j.kind as WorkNode["kind"], id: j.id, state: jobState(j, now, pendingJobIds), job: j, children: [], moreDone: 0 });
+    since.push({ kind: j.kind as WorkNode["kind"], id: j.id, state: nodeState(j, now, pendingJobIds), job: j, children: [], moreDone: 0 });
   }
   // A delegated thread's done row: its turn ended and nobody has read it
   // since. The parent's seqs say nothing about a child's, so the child's own
@@ -491,7 +505,7 @@ export function tabBadge(r: WorkRollup): { count: number; tone: "amber" | "red" 
 }
 
 /**
- * What to acknowledge to dismiss failures. workAckSeq is one watermark per
+ * What to acknowledge to dismiss failed subagents. workAckSeq is one watermark per
  * thread, so dismissing one row acks up to its finishedSeq and with it every
  * failure that finished before (an older failure cannot outlive a newer
  * dismissal). Without `jobId`, all of them: up to the newest. `failedLeft`
@@ -503,7 +517,7 @@ export function dismissal(
   workAckSeq: number,
   jobId?: string,
 ): { seq: number; failedLeft: number } | null {
-  const open = jobs.filter((j) => failedUnacked(j, workAckSeq));
+  const open = jobs.filter((j) => failedAgentUnacked(j, workAckSeq));
   let seq: number;
   if (jobId) {
     const j = open.find((x) => x.id === jobId);

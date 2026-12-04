@@ -666,8 +666,8 @@ type State struct {
 	// The job indexes, built together by reindexJobs and nil together
 	// until then (see indexJobs). jobIndex is id→position; jobByCall is
 	// spawn tool call id→position; liveJobs is the positions of jobs not
-	// done; failedJobs is the failed ones in finishedSeq order, with
-	// failedAt the seq each was filed under.
+	// done; failedJobs is the failed subagents (see failedAgent) in
+	// finishedSeq order, with failedAt the seq each was filed under.
 	jobIndex   map[string]int
 	jobByCall  map[string]int
 	liveJobs   map[int]struct{}

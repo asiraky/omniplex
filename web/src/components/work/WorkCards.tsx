@@ -1,17 +1,16 @@
 import { ChevronRightIcon, CircleAlertIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import type { ChildPrompt } from "~/lib/childPrompts";
 import { jobLabel } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
 import type { NeedsYouEntry } from "~/lib/work";
-import type { Job, JobOutputResult, PendingPermission } from "~/protocol";
+import type { Job, PendingPermission } from "~/protocol";
 import { formatDuration } from "~/rows";
 import { childStatus } from "~/threadTree";
-import { useLatest } from "~/useLatest";
 
-import { approveDeny, btnClass, FAILED_TAIL_BYTES, tailLines } from "./cards";
+import { approveDeny, btnClass, tailLines } from "./cards";
 
 /** Where a request or a failure came from: `#441 › agent: e2e › Bash`. */
 function Crumb({ parts }: { parts: string[] }) {
@@ -146,79 +145,23 @@ function Code({ children }: { children: ReactNode }) {
   return <code className="bg-muted truncate rounded-[4px] px-1 font-mono text-[.92em] font-normal">{children}</code>;
 }
 
-/**
- * The end of a failed shell's output, read once when its card mounts: what
- * the snapshot holds is the harness's summary of the call (Claude) or
- * nothing (Codex, Pi), not what the shell printed. A negative offset asks
- * the server for the last that many bytes; a job with no output file
- * answers with its call's text, whole. Empty until it lands, and on a
- * failed read, which leaves the card to what the snapshot says.
- */
-function useFailedOutput(
-  threadId: string | undefined,
-  job: Job,
-  command: ((name: string, args: unknown) => Promise<any>) | undefined,
-  want: boolean,
-): string {
-  const [read, setRead] = useState<{ jobId: string; text: string } | null>(null);
-  // Through a ref, so a new command function never asks again.
-  const commandRef = useLatest(command);
-  const can = want && !!threadId && !!command;
-  useEffect(() => {
-    const run = commandRef.current;
-    if (!can || !threadId || !run) return;
-    let live = true;
-    run("thread_job_output", { threadId, jobId: job.id, offset: -FAILED_TAIL_BYTES })
-      .then((res: JobOutputResult) => {
-        if (live) setRead({ jobId: job.id, text: res.replace ? res.text : fromLineStart(res) });
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [can, threadId, job.id, commandRef]);
-  return read?.jobId === job.id ? read.text : "";
-}
-
-/** A read from the middle of a file starts mid-line: that fragment is
-    dropped, when there is a whole line after it. */
-function fromLineStart(res: JobOutputResult): string {
-  const whole = new TextEncoder().encode(res.text).length >= res.offset;
-  if (whole) return res.text;
-  const nl = res.text.indexOf("\n");
-  return nl >= 0 && nl < res.text.trimEnd().length ? res.text.slice(nl + 1) : res.text;
-}
-
-/**
- * A failed job, kept until dismissed (design 2.4). A shell shows the end
- * of its output (useFailedOutput), what the snapshot says until that lands;
- * an agent shows its error.
- */
+/** A failed subagent, kept until dismissed (design 2.4), with its error.
+    Only a subagent fails here: a failed shell or monitor is finished work. */
 export function FailedCard({
   job,
   phone,
   crumb,
-  threadId,
-  command,
   onDismiss,
   onOpen,
-  onCopy,
 }: {
   job: Job;
   phone: boolean;
   crumb: string[];
-  /** The thread the job is of, and the ws command to read its output with;
-      without both, the card shows what the snapshot says. */
-  threadId?: string;
-  command?: (name: string, args: unknown) => Promise<any>;
   onDismiss: () => void;
   onOpen: () => void;
-  onCopy?: () => void;
 }) {
   const b = btnClass(phone);
-  const shell = job.kind === "shell" || job.kind === "monitor";
-  const output = useFailedOutput(threadId, job, command, shell);
-  const out = tailLines(output.trim() ? output : job.error || job.activity, phone ? 2 : 3);
+  const out = tailLines(job.error || job.activity, 3);
   const ran = job.startedAt && job.finishedAt ? formatDuration(job.finishedAt - job.startedAt) : "";
   return (
     <div
@@ -229,27 +172,20 @@ export function FailedCard({
       <Crumb parts={crumb.length ? crumb : [job.kind]} />
       <div className={cn("flex min-w-0 items-center gap-2 font-semibold", phone ? "text-[13.5px]" : "text-[12.5px]")}>
         <TriangleAlertIcon aria-hidden className="text-destructive size-3.5 shrink-0" />
-        <span className={cn("min-w-0 truncate", shell && "font-mono font-medium")}>{jobLabel(job)}</span>
-        <span className="text-muted-foreground shrink-0 font-normal tabular-nums">
-          {[job.exitCode !== undefined ? `exit ${job.exitCode}` : "", ran].filter(Boolean).join(" · ")}
-        </span>
+        <span className="min-w-0 truncate">{jobLabel(job)}</span>
+        {ran && <span className="text-muted-foreground shrink-0 font-normal tabular-nums">{ran}</span>}
       </div>
-      {out && (!phone || shell) && (
+      {out && !phone && (
         <pre className="text-foreground/80 bg-muted rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-[1.45] break-all whitespace-pre-wrap">
           {out}
         </pre>
       )}
       <Buttons phone={phone}>
-        {!phone && onCopy && (
-          <Button className={b} variant="ghost" onClick={onCopy}>
-            Copy
-          </Button>
-        )}
         <Button className={b} variant="ghost" onClick={onDismiss}>
           Dismiss
         </Button>
         <Button className={b} variant="outline" onClick={onOpen}>
-          {shell ? "Tail" : "Open"}
+          Open
         </Button>
       </Buttons>
     </div>

@@ -692,6 +692,7 @@ export function App() {
                 onOpenThread={showThread}
                 clientRef={clientRef}
                 onAckWork={wire.ackWork}
+                pageVisible={pageVisible}
               />
             ) : nav.creating?.assistant ? (
               <Suspense fallback={null}>

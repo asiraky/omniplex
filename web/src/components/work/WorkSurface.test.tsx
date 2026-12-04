@@ -131,7 +131,7 @@ describe("WorkSurface sections", () => {
     const { actions } = mount({
       pending: [pending],
       jobs: [
-        job("pnpm test", { status: "failed", exitCode: 1, finishedSeq: 5, finishedAt: NOW }),
+        job("broke", { kind: "agent", status: "failed", finishedSeq: 5, finishedAt: NOW }),
         job("a1", { kind: "agent", name: "Explore" }),
         job("pnpm lint", { status: "completed", exitCode: 0, finishedSeq: 9, finishedAt: NOW }),
         job("old", { status: "completed", exitCode: 0, finishedSeq: 3, finishedAt: NOW }),
@@ -156,21 +156,45 @@ describe("WorkSurface sections", () => {
     expect(screen.queryByRole("button", { name: /History/ })).toBeNull();
   });
 
-  it("keeps a failed shell, with its last output, after the reader has looked", () => {
+  it("keeps a failed subagent, with the end of its error, after the reader has looked", () => {
     mount({
-      jobs: [job("pnpm test", { status: "failed", exitCode: 1, finishedSeq: 5, error: "one\ntwo\nthree\nFAIL auth.test.ts" })],
+      jobs: [job("Explore", { kind: "agent", status: "failed", finishedSeq: 5, error: "one\ntwo\nthree\ncontext overflow" })],
       lastViewedSeq: 100,
     });
-    const card = screen.getByRole("group", { name: "Failed: pnpm test" });
-    expect(card.textContent).toContain("FAIL auth.test.ts");
+    const card = screen.getByRole("group", { name: "Failed: Explore" });
+    expect(card.textContent).toContain("context overflow");
     expect(card.textContent).not.toContain("one");
+  });
+
+  it("files a failed shell and monitor under Since you last looked, saying how they ended, and nothing as failed", () => {
+    mount({
+      jobs: [
+        job("stall check", { status: "failed", exitCode: 144, finishedSeq: 5, finishedAt: NOW, error: "x\nTerminated" }),
+        job("watch", { kind: "monitor", status: "failed", finishedSeq: 6, finishedAt: NOW }),
+      ],
+    });
+    expect(headings()).toEqual(["Since you last looked"]);
+    expect(screen.queryByRole("button", { name: /Dismiss/ })).toBeNull();
+    expect(row("stall check")!.textContent).toContain("exit 144 · Terminated");
+    expect(row("watch")).toBeTruthy();
+  });
+
+  it("places a failed shell a running subagent ran under it, as done work", () => {
+    mount({
+      jobs: [
+        job("a1", { kind: "agent", name: "Explore" }),
+        job("sh1", { name: "pnpm e2e", parentJobId: "a1", status: "failed", exitCode: 1, finishedSeq: 4, finishedAt: NOW }),
+      ],
+    });
+    expect(headings()).toEqual(["Running · 1"]);
+    expect(row("a1")!.parentElement!.contains(row("sh1"))).toBe(true);
   });
 
   it("dismisses one failure up to its seq, and all of them at once", () => {
     const { actions } = mount({
       jobs: [
-        job("first", { status: "failed", exitCode: 1, finishedSeq: 5 }),
-        job("second", { status: "failed", exitCode: 1, finishedSeq: 8 }),
+        job("first", { kind: "agent", status: "failed", finishedSeq: 5 }),
+        job("second", { kind: "agent", status: "failed", finishedSeq: 8 }),
       ],
       workAckSeq: 2,
     });
@@ -182,7 +206,7 @@ describe("WorkSurface sections", () => {
   });
 
   it("leaves dismissed failures out", () => {
-    mount({ jobs: [job("first", { status: "failed", exitCode: 1, finishedSeq: 5 })], workAckSeq: 5 });
+    mount({ jobs: [job("first", { kind: "agent", status: "failed", finishedSeq: 5 })], workAckSeq: 5 });
     expect(screen.queryByRole("group", { name: "Failed: first" })).toBeNull();
   });
 
@@ -198,14 +222,14 @@ describe("WorkSurface sections", () => {
     expect(row("sh1")).toBeNull();
   });
 
-  it("names the agent a failed subagent shell ran under", () => {
+  it("names the agent a failed subagent ran under", () => {
     mount({
       jobs: [
         job("a1", { kind: "agent", name: "Explore" }),
-        job("sh1", { name: "pnpm e2e", parentJobId: "a1", status: "failed", exitCode: 1, finishedSeq: 4 }),
+        job("a2", { kind: "agent", name: "Review", parentJobId: "a1", status: "failed", finishedSeq: 4 }),
       ],
     });
-    expect(screen.getByRole("group", { name: "Failed: pnpm e2e" }).textContent).toContain("agent: Explore");
+    expect(screen.getByRole("group", { name: "Failed: Review" }).textContent).toContain("agent: Explore");
   });
 
   it("keeps a thread with hundreds of finished jobs to what runs, and the rest behind a History fold", () => {
@@ -393,7 +417,7 @@ describe("WorkSurface focus", () => {
     vi.mocked(Element.prototype.scrollIntoView).mock.contexts.map((el) => (el as HTMLElement).dataset.workSection);
 
   it("scrolls to the section asked for, once per nonce", () => {
-    const jobs = [job("f1", { status: "failed", exitCode: 1, finishedSeq: 5 }), job("sh1")];
+    const jobs = [job("f1", { kind: "agent", status: "failed", finishedSeq: 5 }), job("sh1")];
     const { refocus, onFocusTaken } = mount({ jobs, focus: { section: "failed", nonce: 1 } });
     expect(scrolledTo()).toEqual(["failed"]);
     expect(onFocusTaken).toHaveBeenCalledWith(1);
