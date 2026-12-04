@@ -418,8 +418,6 @@ function touchJobs(jobs: Job[], calls: (string | undefined)[], ts: number): Job[
   return out;
 }
 
-// applyEvent returns a new state. Events at or below the applied cursor are
-// discarded, which is what makes at-least-once delivery safe.
 /** A prompt's origin as its item keeps it: only when Omniplex sent it. A
     human's prompt carries none, as on the server. */
 function nonHuman(origin: Origin | undefined): Origin | undefined {
@@ -582,6 +580,8 @@ function answered(q: QuestionAnswer, value: unknown): QuestionAnswer {
   return answer === undefined ? q : { ...q, answer };
 }
 
+// applyEvent returns a new state. Events at or below the applied cursor are
+// discarded, which is what makes at-least-once delivery safe.
 export function applyEvent(state: ThreadState, ev: Event): ThreadState {
   if (ev.seq <= state.seq) return state;
   const s: ThreadState = { ...state, seq: ev.seq };

@@ -11,7 +11,7 @@ import { threadTree } from "~/threadTree";
 
 import { Message } from "./Message";
 import type { Recovered } from "./SystemPrompt";
-import { ProjectNameContext, ThreadTreeContext } from "./workLine";
+import { ThreadTreeContext } from "./workLine";
 
 const WAKE =
   "[Omniplex] Delegated threads finished.\n\nDelegated thread [@Webhook signature](omniplex-thread://c1) [completed]:\nAll green.";
@@ -40,9 +40,7 @@ function mount(
     <ThreadStoreContext.Provider value={createThreadStore(emptyState("me"))}>
       <OpenThreadContext.Provider value={open}>
         <ThreadTreeContext.Provider value={threadTree(threads)}>
-          <ProjectNameContext.Provider value={(id) => (id === "p1" ? "Omniplex" : undefined)}>
-            <Message item={item} threadId="me" streaming={false} artefacts={[]} recovered={recovered} />
-          </ProjectNameContext.Provider>
+          <Message item={item} threadId="me" streaming={false} artefacts={[]} recovered={recovered} />
         </ThreadTreeContext.Provider>
       </OpenThreadContext.Provider>
     </ThreadStoreContext.Provider>,
@@ -112,11 +110,12 @@ describe("a delegated thread's result", () => {
     expect(open).toHaveBeenLastCalledWith("c3");
   });
 
-  it("names the project of a thread the list knows", () => {
-    mount(prompt({ origin: "child_result", threads: reported.slice(0, 1) }), {
-      threads: [meta({ id: "c1", projectId: "p1" })],
-    });
-    expect(screen.getByRole("listitem").textContent).toBe("Omniplex · #786 Webhook signature covers timestamp· finished");
+  it("opens a wake's full report on a tap, keeping its thread lines", () => {
+    mount(prompt({ origin: "child_result", threads: reported.slice(0, 1), text: "the whole report" }));
+    expect(screen.queryByText("the whole report")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delegated thread reported back" }));
+    expect(screen.getByText("the whole report")).toBeTruthy();
+    expect(screen.getByRole("listitem").textContent).toContain("finished");
   });
 
   it("falls back to one line when the log names no threads", () => {

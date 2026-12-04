@@ -690,7 +690,6 @@ export function App() {
                 onSendAndNewThread={(preset) => startNew({ ...preset, focus: isDesktop })}
                 find={find}
                 onOpenThread={showThread}
-                projectName={projectName}
                 clientRef={clientRef}
                 onAckWork={wire.ackWork}
                 pageVisible={pageVisible}

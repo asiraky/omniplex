@@ -19,7 +19,7 @@ import type { Item, Origin, PromptThread, TurnRecovery } from "~/protocol";
 import { FIND_TEXT_ATTR, useRevealOpen } from "./findReveal";
 import { MessageMeta } from "./MessageMeta";
 import { ThreadPill } from "./ThreadPill";
-import { ProjectNameContext, ThreadTreeContext } from "./workLine";
+import { ThreadTreeContext } from "./workLine";
 
 // A prompt Omniplex sent into the thread, rather than one the reader typed: a
 // delegated thread reporting back, a turn picked back up, a schedule firing.
@@ -66,7 +66,7 @@ function describe(origin: Origin | undefined, recovered: Recovered | undefined, 
 }
 
 /** A delegated thread's status, in the words the transcript uses. */
-export function threadStatusWord(status: string): string {
+function threadStatusWord(status: string): string {
   return status === "completed" ? "finished" : status;
 }
 
@@ -142,21 +142,15 @@ export function SystemPrompt({ item, recovered }: { item: Item; recovered?: Reco
   );
 }
 
-// One delegated thread a wake reports on: its project and title, opening it,
-// and how it stands. On a phone the title gives way first, never the status.
+// One delegated thread a wake reports on: its title, opening it, and how it
+// stands. On a phone the title gives way first, never the status. A delegated
+// thread is always in its parent's project, so naming the project would only
+// repeat the one the reader is in.
 function ThreadLine({ thread: t }: { thread: PromptThread }) {
   const open = useContext(OpenThreadContext);
   const tree = useContext(ThreadTreeContext);
-  const projectName = useContext(ProjectNameContext);
-  const listed = tree?.byId.get(t.id);
-  const project = listed?.projectId ? projectName?.(listed.projectId) : undefined;
-  const title = t.title || listed?.title || "Untitled";
-  const name = (
-    <>
-      {project && <span>{project} · </span>}
-      <span className="text-foreground">{title}</span>
-    </>
-  );
+  const title = t.title || tree?.byId.get(t.id)?.title || "Untitled";
+  const name = <span className="text-foreground">{title}</span>;
   return (
     <li className="flex min-h-6 min-w-0 items-center gap-1 pl-5 pointer-coarse:min-h-9">
       {open ? (
@@ -190,39 +184,33 @@ export function KickoffMessage({ item, threadId }: { item: Item; threadId: strin
   const bodyRef = useRef<HTMLDivElement>(null);
   const parentTitle = parent?.title || "Untitled";
 
-  let from: ReactNode;
-  if (parent && openThread) {
-    from = (
+  const Icon = parentId ? CornerLeftUpIcon : BotIcon;
+  const words = parent ? (
+    <>
+      From <span className="font-medium">{parentTitle}</span>
+    </>
+  ) : parentId ? (
+    "From the thread that delegated this one"
+  ) : (
+    "Sent automatically"
+  );
+  const from: ReactNode =
+    parent && openThread ? (
       <button
         type="button"
         onClick={() => openThread(parent.id)}
         aria-label={`Open thread ${parentTitle}`}
         className="hover:text-foreground focus-visible:ring-ring flex min-h-6 max-w-full min-w-0 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 pointer-coarse:min-h-9"
       >
-        <CornerLeftUpIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">
-          From <span className="font-medium">{parentTitle}</span>
-        </span>
+        <Icon aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">{words}</span>
       </button>
-    );
-  } else {
-    const Icon = parentId ? CornerLeftUpIcon : BotIcon;
-    const words = parent ? (
-      <>
-        From <span className="font-medium">{parentTitle}</span>
-      </>
-    ) : parentId ? (
-      "From the thread that delegated this one"
     ) : (
-      "Sent automatically"
-    );
-    from = (
       <span className="flex min-h-6 min-w-0 items-center gap-1">
         <Icon aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">{words}</span>
       </span>
     );
-  }
 
   return (
     <div data-item-id={item.id} className="group fade-in flex flex-col gap-1">
