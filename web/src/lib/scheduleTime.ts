@@ -1,5 +1,7 @@
 const minute = 60_000;
 export const day = 24 * 60 * minute;
+/** How far ahead a one-off can be set. Mirrors internal/thread/schedules.go. */
+export const scheduleLimit = 30 * day;
 
 export function localDateTime(at: number, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -48,8 +50,8 @@ export function scheduleLabel(at: number, timeZone: string): string {
   }).format(at);
 }
 export function validateSchedule(at: number, now: number): string | undefined {
-  if (!Number.isFinite(at) || at <= now || at - now > day)
-    return "Choose a time in the next 24 hours.";
+  if (!Number.isFinite(at) || at <= now || at - now > scheduleLimit)
+    return "Choose a time in the next 30 days.";
 }
 // Whether two instants fall on the same calendar day on the reader's clock.
 export function sameDay(a: number, b: number): boolean {

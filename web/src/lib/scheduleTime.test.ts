@@ -36,12 +36,14 @@ describe("scheduled local times", () => {
       localDateTime(Date.parse("2026-09-07T14:00:00Z"), "Australia/Brisbane"),
     ).toBe("2026-09-08T00:00");
   });
-  it("accepts only future instants within 24 elapsed hours", () => {
+  it("accepts only future instants within 30 elapsed days", () => {
     const now = 1000;
     expect(validateSchedule(now, now)).toBeTruthy();
     expect(validateSchedule(now + 1, now)).toBeUndefined();
-    expect(validateSchedule(now + day, now)).toBeUndefined();
-    expect(validateSchedule(now + day + 1, now)).toBeTruthy();
+    expect(validateSchedule(now + 29 * day, now)).toBeUndefined();
+    expect(validateSchedule(now + 30 * day, now)).toBeUndefined();
+    expect(validateSchedule(now + 30 * day + 1, now)).toBeTruthy();
+    expect(validateSchedule(now + 31 * day, now)).toBeTruthy();
     expect(validateSchedule(NaN, now)).toBeTruthy();
   });
 });

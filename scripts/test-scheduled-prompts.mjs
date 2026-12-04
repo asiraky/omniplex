@@ -134,7 +134,8 @@ try {
     .getByRole("textbox", { name: "Scheduled message", exact: true })
     .fill("Edited overnight work");
   await dialog.getByRole("button", { name: "In…", exact: true }).click();
-  await dialog.getByLabel("Hours", { exact: true }).fill("25");
+  // A one-off can be at most 30 days ahead.
+  await dialog.getByLabel("Hours", { exact: true }).fill(String(30 * 24 + 1));
   assert.equal(
     await dialog.getByRole("button", { name: "Save changes" }).isDisabled(),
     true,
