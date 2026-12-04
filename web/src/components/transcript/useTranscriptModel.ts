@@ -100,7 +100,7 @@ export function limitHold(state: Pick<TranscriptState, "scheduledPrompts" | "tur
 function newestBesidesSession(items: Item[]): Item | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (!(it.kind === "notice" && (it.noticeKind === "notify" || it.noticeKind === "restart"))) return it;
+    if (!(it.kind === "notice" && (it.noticeKind === "notify" || it.noticeKind === "restart" || it.noticeKind === "schedule"))) return it;
   }
   return undefined;
 }

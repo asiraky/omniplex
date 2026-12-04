@@ -1697,3 +1697,77 @@ describe("prompt origins", () => {
     expect(s.queuedPrompts[0]).toMatchObject({ prompt: "reworded", threads: reported, origin: "child_result" });
   });
 });
+
+describe("scheduled prompts", () => {
+  const scheduled = (over: Record<string, unknown>) => ({
+    id: "s1",
+    revision: 1,
+    prompt: "check the backlog",
+    dueAt: 1_000,
+    timeZone: "UTC",
+    model: "",
+    mode: "default",
+    effort: "",
+    serviceTier: "",
+    status: "pending",
+    ...over,
+  });
+  const find = (s: ThreadState, id: string) => s.scheduledPrompts?.find((q) => q.id === id);
+
+  it("sends a one-off, and fails it when its turn errors", () => {
+    let s = emptyState("s1");
+    s = applyEvent(s, ev(1, "prompt.scheduled", scheduled({ status: "ready" })));
+    s = applyEvent(s, ev(2, "turn.started", { turnId: "t1", prompt: "check the backlog", queueId: "s1" }));
+    expect(find(s, "s1")).toMatchObject({ status: "sent", turnId: "t1" });
+    s = applyEvent(s, ev(3, "turn.finished", { turnId: "t1", stopReason: "error", error: "boom" }));
+    expect(find(s, "s1")).toMatchObject({ status: "failed", error: "boom" });
+  });
+
+  it("keeps a repeating schedule pending across its firing and records a failed one", () => {
+    let s = emptyState("s1");
+    // The firing re-arms the schedule for its next time before the turn starts.
+    s = applyEvent(s, ev(1, "prompt.scheduled", scheduled({ cron: "0 9 * * *", dueAt: 90_000, lastFiredAt: 1_000, lastOutcome: "sent", revision: 2 })));
+    s = applyEvent(s, ev(2, "turn.started", { turnId: "t1", prompt: "check the backlog", queueId: "s1" }));
+    expect(find(s, "s1")).toMatchObject({ status: "pending", dueAt: 90_000, turnId: "t1", lastOutcome: "sent", revision: 2 });
+
+    s = applyEvent(s, ev(3, "turn.finished", { turnId: "t1", stopReason: "error", error: "harness died" }));
+    expect(find(s, "s1")).toMatchObject({ status: "pending", dueAt: 90_000, lastOutcome: "failed", error: "harness died" });
+    expect(find(s, "s1")!.revision).toBe(3);
+  });
+
+  it("leaves a repeating schedule alone when its turn finishes cleanly", () => {
+    let s = emptyState("s1");
+    s = applyEvent(s, ev(1, "prompt.scheduled", scheduled({ cron: "*/5 * * * *", lastOutcome: "sent" })));
+    s = applyEvent(s, ev(2, "turn.started", { turnId: "t1", prompt: "x", queueId: "s1" }));
+    const before = find(s, "s1");
+    s = applyEvent(s, ev(3, "turn.finished", { turnId: "t1", stopReason: "end_turn" }));
+    expect(find(s, "s1")).toBe(before);
+  });
+
+  it("cancels what has yet to fire when the thread closes", () => {
+    let s = emptyState("s1");
+    s = applyEvent(s, ev(1, "prompt.scheduled", scheduled({ id: "pending" })));
+    s = applyEvent(s, ev(2, "prompt.scheduled", scheduled({ id: "ready", status: "ready", cron: "0 * * * *" })));
+    s = applyEvent(s, ev(3, "prompt.scheduled", scheduled({ id: "missed", status: "missed" })));
+    s = applyEvent(s, ev(4, "thread.closed", {}));
+    expect(s.scheduledPrompts?.map((q) => [q.id, q.status])).toEqual([
+      ["pending", "cancelled"],
+      ["ready", "cancelled"],
+      ["missed", "missed"],
+    ]);
+  });
+
+  it("tells the thread once about each firing it missed", () => {
+    const notices = (s: ThreadState) => s.items.filter((it) => it.noticeKind === "schedule").map((it) => it.text);
+    let s = emptyState("s1");
+    s = applyEvent(s, ev(1, "prompt.scheduled", scheduled({ cron: "0 9 * * *" })));
+    s = applyEvent(s, ev(2, "prompt.scheduled", scheduled({ cron: "0 9 * * *", revision: 2, lastFiredAt: 1_000, lastOutcome: "missed", error: "Missed the 9:00 firing." })));
+    // An edit keeps the record of the same firing.
+    s = applyEvent(s, ev(3, "prompt.scheduled", scheduled({ cron: "0 10 * * *", revision: 3, lastFiredAt: 1_000, lastOutcome: "missed", error: "Missed the 9:00 firing." })));
+    s = applyEvent(s, ev(4, "prompt.scheduled", scheduled({ cron: "0 10 * * *", revision: 4, lastFiredAt: 2_000, lastOutcome: "missed", error: "Missed the 10:00 firing." })));
+    // The usage-limit continuation is the thread's own housekeeping.
+    s = applyEvent(s, ev(5, "prompt.scheduled", scheduled({ id: "limit", kind: "limit", status: "missed", lastFiredAt: 1_000, lastOutcome: "missed", error: "x" })));
+    expect(notices(s)).toEqual(["Missed the 9:00 firing.", "Missed the 10:00 firing."]);
+    expect(s.items.find((it) => it.noticeKind === "schedule")?.level).toBe("warning");
+  });
+});

@@ -60,7 +60,7 @@ func TestCardOutlivesItsTurnAndDoesNotBlockSchedules(t *testing.T) {
 	}
 
 	p := scheduleInput("while-waiting")
-	if err := a.Schedule(ctx, p); err != nil {
+	if _, err := a.Schedule(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.scheduleTick(ctx, p.DueAt); err != nil {

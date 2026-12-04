@@ -109,7 +109,7 @@ func TestRestartOnAnIdleThreadReplacesTheProcess(t *testing.T) {
 		t.Fatal("no new process was started")
 	}
 	o, _ := lastOpts(fa)
-	if !o.Resume || !o.Restart || o.Instructions != "codeword BANANA" {
+	if !o.Resume || !o.Restart || o.Instructions != "codeword BANANA\n\n"+scheduleInstruction {
 		t.Fatalf("new process started with resume %v restart %v instructions %q; want a restart on the new prompt", o.Resume, o.Restart, o.Instructions)
 	}
 	s := stateOf(t, a)

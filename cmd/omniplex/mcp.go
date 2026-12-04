@@ -210,7 +210,44 @@ var orchestrationTools = []agentTool{
 	},
 }
 
-var agentTools = append(baseTools, orchestrationTools...)
+// scheduleTools do something later or on a repeat, durably: a schedule is
+// kept by Omniplex, not the harness, so it outlives the session.
+var scheduleTools = []agentTool{
+	{
+		name:        "schedule",
+		description: "Do something later or on a repeat: at a time (one-off, up to 30 days ahead) or on a cron expression, send a prompt into this thread (target this) or start a new delegated thread with it (target new). Kept by Omniplex, so it survives restarts of the session and the server; the user sees it in the thread's schedule list. With target this, a firing while this thread is busy waits for the turn to end. With target new, each run is a delegated thread like delegate_task's, nested under this one, and wakes you with its result; a firing while the previous run is still working is skipped, and the last 10 finished runs are kept. Returns the schedule's id and its next firing.",
+		properties: map[string]any{
+			"prompt":    str("What to send when it fires, with everything needed to act on it then."),
+			"at":        str("A single time: RFC3339 (2026-12-05T02:00:00+11:00) or a local time read in time_zone (2026-12-05T02:00). Give at or cron, not both."),
+			"cron":      str("A 5-field cron expression (minute hour day-of-month month day-of-week), read in time_zone, e.g. \"0 9 * * 1-5\" for 9am on weekdays. Give at or cron, not both."),
+			"time_zone": str("The IANA zone at and cron are read in, e.g. Australia/Melbourne or UTC."),
+			"target":    strEnum("this: send the prompt into this thread (default). new: start a new delegated thread with it at each firing.", "this", "new"),
+			"title":     str("A short name, shown in the schedule list; a target new run is titled \"<title> · <date>\"."),
+			"harness":   strEnum("Only with target new. As delegate_task.", "claude", "codex", "pi"),
+			"model":     str("Only with target new. As delegate_task."),
+			"effort":    str("Only with target new. As delegate_task."),
+			"mode":      str("Only with target new. As delegate_task: never broader than this thread's."),
+			"workspace": strEnum("Only with target new. As delegate_task.", "shared", "worktree"),
+			"branch":    str("Only with target new, workspace worktree and at. As delegate_task."),
+			"base":      str("Only with target new and workspace worktree. As delegate_task; without it, each run branches from this thread's commit at firing time."),
+		},
+		required: []string{"prompt", "time_zone"},
+	},
+	{
+		name:        "schedule_list",
+		description: "List this thread's schedules: id, title, target, at or cron, zone, next firing, and the last firing with its outcome (and, for target new, its run's thread id). Schedules that will not fire again show for a day.",
+	},
+	{
+		name:        "schedule_cancel",
+		description: "Cancel one of this thread's schedules by id, from schedule or schedule_list. It will not fire again; runs it already started carry on.",
+		properties: map[string]any{
+			"id": str("The schedule's id."),
+		},
+		required: []string{"id"},
+	},
+}
+
+var agentTools = append(append(baseTools, orchestrationTools...), scheduleTools...)
 
 var baseTools = []agentTool{
 	{

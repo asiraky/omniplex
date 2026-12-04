@@ -36,12 +36,14 @@ describe("scheduled local times", () => {
       localDateTime(Date.parse("2026-09-07T14:00:00Z"), "Australia/Brisbane"),
     ).toBe("2026-09-08T00:00");
   });
-  it("accepts only future instants within 24 elapsed hours", () => {
+  it("accepts only future instants within 30 elapsed days", () => {
     const now = 1000;
     expect(validateSchedule(now, now)).toBeTruthy();
     expect(validateSchedule(now + 1, now)).toBeUndefined();
-    expect(validateSchedule(now + day, now)).toBeUndefined();
-    expect(validateSchedule(now + day + 1, now)).toBeTruthy();
+    expect(validateSchedule(now + 29 * day, now)).toBeUndefined();
+    expect(validateSchedule(now + 30 * day, now)).toBeUndefined();
+    expect(validateSchedule(now + 30 * day + 1, now)).toBeTruthy();
+    expect(validateSchedule(now + 31 * day, now)).toBeTruthy();
     expect(validateSchedule(NaN, now)).toBeTruthy();
   });
 });
@@ -49,13 +51,24 @@ describe("scheduled local times", () => {
 describe("short times", () => {
   const now = new Date(2026, 10, 11, 9, 0).getTime();
   it("gives today's time alone, with a lowercase day period", () => {
-    expect(shortTime(new Date(2026, 10, 11, 15, 40).getTime(), now, "en-US")).toBe("3:40pm");
-    expect(shortTime(new Date(2026, 10, 11, 0, 5).getTime(), now, "en-US")).toBe("12:05am");
+    expect(shortTime(new Date(2026, 10, 11, 15, 40).getTime(), now, { locale: "en-US" })).toBe("3:40pm");
+    expect(shortTime(new Date(2026, 10, 11, 0, 5).getTime(), now, { locale: "en-US" })).toBe("12:05am");
   });
   it("names the weekday on any other day", () => {
-    expect(shortTime(new Date(2026, 10, 12, 15, 40).getTime(), now, "en-US")).toBe("Thu 3:40pm");
+    expect(shortTime(new Date(2026, 10, 12, 15, 40).getTime(), now, { locale: "en-US" })).toBe("Thu 3:40pm");
   });
   it("leaves a 24-hour clock alone", () => {
-    expect(shortTime(new Date(2026, 10, 11, 15, 40).getTime(), now, "en-GB")).toBe("15:40");
+    expect(shortTime(new Date(2026, 10, 11, 15, 40).getTime(), now, { locale: "en-GB" })).toBe("15:40");
+  });
+  it("gives the date once a weekday would be ambiguous", () => {
+    expect(shortTime(new Date(2026, 10, 24, 15, 40).getTime(), now, { locale: "en-US" })).toBe("Nov 24 3:40pm");
+    expect(shortTime(new Date(2026, 9, 30, 15, 40).getTime(), now, { locale: "en-US" })).toBe("Oct 30 3:40pm");
+  });
+  it("reads the day and time in the given zone", () => {
+    const at = Date.parse("2026-12-04T04:11:00Z");
+    const brisbane = { locale: "en-US", timeZone: "Australia/Brisbane" };
+    // 2:11pm in Brisbane; earlier the same Brisbane day, but the day before in UTC.
+    expect(shortTime(at, Date.parse("2026-12-03T22:00:00Z"), brisbane)).toBe("2:11pm");
+    expect(shortTime(at, Date.parse("2026-12-03T13:00:00Z"), brisbane)).toBe("Fri 2:11pm");
   });
 });

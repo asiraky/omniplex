@@ -118,15 +118,15 @@ export interface Item {
       /api/threads/{id}/items/{itemId}/content. */
   truncated?: boolean;
   // notice
-  noticeKind?: "compaction" | "account" | "model" | "notify" | "restart" | "started";
+  noticeKind?: "compaction" | "account" | "model" | "notify" | "restart" | "schedule" | "started";
   /** For a model notice: the model and effort the thread switched to. */
   model?: string;
   effort?: string;
   /** For a model notice: what the turn before ran on. An alias and the id
       it resolves to can differ here and still be one model. */
   from?: TurnSettings;
-  /** For a notify notice: how bad it is. An extension's info never lands as an
-      item, only as a toast; `text` carries the message. */
+  /** For a notify or schedule notice: how bad it is. An extension's info never
+      lands as an item, only as a toast; `text` carries the message. */
   level?: "warning" | "error";
   /** For a compaction notice: whether the harness ("auto") or a human triggered it. */
   trigger?: string;
@@ -1728,6 +1728,36 @@ export interface ScheduledPrompt {
  /** "limit" marks the continuation the server arms when a turn stops at a
      usage limit; absent on one a human scheduled. */
  kind?: "limit";
+ /** Shown in the list; a new-thread run is titled "<title> · <date>". */
+ title?: string;
+ /** A 5-field cron expression read in timeZone; absent on a one-off. A
+     repeating schedule is only ever pending, ready or cancelled, and dueAt is
+     its next firing. */
+ cron?: string;
+ /** Where a firing goes: this thread (absent or "this"), or a new delegated
+     thread per firing ("new"). */
+ target?: "this" | "new";
+ /** Target new: what each run is started with. */
+ run?: ScheduleRun;
+ /** "agent" when an agent made it with the schedule tool; absent is a human. */
+ by?: "agent";
+ /** The due time of the last firing, whatever came of it. */
+ lastFiredAt?: number;
+ lastOutcome?: "sent" | "started" | "skipped" | "missed" | "failed";
+ /** Target new: the last run's thread. */
+ lastThreadId?: string;
+ /** Target new: run threads not yet closed, oldest first. */
+ runs?: string[];
+}
+
+export interface ScheduleRun {
+ harness?: string;
+ model?: string;
+ effort?: string;
+ mode?: string;
+ workspace?: string;
+ branch?: string;
+ base?: string;
 }
 
 // ---- Account-level usage ----
