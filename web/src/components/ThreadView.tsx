@@ -114,7 +114,7 @@ export function ThreadView({
   onOpenThread,
   clientRef,
   onAckWork,
-  onScreen,
+  pageVisible,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -153,8 +153,8 @@ export function ThreadView({
   clientRef: RefObject<Client | null>;
   /** Dismisses failures, on the row at once (useWire). */
   onAckWork: AckWork;
-  /** In front of the user: not covered, the page not hidden. */
-  onScreen: boolean;
+  /** The page is on screen: not a background tab, not a locked phone. */
+  pageVisible: boolean;
 }) {
   const { layoutRef, overlayRef } = useOverlayHeight(activeId);
   const stateTitle = useThread(useThreadStore(), titleOf);
@@ -291,21 +291,21 @@ export function ThreadView({
   const lastViewedSeq = latchedViewedSeq ?? 0;
   // A failed subagent the user has seen clears itself on the next visit or
   // the next message; the composer's send goes through here to say so.
-  const clearOnSend = useClearSeenFailures(activeId, onScreen, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
-  const dockCommands = useMemo(
-    () => ({
+  const clearOnSend = useClearSeenFailures(activeId, pageVisible, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
+  const dockCommands = useMemo(() => {
+    const clearing =
+      <A extends unknown[], R>(fn: (...args: A) => R) =>
+      (...args: A) => {
+        clearOnSend();
+        return fn(...args);
+      };
+    return {
       ...commands,
-      send: (...args: Parameters<ThreadCommands["send"]>) => {
-        clearOnSend();
-        return commands.send(...args);
-      },
-      sendQueued: (...args: Parameters<ThreadCommands["sendQueued"]>) => {
-        clearOnSend();
-        return commands.sendQueued(...args);
-      },
-    }),
-    [commands, clearOnSend],
-  );
+      send: clearing(commands.send),
+      sendQueued: clearing(commands.sendQueued),
+      retry: clearing(commands.retry),
+    };
+  }, [commands, clearOnSend]);
   const focusQuestion = useCallback(() => focusPrompt("question"), [focusPrompt]);
   // Once this thread has had work, its transcript keeps the room the strip's
   // list opens over, so the list coming and going moves nothing.

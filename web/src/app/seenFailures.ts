@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { failedAgentUnacked } from "~/lib/work";
-import type { Job } from "~/protocol";
+import type { Job, ThreadState } from "~/protocol";
 import { useLatest } from "~/useLatest";
 
 import { useThread, useThreadStore } from "./threadStore";
@@ -20,15 +20,15 @@ export function seenAck(jobs: readonly Job[], workAckSeq: number, upTo: number):
 }
 
 /**
- * How far each thread's state had got while it was on screen in this page.
- * Seen, even where the read cursor held back (it does not move during a
- * turn).
+ * How far each thread's state had got while it was open and the page on
+ * screen: seen, even where the read cursor held back (it does not move
+ * during a turn).
  */
-const onScreenUpTo = new Map<string, number>();
+const shownUpTo = new Map<string, number>();
 
 /** Forgets what this page has shown. For tests. */
-export function forgetOnScreen() {
-  onScreenUpTo.clear();
+export function forgetShown() {
+  shownUpTo.clear();
 }
 
 /**
@@ -37,20 +37,21 @@ export function forgetOnScreen() {
  * message there. Never while they are still looking at it for the first
  * time.
  *
- * A visit begins when the thread opens or comes back on screen (the tab
- * shown again, the phone unlocked). It clears what an earlier visit already
+ * A visit begins when the thread opens or the page comes back on screen
+ * (the tab shown again, the phone unlocked); a drawer or sheet closing over
+ * the thread is the same visit. It clears what an earlier visit already
  * showed: up to `latchedViewedSeq`, the read cursor as it was when the
- * thread opened, which covers any device, and up to what this page had on
- * screen before this visit. What failed since stays for this visit. One try
- * per visit: a clear that does not land is left for the next one rather
- * than retried in a loop.
+ * thread opened, which covers any device, and up to what this page showed
+ * before this visit. What failed since stays for this visit. One try per
+ * visit: a clear that does not land is left for the next one rather than
+ * retried in a loop.
  *
  * Returns what to call as a message goes: it clears everything that has
  * failed so far, which is on screen in front of the sender.
  */
 export function useClearSeenFailures(
   threadId: string | null,
-  onScreen: boolean,
+  pageVisible: boolean,
   latchedViewedSeq: number | undefined,
   workAckSeq: number,
   ackWork: AckWork,
@@ -59,24 +60,35 @@ export function useClearSeenFailures(
 
   // Taken as the visit begins, during render, so it holds only what earlier
   // visits recorded and never this one's own.
-  const [latch, setVisit] = useState(() => ({ threadId, onScreen, earlier: shownBefore(threadId), n: 0 }));
-  let visit = latch;
-  if (latch.threadId !== threadId || latch.onScreen !== onScreen) {
-    visit = { threadId, onScreen, earlier: shownBefore(threadId), n: latch.n + 1 };
+  const [held, setVisit] = useState(() => ({ threadId, pageVisible, shownBefore: shown(threadId), n: 0 }));
+  let visit = held;
+  if (held.threadId !== threadId || held.pageVisible !== pageVisible) {
+    visit = { threadId, pageVisible, shownBefore: shown(threadId), n: held.n + 1 };
     setVisit(visit);
   }
 
   useEffect(() => {
-    if (!threadId || !onScreen) return;
+    if (!threadId || !pageVisible) return;
     const record = () => {
       const s = store.get();
-      if (s?.threadId === threadId) onScreenUpTo.set(threadId, Math.max(shownBefore(threadId), s.seq));
+      if (s?.threadId === threadId) shownUpTo.set(threadId, Math.max(shown(threadId), s.seq));
     };
     record();
     return store.subscribe(record);
-  }, [threadId, onScreen, store]);
+  }, [threadId, pageVisible, store]);
 
-  const upTo = latchedViewedSeq === undefined ? undefined : Math.max(latchedViewedSeq, visit.earlier);
+  const latest = useLatest({ workAckSeq, ackWork });
+  const clearUpTo = useCallback(
+    (upTo: (s: ThreadState) => number) => {
+      const s = store.get();
+      if (!threadId || s?.threadId !== threadId) return;
+      const ack = seenAck(s.jobs, latest.current.workAckSeq, upTo(s));
+      if (ack) latest.current.ackWork(threadId, ack, { quiet: true });
+    },
+    [threadId, store, latest],
+  );
+
+  const upTo = latchedViewedSeq === undefined ? undefined : Math.max(latchedViewedSeq, visit.shownBefore);
   // A number, so the view rerenders only when there is something to clear,
   // not on every job's progress.
   const due = useThread(
@@ -90,25 +102,17 @@ export function useClearSeenFailures(
     ),
   );
   const tried = useRef("");
-  const latest = useLatest({ workAckSeq, ackWork });
   useEffect(() => {
-    if (!threadId || !onScreen || !due || upTo === undefined) return;
+    if (!pageVisible || !due || upTo === undefined) return;
     const key = `${visit.n}:${upTo}:${due}`;
     if (tried.current === key) return;
     tried.current = key;
-    const s = store.get();
-    const ack = s?.threadId === threadId ? seenAck(s.jobs, latest.current.workAckSeq, upTo) : null;
-    if (ack) latest.current.ackWork(threadId, ack, { quiet: true });
-  }, [threadId, onScreen, visit.n, upTo, due, store, latest]);
+    clearUpTo(() => upTo);
+  }, [pageVisible, visit.n, upTo, due, clearUpTo]);
 
-  return useCallback(() => {
-    const s = store.get();
-    if (!threadId || s?.threadId !== threadId) return;
-    const ack = seenAck(s.jobs, latest.current.workAckSeq, s.seq);
-    if (ack) latest.current.ackWork(threadId, ack, { quiet: true });
-  }, [threadId, store, latest]);
+  return useCallback(() => clearUpTo((s) => s.seq), [clearUpTo]);
 }
 
-function shownBefore(threadId: string | null) {
-  return (threadId && onScreenUpTo.get(threadId)) || 0;
+function shown(threadId: string | null) {
+  return (threadId && shownUpTo.get(threadId)) || 0;
 }
