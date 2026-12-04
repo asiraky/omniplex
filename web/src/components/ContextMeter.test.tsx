@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 import { fireEvent, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { render } from "~/test/harness";
+import { preloadLazyLists } from "~/test/lazyLists";
 import type { Agent } from "~/protocol";
 
 import { agentCompactAt } from "./agents/compactAt";
 import { ContextMeter } from "./ContextMeter";
 
 describe("ContextMeter", () => {
+  beforeAll(preloadLazyLists);
+
   it("does not present a zero context window as a real limit", () => {
     render(
       <ContextMeter
@@ -60,7 +63,15 @@ describe("ContextMeter", () => {
       <ContextMeter
         compactAt={120_000}
         bare
-        usage={{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextUsed: 60_000, contextWindow: 167_000 }}
+        usage={{
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cost: 0,
+          contextUsed: 60_000,
+          contextWindow: 167_000,
+        }}
       />,
     );
 

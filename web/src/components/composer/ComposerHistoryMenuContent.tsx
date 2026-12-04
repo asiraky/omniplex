@@ -10,8 +10,8 @@ import {
 
 import type { HistoryMenuProps } from "./ComposerHistoryMenu";
 
-/** The menu's contents, fetched the first time it is opened (see ComposerHistoryMenu). */
-export default function ComposerHistoryMenuContent({
+/** The menu's rows, fetched apart from its button (see `historyMenuContent`). */
+export function ComposerHistoryMenuContent({
   canStash,
   stashed,
   recent,
