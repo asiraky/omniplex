@@ -563,6 +563,16 @@ type PromptQueuedPayload struct {
 	// Origin is who sent it (one of the Origin values). The turn it starts,
 	// or the injection that reads it, takes it from here.
 	Origin Origin `json:"origin,omitempty"`
+	// Threads lists the delegated threads a child_result prompt reports on,
+	// so the transcript can name each one without parsing the prompt.
+	Threads []PromptThread `json:"threads,omitempty"`
+}
+
+// PromptThread is one delegated thread a child_result prompt reports on.
+type PromptThread struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"` // the wake's status words: completed, failed, stopped, needs approval, needs answer, working
 }
 
 type PromptSentPayload struct {
@@ -573,6 +583,9 @@ type PromptEditedPayload struct {
 	QueueID string        `json:"queueId"`
 	Prompt  string        `json:"prompt"`
 	Images  []PromptImage `json:"images,omitempty"`
+	// Threads replaces the queue entry's when set: a wake that grew while it
+	// waited. A human's edit sends none and the entry keeps its own.
+	Threads []PromptThread `json:"threads,omitempty"`
 }
 
 type PromptHeldPayload struct {
@@ -633,6 +646,9 @@ type TurnStartedPayload struct {
 	// turn from a queued prompt means the queue entry's, and on a log written
 	// before origins existed means nobody knows.
 	Origin Origin `json:"origin,omitempty"`
+	// Threads is the delegated threads a child_result turn reports on. Empty
+	// on a turn from a queued prompt means the queue entry's.
+	Threads []PromptThread `json:"threads,omitempty"`
 }
 
 // TurnRecovery describes a turn started to continue work an earlier turn did

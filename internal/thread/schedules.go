@@ -185,7 +185,7 @@ func (a *Actor) dispatchScheduled(now int64) error {
 		if p.Kind == proto.ScheduleLimit {
 			origin = proto.OriginRecovery
 		}
-		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID, origin, "")
+		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID, origin, "", nil)
 		if err != nil {
 			// A durable turn already records a provider failure. Never resend it.
 			for _, current := range a.state.Scheduled {

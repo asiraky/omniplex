@@ -239,6 +239,13 @@ type Item struct {
 	// CommandID is, on a user prompt, the client command frame that sent it:
 	// what the sender matches its own optimistic copy against.
 	CommandID string `json:"commandId,omitempty"`
+	// Origin is, on a user prompt, who sent it when that was not a human:
+	// Omniplex or the harness. Absent means a human typed it, or the log
+	// predates origins; leaving the common case out keeps the wire small.
+	Origin proto.Origin `json:"origin,omitempty"`
+	// Threads is, on a child_result prompt, the delegated threads it reports
+	// on, so a presenter can list them without parsing the text.
+	Threads []proto.PromptThread `json:"threads,omitempty"`
 
 	// tool
 	ToolKind string              `json:"toolKind,omitempty"`
@@ -457,6 +464,9 @@ type QueuedPrompt struct {
 	CommandID string `json:"commandId,omitempty"`
 	// Origin is who sent it, handed on to the turn or injection that takes it.
 	Origin proto.Origin `json:"origin,omitempty"`
+	// Threads is the delegated threads a child_result prompt reports on,
+	// handed on like Origin.
+	Threads []proto.PromptThread `json:"threads,omitempty"`
 }
 
 // PendingPermission is a permission request awaiting a human. It lives in the
@@ -1142,6 +1152,9 @@ func (s *State) Apply(ev proto.Event) {
 				if p.Origin == "" {
 					p.Origin = q.Origin
 				}
+				if len(p.Threads) == 0 {
+					p.Threads = q.Threads
+				}
 			}
 			s.removeQueued(p.QueueID)
 			for i := range s.Scheduled {
@@ -1178,6 +1191,8 @@ func (s *State) Apply(ev proto.Event) {
 				it.Images = p.Images
 				it.TurnID = p.TurnID
 				it.CommandID = p.CommandID
+				it.Origin = promptOrigin(p.Origin)
+				it.Threads = p.Threads
 			})
 		}
 
@@ -1199,7 +1214,7 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.PromptQueued:
 		var p proto.PromptQueuedPayload
 		decode(ev.Payload, &p)
-		s.Queued = append(s.Queued, QueuedPrompt{QueueID: p.QueueID, Prompt: p.Prompt, Images: p.Images, QueuedAt: ev.Timestamp, Held: p.Held, CommandID: p.CommandID, Origin: p.Origin})
+		s.Queued = append(s.Queued, QueuedPrompt{QueueID: p.QueueID, Prompt: p.Prompt, Images: p.Images, QueuedAt: ev.Timestamp, Held: p.Held, CommandID: p.CommandID, Origin: p.Origin, Threads: p.Threads})
 
 	case proto.PromptSent:
 		// The harness took a queued prompt mid-turn. One it already read, or
@@ -1216,6 +1231,9 @@ func (s *State) Apply(ev proto.Event) {
 		decode(ev.Payload, &p)
 		if q := s.queued(p.QueueID); q != nil {
 			q.Prompt, q.Images = p.Prompt, p.Images
+			if p.Threads != nil {
+				q.Threads = p.Threads
+			}
 		}
 
 	case proto.PromptHeld:
@@ -1257,7 +1275,7 @@ func (s *State) Apply(ev proto.Event) {
 		if q == nil {
 			return
 		}
-		prompt, images, commandID := q.Prompt, q.Images, q.CommandID
+		prompt, images, commandID, threads := q.Prompt, q.Images, q.CommandID, q.Threads
 		s.removeQueued(p.QueueID)
 		s.upsert("prompt:"+p.QueueID, func(it *Item) {
 			it.Kind = ItemMessage
@@ -1270,6 +1288,8 @@ func (s *State) Apply(ev proto.Event) {
 			it.Images = images
 			it.TurnID = p.TurnID
 			it.CommandID = commandID
+			it.Origin = promptOrigin(p.Origin)
+			it.Threads = threads
 		})
 
 	case proto.PromptDequeued:
@@ -2245,6 +2265,15 @@ func (s *State) Clone() *State {
 	out.Jobs = make([]Job, len(s.Jobs))
 	copy(out.Jobs, s.Jobs)
 	return out
+}
+
+// promptOrigin is what a prompt item records of who sent it: nothing for a
+// human, which is most prompts and what a presenter assumes when it is absent.
+func promptOrigin(o proto.Origin) proto.Origin {
+	if o == proto.OriginHuman {
+		return ""
+	}
+	return o
 }
 
 // copyItem deep-copies one item, so the copy shares no bytes with the live
