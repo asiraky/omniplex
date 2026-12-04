@@ -173,7 +173,7 @@ func TestASteerTheHarnessRunsAfterTheTurnWakesTheParentOnceWithBothTurns(t *test
 	if d := r.digest(child); d.Turns != 2 {
 		t.Fatalf("child has %d turns, want the steer run as a second", d.Turns)
 	}
-	for _, want := range []string{"Turn 1:\nfinished HOLD a", "Turn 2:\ndone: use blue"} {
+	for _, want := range []string{"Turn 0:\nfinished HOLD a", "Turn 1:\ndone: use blue"} {
 		if !strings.Contains(w, want) {
 			t.Fatalf("wake %q lacks %q", w, want)
 		}
@@ -201,9 +201,48 @@ func TestASendQueuedBehindTheRunningTurnWakesTheParentOnceWithBothTurns(t *testi
 	}
 	r.h.release(t, "HOLD second")
 	w := r.onlyWake(parent)
-	for _, want := range []string{"Turn 1:\nfinished HOLD a", "Turn 2:\nfinished HOLD second"} {
+	for _, want := range []string{"Turn 0:\nfinished HOLD a", "Turn 1:\nfinished HOLD second"} {
 		if !strings.Contains(w, want) {
 			t.Fatalf("wake %q lacks %q", w, want)
 		}
+	}
+}
+
+// A result owed over two turns is not delivered by a look at the last one:
+// task_status points at the rest, and only a read that takes in every turn
+// of it counts as the result reaching the parent.
+func TestReadingOnlyTheLastTurnOfAResultLeavesItOwed(t *testing.T) {
+	r := newOrchRig(t)
+	o := r.srv.orch
+	o.mu.Lock()
+	o.window = time.Hour // the wake stays in its window: only reads deliver
+	o.mu.Unlock()
+	parent, _ := r.parent()
+	child := r.delegate(parent, "HOLD a")
+	r.running("HOLD a")
+	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "HOLD second"})
+	r.h.release(t, "HOLD a")
+	r.running("HOLD second")
+	r.h.release(t, "HOLD second")
+
+	owed := func() bool { _, ok := o.owedTo(child, parent); return ok }
+	var status string
+	eventually(t, "the child finishes", func() bool {
+		status = r.ok(parent, "task_status", map[string]any{"id": child})
+		return strings.Contains(status, "Last reply")
+	})
+	if want := "starts at turn 0"; !strings.Contains(status, want) {
+		t.Fatalf("task_status = %q, want it to say the result %s", status, want)
+	}
+	if !owed() {
+		t.Fatal("task_status showed the last turn and dropped the result")
+	}
+	r.ok(parent, "thread_read", map[string]any{"id": child, "since": 1})
+	if !owed() {
+		t.Fatal("reading the last turn dropped the result")
+	}
+	r.ok(parent, "thread_read", map[string]any{"id": child, "since": 0})
+	if owed() {
+		t.Fatal("reading every turn of the result left it owed")
 	}
 }

@@ -716,8 +716,10 @@ func (s *Server) threadRead(ctx context.Context, t toolThread, body []byte) (str
 	default:
 		fmt.Fprintf(&b, "\nThat is the end. Pass since %d to read only what comes after.", next)
 	}
-	// Reading the end of a finished delegated thread is its result delivered.
-	if desc && next >= l.d.Turns && len(turns) > 0 {
+	// Reading the end of a finished delegated thread is its result
+	// delivered, when the read took in every turn the result is owed from.
+	from, owedHere := s.orch.owedTo(meta.ID, t.id)
+	if desc && next >= l.d.Turns && len(turns) > 0 && (!owedHere || since <= from) {
 		if _, done := s.result(l); done {
 			s.orch.delivered(meta.ID)
 		}
@@ -752,9 +754,15 @@ func (s *Server) taskStatus(ctx context.Context, t toolThread, body []byte) (str
 		reply := l.d.Last.Reply
 		cut := utf8.RuneCountInString(reply) > statusReply
 		fmt.Fprintf(&b, "\n\nLast reply (%s):\n%s", st, cmp.Or(thread.KeepTail(reply, statusReply), "(no reply)"))
-		if cut {
+		// A result owed from an earlier turn is more than this reply: it is
+		// still owed until a wake or a read delivers the rest.
+		from, owedHere := s.orch.owedTo(meta.ID, t.id)
+		switch {
+		case owedHere && from < l.d.Last.Index:
+			fmt.Fprintf(&b, "\n\nIts result starts at turn %d; thread_read with id %s and since %d has all of it.", from, meta.ID, from)
+		case cut:
 			fmt.Fprintf(&b, "\n\nThat is its end; thread_read with id %s has all of it.", meta.ID)
-		} else {
+		default:
 			s.orch.delivered(meta.ID)
 		}
 	}
@@ -1263,12 +1271,12 @@ func (s *Server) owedReply(ctx context.Context, id string, since int, last threa
 		if t.Index >= last.Index {
 			break
 		}
-		parts = append(parts, fmt.Sprintf("Turn %d:\n%s", t.Index+1, cmp.Or(turnText(t), "(no reply)")))
+		parts = append(parts, fmt.Sprintf("Turn %d:\n%s", t.Index, cmp.Or(turnText(t), "(no reply)")))
 	}
 	if len(parts) == 0 {
 		return lastText
 	}
-	parts = append(parts, fmt.Sprintf("Turn %d:\n%s", last.Index+1, cmp.Or(lastText, "(no reply)")))
+	parts = append(parts, fmt.Sprintf("Turn %d:\n%s", last.Index, cmp.Or(lastText, "(no reply)")))
 	return strings.Join(parts, "\n\n")
 }
 
@@ -1607,6 +1615,8 @@ type owed struct {
 // wakeEntry is one delegated thread's news in a parent's wake.
 type wakeEntry struct {
 	id, title, status, text string
+	// since is the turn a result starts at; -1 for news that is no result.
+	since int
 	// gone is news delivered another way before its wake went: left out.
 	gone bool
 }
@@ -1756,7 +1766,7 @@ func (o *orchestrator) load() []string {
 	for _, r := range wakeRows {
 		b := &wakeBatch{queueID: r.QueueID, sent: min(max(r.Sent, 0), len(r.Entries)), restored: r.QueueID != ""}
 		for _, e := range r.Entries {
-			b.entries = append(b.entries, wakeEntry{id: e.ID, title: e.Title, status: e.Status, text: e.Text, gone: e.Gone})
+			b.entries = append(b.entries, wakeEntry{id: e.ID, title: e.Title, status: e.Status, text: e.Text, since: e.Since, gone: e.Gone})
 		}
 		if !b.restored {
 			// Never queued: all of it is still to send.
@@ -1800,7 +1810,7 @@ func (o *orchestrator) persistWake(parent string) {
 	if b := o.batches[parent]; b != nil {
 		w := store.PendingWake{Parent: parent, QueueID: b.queueID, Sent: b.sent, Entries: make([]store.WakeEntry, 0, len(b.entries))}
 		for _, e := range b.entries {
-			w.Entries = append(w.Entries, store.WakeEntry{ID: e.id, Title: e.title, Status: e.status, Text: e.text, Gone: e.gone})
+			w.Entries = append(w.Entries, store.WakeEntry{ID: e.id, Title: e.title, Status: e.status, Text: e.text, Since: e.since, Gone: e.gone})
 		}
 		err = o.s.store.SaveWake(ctx, w)
 	} else {
@@ -2014,16 +2024,25 @@ func (o *orchestrator) awaitingNow() map[string]int {
 	return maps.Clone(o.awaiting)
 }
 
-// owedTo is the turn child's result is owed to parent from, and whether it
-// is owed to parent at all.
+// owedTo is the turn child's result for parent starts at, and whether
+// parent is still to get it: owed, or in a wake not yet sent.
 func (o *orchestrator) owedTo(child, parent string) (since int, ok bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	w, ok := o.owed[child]
-	if !ok || w.parent != parent || o.abandoned[child] {
-		return 0, false
+	if w, ok := o.owed[child]; ok {
+		if w.parent != parent || o.abandoned[child] {
+			return 0, false
+		}
+		return w.since, true
 	}
-	return w.since, true
+	if b := o.batches[parent]; b != nil {
+		for _, e := range b.entries[b.sent:] {
+			if e.id == child && !e.gone && e.since >= 0 {
+				return e.since, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // hold turns parent's wait on ids on or off. A wait owes its threads to the
@@ -2149,7 +2168,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			delete(o.owed, c.child)
 			o.persistOwed(c.child)
 			o.noteAwaiting()
-			fresh, queued := o.enqueue(c.parent, wakeEntry{id: c.child, title: title, status: st, text: reply})
+			fresh, queued := o.enqueue(c.parent, wakeEntry{id: c.child, title: title, status: st, text: reply, since: c.since})
 			o.mu.Unlock()
 			o.sendAfter(c.parent, fresh, queued)
 			continue
@@ -2178,7 +2197,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 				}
 			}
 			fmt.Fprintf(&b, "\nRead and answer it with thread_pending (id %s, request_id %s), or ask the user. Its result will still wake you when it finishes.", c.child, q.RequestID)
-			o.add(c.parent, wakeEntry{id: c.child, title: title, status: "needs answer", text: b.String()})
+			o.add(c.parent, wakeEntry{id: c.child, title: title, status: "needs answer", text: b.String(), since: -1})
 		}
 	}
 }

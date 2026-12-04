@@ -41,6 +41,7 @@ type WakeEntry struct {
 	Title  string `json:"title"`
 	Status string `json:"status"`
 	Text   string `json:"text"`
+	Since  int    `json:"since"`
 	Gone   bool   `json:"gone,omitempty"`
 }
 

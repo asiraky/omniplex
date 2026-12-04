@@ -3,10 +3,12 @@ package thread
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/asiraky/omniplex/internal/proto"
+	"github.com/asiraky/omniplex/internal/store"
 )
 
 func digestQueued(t *testing.T, a *Actor) int {
@@ -168,4 +170,54 @@ func TestHeldPromptIsNotCountedAsQueued(t *testing.T) {
 			t.Fatalf("digest queued behind a limit = %d, want 0", n)
 		}
 	})
+}
+
+// TestSteerLostWithTheHarnessIsNotCounted: a steer the harness took is gone
+// when its process exits before reading it. It waits for whatever starts the
+// thread next, so it no longer counts as still to run.
+func TestSteerLostWithTheHarnessIsNotCounted(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fa := &fakeAdapter{steer: true}
+	mgr := newManager(st, func(string, ...any) {}, fa)
+	t.Cleanup(mgr.Shutdown)
+	ctx := context.Background()
+	actor, err := mgr.Create(ctx, "fake", "", t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return actor.Head() >= 1 })
+
+	if _, err := actor.Prompt(ctx, "first", nil, proto.OriginHuman); err != nil {
+		t.Fatal(err)
+	}
+	nextInput(t, fa.thread())
+	res, err := actor.Prompt(ctx, "now", nil, proto.OriginHuman)
+	if err != nil || !res.Steered {
+		t.Fatalf("prompt mid-turn = %+v, %v; want steered", res, err)
+	}
+	nextInput(t, fa.thread())
+	if n := digestQueued(t, actor); n != 1 {
+		t.Fatalf("digest queued before the exit = %d, want 1", n)
+	}
+
+	fa.thread().Close()
+	var after *Actor
+	waitFor(t, func() bool {
+		a, err := mgr.View(ctx, actor.ID)
+		if err != nil || a == actor {
+			return false
+		}
+		after = a
+		return true
+	})
+	if s, _ := after.State(ctx); len(s.Queued) != 1 {
+		t.Fatalf("queue after the exit = %+v, want the steer kept for the next start", s.Queued)
+	}
+	if n := digestQueued(t, after); n != 0 {
+		t.Fatalf("digest queued with no harness to read the steer = %d, want 0", n)
+	}
 }

@@ -54,9 +54,11 @@ type Digest struct {
 	TurnFailed bool
 	Turns      int         // len(State.Turns)
 	Last       *TurnDigest // the latest turn, nil before the first
-	// Queued counts the prompts still to run without a human: queued, or
-	// handed to the harness and not yet read. One held, by hand or behind a
-	// usage limit, waits on a human and is not counted.
+	// Queued counts the prompts still to run without a human: ones the
+	// running harness holds and has not read, and ones the actor starts
+	// itself once the thread is idle. One held, by hand or behind a usage
+	// limit, waits on a human; one with no harness up to take it waits for
+	// whatever starts the thread next. Neither is counted.
 	Queued int
 	// Questions are the pending elicitations, less omniplex's own cards: a
 	// card is a proposal for the user to save or decline, not a question an
@@ -71,7 +73,7 @@ func (a *Actor) Digest(ctx context.Context) (Digest, error) {
 	v, err := a.read(ctx, func(s *projection.State) any {
 		d := Digest{Attention: a.Attention(), TurnFailed: a.TurnFailed(), Turns: len(s.Turns)}
 		for _, q := range s.Queued {
-			if !q.Held && !s.HeldByLimit(q) {
+			if !q.Held && !s.HeldByLimit(q) && (a.sess != nil || a.preparing) {
 				d.Queued++
 			}
 		}
