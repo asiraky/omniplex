@@ -32,6 +32,10 @@ export interface WorkLine {
     the calls alone know. */
 export const ThreadTreeContext = createContext<ThreadTree | null>(null);
 
+/** Names a project by id, for a row that says which project a thread is in.
+    Absent where nothing provides it: the row then names the thread alone. */
+export const ProjectNameContext = createContext<((id?: string) => string | undefined) | null>(null);
+
 function inputField(item: Item, key: string): string | undefined {
   const v = (item.input as Record<string, unknown> | undefined)?.[key];
   return typeof v === "string" && v.trim() ? v.trim() : undefined;

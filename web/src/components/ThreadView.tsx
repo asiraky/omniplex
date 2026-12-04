@@ -19,7 +19,7 @@ import type { AckWork } from "~/app/workAcks";
 import type { Client, ConnectionStatus } from "~/client";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
-import { ThreadTreeContext } from "~/components/transcript/workLine";
+import { ProjectNameContext, ThreadTreeContext } from "~/components/transcript/workLine";
 import type { CardSignIn } from "~/lib/cards";
 import { elicitationDrafts } from "~/lib/elicitationDraft";
 import { describeSettings, pickerInstances, resolveInstance } from "~/lib/models";
@@ -112,6 +112,7 @@ export function ThreadView({
   onSendAndNewThread,
   find,
   onOpenThread,
+  projectName,
   clientRef,
   onAckWork,
   pageVisible,
@@ -148,6 +149,8 @@ export function ThreadView({
   find: FindBar;
   /** Opens another thread: a delegated one, or one a message names. */
   onOpenThread: (id: string) => void;
+  /** Names a project, for the rows that say which project a thread is in. */
+  projectName?: (id?: string) => string | undefined;
   /** For the Work view's commands: stop a job, read its output, interrupt or
       close a delegated thread. */
   clientRef: RefObject<Client | null>;
@@ -351,6 +354,7 @@ export function ThreadView({
               <PromptFocusContext.Provider value={focusPrompt}>
                 <OpenThreadContext.Provider value={onOpenThread}>
                   <ThreadTreeContext.Provider value={tree}>
+                  <ProjectNameContext.Provider value={projectName ?? null}>
                   <Transcript
                     key={activeId}
                     onLoadOlder={commands.loadOlderItems}
@@ -390,6 +394,7 @@ export function ThreadView({
                     find={findControls}
                     outbox={store.outbox}
                   />
+                  </ProjectNameContext.Provider>
                   </ThreadTreeContext.Provider>
                 </OpenThreadContext.Provider>
               </PromptFocusContext.Provider>

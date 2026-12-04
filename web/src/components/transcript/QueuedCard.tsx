@@ -4,13 +4,14 @@ import { Button } from "~/components/ui/button";
 import { parseAttachedFiles, type Artefact } from "~/lib/artefacts";
 import { isComposing } from "~/lib/ime";
 import { cn } from "~/lib/utils";
-import type { PromptImage, QueuedPrompt } from "~/protocol";
+import type { Item, PromptImage, QueuedPrompt } from "~/protocol";
 import { sendKey, type LocalSend } from "~/rows";
 import { useIsCoarsePointer } from "~/useMediaQuery";
 
 import { PromptFiles, PromptImages } from "./Attachments";
 import { sinceDrawn, useDrawnAge } from "./drawnSends";
 import { sentAttachments, type PromptFile } from "./sentAttachments";
+import { SystemPrompt } from "./SystemPrompt";
 
 // The editor grows with what is typed up to this, then scrolls.
 const EDITOR_MAX_PX = 240;
@@ -90,6 +91,27 @@ export function QueuedCard({
   // its worktree is got ready, carries on where its fade is.
   const age = useDrawnAge(queued.commandId ? sendKey(queued.commandId) : null, !!sent);
 
+  // One Omniplex queued, a delegated thread's result waiting for the turn
+  // ahead of it, draws as the row it will land as. Its words were never the
+  // reader's, so there is nothing of theirs to edit.
+  if (queued.origin && queued.origin !== "human" && !sent) {
+    return (
+      <div data-queue-id={queued.queueId || undefined} className="fade-in flex flex-col items-center">
+        <div className="w-full opacity-60">
+          <SystemPrompt item={queuedItem(queued)} />
+        </div>
+        <QueuedFooter
+          queued={queued}
+          limitHeld={limitHeld}
+          sendLabel={sendLabel}
+          onSend={() => onSend(queued.queueId)}
+          onRemove={() => onDequeue(queued.queueId)}
+          className="justify-center"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       data-queue-id={queued.queueId || undefined}
@@ -133,6 +155,18 @@ export function QueuedCard({
       )}
     </div>
   );
+}
+
+// A queued prompt as the item it will become, for the row that draws it.
+function queuedItem(q: QueuedPrompt): Item {
+  return {
+    id: `prompt:${q.queueId}`,
+    kind: "message",
+    role: "user",
+    text: q.prompt,
+    origin: q.origin,
+    threads: q.threads,
+  };
 }
 
 // What rides with the prompt, dimmed like its words.
@@ -193,16 +227,19 @@ function QueuedFooter({
   onEdit,
   onSend,
   onRemove,
+  className,
 }: {
   queued: QueuedPrompt;
   limitHeld?: "reset" | "send";
   sendLabel: string | null;
-  onEdit: () => void;
+  /** Absent for a prompt the reader cannot reword. */
+  onEdit?: () => void;
   onSend: () => void;
   onRemove: () => void;
+  className?: string;
 }) {
   return (
-    <div className="text-muted-foreground mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[12px]">
+    <div className={cn("text-muted-foreground mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[12px]", className)}>
       {queued.sent ? (
         <span className={part}>Sent · read after the current step</span>
       ) : (
@@ -219,18 +256,22 @@ function QueuedFooter({
               <span aria-hidden>·</span>
             </>
           )}
-          <button type="button" onClick={onEdit} className={action}>
-            Edit
-          </button>
+          {onEdit && (
+            <>
+              <button type="button" onClick={onEdit} className={action}>
+                Edit
+              </button>
+              <span aria-hidden>·</span>
+            </>
+          )}
           {sendLabel && (
             <>
-              <span aria-hidden>·</span>
               <button type="button" onClick={onSend} className={action}>
                 {sendLabel}
               </button>
+              <span aria-hidden>·</span>
             </>
           )}
-          <span aria-hidden>·</span>
           <button type="button" onClick={onRemove} className={action}>
             Remove
           </button>

@@ -12,10 +12,11 @@ import { ArtefactCards } from "./ArtefactCards";
 import type { OpenArtefact } from "./Attachments";
 import { CardRow } from "./CardRow";
 import { JobsCard } from "./JobsCard";
-import { Message, type Recovered } from "./Message";
+import { Message } from "./Message";
 import { NoticeCard } from "./NoticeCard";
 import { PlanRow } from "./PlanRow";
 import { QuestionRecord } from "./QuestionRecord";
+import type { Recovered } from "./SystemPrompt";
 import { ToolCard, ToolRun, TurnFold } from "./ToolCards";
 import { WorkCard } from "./WorkCard";
 

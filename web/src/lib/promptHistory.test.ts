@@ -49,6 +49,16 @@ describe("promptHistory", () => {
     const items = [user("build it", { turnId: "t1" }), user("Continue", { turnId: "t2" })];
     expect(promptHistory(items, turns)).toEqual(["build it"]);
   });
+
+  it("skips prompts Omniplex sent: a delegated thread's result, a schedule, a parent's brief", () => {
+    const items = [
+      user("the brief", { origin: "kickoff" }),
+      user("mine"),
+      user("[Omniplex] Delegated threads finished.", { origin: "child_result" }),
+      user("every morning", { origin: "scheduled" }),
+    ];
+    expect(promptHistory(items, [])).toEqual(["mine"]);
+  });
 });
 
 describe("sameHistory", () => {
