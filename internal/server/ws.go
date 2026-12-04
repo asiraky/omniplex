@@ -663,7 +663,7 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 			a.Text += trailer
 		}
 		if f.Command == "schedule_prompt" {
-			err := actor.Schedule(ctx, proto.ScheduledPrompt{ID: a.ID, Revision: a.Revision, Prompt: a.Text, Images: images, DueAt: a.DueAt, TimeZone: a.TimeZone})
+			_, err := actor.Schedule(ctx, proto.ScheduledPrompt{ID: a.ID, Revision: a.Revision, Prompt: a.Text, Images: images, DueAt: a.DueAt, TimeZone: a.TimeZone, Cron: a.Cron, Title: a.Title})
 			if err != nil {
 				return nil, err
 			}

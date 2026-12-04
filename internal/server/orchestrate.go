@@ -315,19 +315,6 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	if a.Prompt == "" {
 		return "", false, badArgs("prompt is required: the task, with everything the delegated thread needs to know")
 	}
-	if a.Workspace == "" {
-		a.Workspace = "shared"
-	}
-	if a.Workspace != "shared" && a.Workspace != "worktree" {
-		return "", false, badArgs("workspace is shared or worktree, not %q", a.Workspace)
-	}
-	a.Branch, a.Base = strings.TrimSpace(a.Branch), strings.TrimSpace(a.Base)
-	if (a.Branch != "" || a.Base != "") && a.Workspace != "worktree" {
-		return "", false, badArgs("branch and base only apply to workspace worktree; add workspace worktree, or drop them to share this thread's folder")
-	}
-	if strings.HasPrefix(a.Base, "-") {
-		return "", false, badArgs("base %q is not a ref: it cannot start with -; give a branch, tag or commit such as main", a.Base)
-	}
 	timeout, err := waitTimeout(a.Timeout)
 	if err != nil {
 		return "", false, err
@@ -336,91 +323,11 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	if err != nil {
 		return "", false, err
 	}
-
-	hs := s.mgr.Harnesses(ctx)
-	_, parentModes, _ := catalog(hs, parent.Harness, parent.ProviderInstance)
-	childHarness := cmp.Or(a.Harness, parent.Harness)
-	child, _, ok := catalog(hs, childHarness, parent.ProviderInstance)
-	if !ok {
-		return "", false, badArgs("there is no harness %q here", childHarness)
-	}
-	var p project.Project
-	if parent.ProjectID != "" {
-		if p, err = s.store.Project(ctx, parent.ProjectID); err != nil {
-			return "", false, err
-		}
-		if childHarness != parent.Harness {
-			child.ProjectModel = project.NormalizeDefaults(p.Defaults).Harnesses[childHarness].Model
-		}
-	}
-	set, err := resolveChildSettings(s.parentSettings(ctx, parent), parentModes, child, settingsAsk{Model: a.Model, Effort: a.Effort, Mode: a.Mode})
-	if err != nil {
-		return "", false, badArgs("%v", err)
-	}
-
-	var (
-		actor *thread.Actor
-		where string
-	)
-	if parent.ProjectID == "" {
-		if a.Workspace == "worktree" {
-			return "", false, badArgs("this thread has no project, so it has no repository to make a worktree of; use workspace shared")
-		}
-		actor, err = s.mgr.CreateAssistant(ctx, thread.AssistantOptions{Title: a.Title, Harness: set.Harness, Instance: set.Instance, Model: set.Model, Mode: set.Mode, Effort: set.Effort, ServiceTier: set.ServiceTier, Private: parent.Private, ParentID: parent.ID})
-		where = "its own chat folder"
-	} else {
-		o := thread.CreateProjectOptions{ProjectID: parent.ProjectID, Title: a.Title, Harness: set.Harness, Instance: set.Instance, Model: set.Model, Mode: set.Mode, Effort: set.Effort, ServiceTier: set.ServiceTier, AgentSettingsExplicit: true, FolderID: parent.FolderID, ParentID: parent.ID}
-		switch {
-		case a.Workspace == "worktree":
-			f, scoped := p.Folder(parent.FolderID)
-			if parent.FolderID == "" || !scoped {
-				return "", false, badArgs("this thread works across the whole project, not in one folder, so there is no one repository to make a worktree of; use workspace shared")
-			}
-			if !f.Git {
-				return "", false, badArgs("%s is not a git repository, so it cannot have a worktree; use workspace shared", f.Path)
-			}
-			o.Workspace, o.Branch, o.BaseRef = "managed", a.Branch, a.Base
-			switch {
-			case a.Branch != "":
-				if err := checkBranchName(ctx, f.Path, a.Branch); err != nil {
-					return "", false, err
-				}
-				// An empty BaseRef is the folder's base branch: a named
-				// branch is new work, not a fork of whatever this thread
-				// has checked out.
-				from := "the folder's base branch " + f.BaseBranch
-				if f.BaseBranch == "" {
-					from = "the repository's default branch"
-				}
-				if a.Base != "" {
-					from = a.Base
-				}
-				where = fmt.Sprintf("a worktree on branch %s (checked out if it already exists, else created from %s)", a.Branch, from)
-			case a.Base != "":
-				where = "a new worktree from " + a.Base
-			default:
-				head, err := thread.HeadCommit(ctx, parent.Cwd)
-				if err != nil {
-					return "", false, fmt.Errorf("read this thread's commit: %w", err)
-				}
-				o.BaseRef = head
-				where = "a new worktree from commit " + head[:min(12, len(head))]
-			}
-		case parent.FolderID == "":
-			o.Workspace = "local"
-			where = "the project's folders, shared with this thread"
-		case parent.WorkspaceMode == "managed" || parent.WorkspaceMode == "borrowed":
-			o.Workspace, o.WorkspacePath = "local", parent.Cwd
-			where = parent.Cwd + ", shared with this thread"
-		default:
-			o.Workspace = "local"
-			where = parent.Cwd + ", shared with this thread"
-		}
-		actor, err = s.mgr.CreateProject(ctx, o)
-	}
+	actor, plan, err := s.spawnChild(ctx, parent, a)
 	if err != nil {
 		return "", false, err
 	}
+	set := plan.set
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Started delegated thread %s", actor.ID)
@@ -434,7 +341,7 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 	if set.Effort != "" {
 		fmt.Fprintf(&b, ", effort %s", set.Effort)
 	}
-	fmt.Fprintf(&b, ", mode %s, working in %s.", cmp.Or(set.Mode, "default"), where)
+	fmt.Fprintf(&b, ", mode %s, working in %s.", cmp.Or(set.Mode, "default"), plan.where)
 	// The thread exists now: an error from here on must not read as nothing
 	// having happened, or a retry makes a second one.
 	if _, err := actor.Prompt(ctx, a.Prompt, nil, proto.OriginKickoff); err != nil {
@@ -457,6 +364,139 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		return "", gone, err
 	}
 	return b.String() + "\n\n" + text, false, nil
+}
+
+// childPlan is a delegated thread worked out but not yet made: what it runs
+// with, how it is created, and where it works, in words.
+type childPlan struct {
+	set agentSettings
+	// assistant is a thread with no project: it gets its own chat folder.
+	assistant bool
+	project   thread.CreateProjectOptions
+	where     string
+}
+
+// planChild checks a delegation's ask against parent as it stands now and
+// works out the thread it makes, without making it. Settings are resolved
+// and capped at the parent's (resolveChildSettings). a.Workspace is
+// normalised. A schedule runs it at creation, to refuse an ask that can
+// never start, and again at each firing.
+func (s *Server) planChild(ctx context.Context, parent store.ThreadMeta, a *delegateArgs) (childPlan, error) {
+	var plan childPlan
+	if a.Workspace == "" {
+		a.Workspace = "shared"
+	}
+	if a.Workspace != "shared" && a.Workspace != "worktree" {
+		return plan, badArgs("workspace is shared or worktree, not %q", a.Workspace)
+	}
+	a.Branch, a.Base = strings.TrimSpace(a.Branch), strings.TrimSpace(a.Base)
+	if (a.Branch != "" || a.Base != "") && a.Workspace != "worktree" {
+		return plan, badArgs("branch and base only apply to workspace worktree; add workspace worktree, or drop them to share this thread's folder")
+	}
+	if strings.HasPrefix(a.Base, "-") {
+		return plan, badArgs("base %q is not a ref: it cannot start with -; give a branch, tag or commit such as main", a.Base)
+	}
+
+	hs := s.mgr.Harnesses(ctx)
+	_, parentModes, _ := catalog(hs, parent.Harness, parent.ProviderInstance)
+	childHarness := cmp.Or(a.Harness, parent.Harness)
+	child, _, ok := catalog(hs, childHarness, parent.ProviderInstance)
+	if !ok {
+		return plan, badArgs("there is no harness %q here", childHarness)
+	}
+	var (
+		p   project.Project
+		err error
+	)
+	if parent.ProjectID != "" {
+		if p, err = s.store.Project(ctx, parent.ProjectID); err != nil {
+			return plan, err
+		}
+		if childHarness != parent.Harness {
+			child.ProjectModel = project.NormalizeDefaults(p.Defaults).Harnesses[childHarness].Model
+		}
+	}
+	set, err := resolveChildSettings(s.parentSettings(ctx, parent), parentModes, child, settingsAsk{Model: a.Model, Effort: a.Effort, Mode: a.Mode})
+	if err != nil {
+		return plan, badArgs("%v", err)
+	}
+	plan.set = set
+
+	if parent.ProjectID == "" {
+		if a.Workspace == "worktree" {
+			return plan, badArgs("this thread has no project, so it has no repository to make a worktree of; use workspace shared")
+		}
+		plan.assistant = true
+		plan.where = "its own chat folder"
+		return plan, nil
+	}
+	o := thread.CreateProjectOptions{ProjectID: parent.ProjectID, Title: a.Title, Harness: set.Harness, Instance: set.Instance, Model: set.Model, Mode: set.Mode, Effort: set.Effort, ServiceTier: set.ServiceTier, AgentSettingsExplicit: true, FolderID: parent.FolderID, ParentID: parent.ID}
+	switch {
+	case a.Workspace == "worktree":
+		f, scoped := p.Folder(parent.FolderID)
+		if parent.FolderID == "" || !scoped {
+			return plan, badArgs("this thread works across the whole project, not in one folder, so there is no one repository to make a worktree of; use workspace shared")
+		}
+		if !f.Git {
+			return plan, badArgs("%s is not a git repository, so it cannot have a worktree; use workspace shared", f.Path)
+		}
+		o.Workspace, o.Branch, o.BaseRef = "managed", a.Branch, a.Base
+		switch {
+		case a.Branch != "":
+			if err := checkBranchName(ctx, f.Path, a.Branch); err != nil {
+				return plan, err
+			}
+			// An empty BaseRef is the folder's base branch: a named
+			// branch is new work, not a fork of whatever this thread
+			// has checked out.
+			from := "the folder's base branch " + f.BaseBranch
+			if f.BaseBranch == "" {
+				from = "the repository's default branch"
+			}
+			if a.Base != "" {
+				from = a.Base
+			}
+			plan.where = fmt.Sprintf("a worktree on branch %s (checked out if it already exists, else created from %s)", a.Branch, from)
+		case a.Base != "":
+			plan.where = "a new worktree from " + a.Base
+		default:
+			head, err := thread.HeadCommit(ctx, parent.Cwd)
+			if err != nil {
+				return plan, fmt.Errorf("read this thread's commit: %w", err)
+			}
+			o.BaseRef = head
+			plan.where = "a new worktree from commit " + head[:min(12, len(head))]
+		}
+	case parent.FolderID == "":
+		o.Workspace = "local"
+		plan.where = "the project's folders, shared with this thread"
+	case parent.WorkspaceMode == "managed" || parent.WorkspaceMode == "borrowed":
+		o.Workspace, o.WorkspacePath = "local", parent.Cwd
+		plan.where = parent.Cwd + ", shared with this thread"
+	default:
+		o.Workspace = "local"
+		plan.where = parent.Cwd + ", shared with this thread"
+	}
+	plan.project = o
+	return plan, nil
+}
+
+// spawnChild makes the delegated thread a asks for, under parent, without
+// sending it anything: the caller prompts it, with its own origin, and owes
+// its result to the parent.
+func (s *Server) spawnChild(ctx context.Context, parent store.ThreadMeta, a delegateArgs) (*thread.Actor, childPlan, error) {
+	plan, err := s.planChild(ctx, parent, &a)
+	if err != nil {
+		return nil, plan, err
+	}
+	set := plan.set
+	var actor *thread.Actor
+	if plan.assistant {
+		actor, err = s.mgr.CreateAssistant(ctx, thread.AssistantOptions{Title: a.Title, Harness: set.Harness, Instance: set.Instance, Model: set.Model, Mode: set.Mode, Effort: set.Effort, ServiceTier: set.ServiceTier, Private: parent.Private, ParentID: parent.ID})
+	} else {
+		actor, err = s.mgr.CreateProject(ctx, plan.project)
+	}
+	return actor, plan, err
 }
 
 // checkBranchName refuses a name git would not take as a branch. A leading
@@ -2090,6 +2130,10 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			fresh, queued := o.enqueue(c.parent, wakeEntry{id: c.child, title: title, status: st, text: reply})
 			o.mu.Unlock()
 			o.sendAfter(c.parent, fresh, queued)
+			// A scheduled run that finished may push an older one past
+			// what its schedule keeps.
+			parent, child := c.parent, c.child
+			o.spawn(func() { o.s.pruneAfter(o.ctx, parent, child) })
 			continue
 		}
 		if att != projection.AttentionNeedsAnswer {
