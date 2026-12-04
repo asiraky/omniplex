@@ -3,19 +3,13 @@ package server
 import (
 	"context"
 	"fmt"
-	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/asiraky/omniplex/internal/adapter"
-	"github.com/asiraky/omniplex/internal/artefact"
-	"github.com/asiraky/omniplex/internal/auth"
 	"github.com/asiraky/omniplex/internal/proto"
-	"github.com/asiraky/omniplex/internal/push"
-	"github.com/asiraky/omniplex/internal/store"
 )
 
 // How a steering harness takes a prompt sent mid-turn.
@@ -125,33 +119,7 @@ func (s *steerSession) release(turn string, finish func()) {
 // newSteerRig is newOrchRig on a harness that steers as how says.
 func newSteerRig(t *testing.T, how int) *orchRig {
 	t.Helper()
-	prev := wakeWindow
-	wakeWindow = 100 * time.Millisecond
-	t.Cleanup(func() { wakeWindow = prev })
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("OMNIPLEX_CONFIG", filepath.Join(t.TempDir(), "config.json"))
-
-	st, err := store.Open(filepath.Join(t.TempDir(), "orch.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	h := newOrchAdapter("orch")
-	mgr := newManager(st, t.Logf, &steerAdapter{orchAdapter: h, how: how})
-	t.Cleanup(mgr.Shutdown)
-	signer := artefact.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
-	srv := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), ArtefactSigner: signer})
-	t.Cleanup(srv.Close)
-	r := &orchRig{h: h}
-	srv.orch.send = func(_ context.Context, m push.Message) {
-		r.pushMu.Lock()
-		r.pushes = append(r.pushes, m)
-		r.pushMu.Unlock()
-	}
-	remote := httptest.NewServer(asRemote(srv.Handler()))
-	t.Cleanup(remote.Close)
-	r.toolRig = &toolRig{t: t, st: st, mgr: mgr, srv: srv, signer: signer, remote: remote}
-	return r
+	return newOrchRigOn(t, func(h *orchAdapter) adapter.Adapter { return &steerAdapter{orchAdapter: h, how: how} })
 }
 
 // onlyWake waits for the parent's first wake, and fails if a second follows.

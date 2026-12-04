@@ -210,6 +210,12 @@ type orchRig struct {
 
 func newOrchRig(t *testing.T) *orchRig {
 	t.Helper()
+	return newOrchRigOn(t, func(h *orchAdapter) adapter.Adapter { return h })
+}
+
+// newOrchRigOn is newOrchRig on the harness wrap makes of orchAdapter.
+func newOrchRigOn(t *testing.T, wrap func(*orchAdapter) adapter.Adapter) *orchRig {
+	t.Helper()
 	prev := wakeWindow
 	wakeWindow = 100 * time.Millisecond
 	t.Cleanup(func() { wakeWindow = prev })
@@ -222,7 +228,7 @@ func newOrchRig(t *testing.T) *orchRig {
 	}
 	t.Cleanup(func() { st.Close() })
 	h := newOrchAdapter("orch")
-	mgr := newManager(st, t.Logf, h)
+	mgr := newManager(st, t.Logf, wrap(h))
 	t.Cleanup(mgr.Shutdown)
 	signer := artefact.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), ArtefactSigner: signer})

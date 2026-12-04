@@ -611,6 +611,10 @@ func statusWord(att string, d thread.Digest) string {
 	case projection.AttentionWorking, projection.AttentionBackground:
 		return "working"
 	}
+	if d.Queued > 0 {
+		// Idle only until the harness runs what it was sent.
+		return "working"
+	}
 	if st, ok := finished(att, d); ok {
 		if st == "completed" {
 			return "done"
@@ -792,7 +796,7 @@ func (s *Server) threadSend(ctx context.Context, t toolThread, body []byte) (str
 	since, how := before.Turns, "started a turn"
 	switch {
 	case res.Steered:
-		since, how = pendingTurn(before), "steered into its running turn"
+		since, how = pendingTurn(before), "steered into its running turn (or run next, if that turn ends before it reads it)"
 	case res.Queued():
 		how = "queued behind its running turn"
 	}
@@ -1235,8 +1239,10 @@ func inline(id, reply string, budget *int) string {
 
 // owedReply is what a finished thread tells the thread its result is owed
 // to: what every turn from since on said, so a turn that ended with a
-// prompt queued behind it is not lost to the one after. lastText is how
-// the caller puts the latest turn; on its own when since reaches it.
+// prompt queued behind it is not lost to the one after. Earlier turns carry
+// their errors in the text; lastText is the latest turn as the caller puts
+// it, as thread_wait states that turn's error in its header instead. On its
+// own when since reaches the latest turn.
 func (s *Server) owedReply(ctx context.Context, id string, since int, last thread.TurnDigest, lastText string) string {
 	if since >= last.Index {
 		return lastText
@@ -1591,7 +1597,7 @@ func (f field) value(raw json.RawMessage) (any, error) {
 // owed is a delegated thread whose result its parent has not had yet.
 type owed struct {
 	parent string
-	since  int // the result is the first turn finished from this index on
+	since  int // the result is every turn from this index on, once finished
 	// at is when it became owed, in ms: the request it was asked during
 	// waits on it. One read back after a restart takes the load's time, so
 	// the request open then still waits.
