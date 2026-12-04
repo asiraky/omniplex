@@ -167,8 +167,14 @@ func (a *Actor) restartIfDue(ctx context.Context) {
 // does (planRestartWake); news of shells waits for the next prompt.
 func (a *Actor) restart(ctx context.Context) error {
 	fresh := a.sess == nil
+	killed := map[string]bool{}
 	if !fresh {
 		a.restarting = true
+		for _, j := range a.state.Jobs {
+			if !proto.JobDone(j.Status) {
+				killed[j.ID] = true
+			}
+		}
 		// Dropping the process first is what marks its exit, still on its way
 		// through the inbox, as stale. It goes synchronously: the harness
 		// writes its conversation as it goes, and has to be gone before the
@@ -206,7 +212,7 @@ func (a *Actor) restart(ctx context.Context) error {
 	}
 	a.holdRestored()
 	if !fresh {
-		a.planRestartWake()
+		a.planRestartWake(killed)
 	}
 	a.noteRestart(nil)
 	// This restart's wake. One a server restart left owed, on a thread with
@@ -226,9 +232,10 @@ func (a *Actor) restart(ctx context.Context) error {
 // replaced, whether the agent is woken to restart the background work that
 // died. A prompt the queue is about to start carries the news instead, so a
 // message sent behind the restart is the one turn; so does the next prompt
-// when nothing the agent was waiting on died.
-func (a *Actor) planRestartWake() {
-	plan, held := planRestartWake(a.state, proto.NowMillis())
+// when nothing the agent was waiting on died. killed is the jobs the restart
+// closed.
+func (a *Actor) planRestartWake(killed map[string]bool) {
+	plan, held := planRestartWake(a.state, proto.NowMillis(), killed)
 	if plan != nil && a.startsNext() {
 		plan, held = nil, plan.note
 	}

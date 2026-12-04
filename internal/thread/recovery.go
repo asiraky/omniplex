@@ -127,7 +127,11 @@ func planRecovery(state *projection.State, now int64) (plan *recoveryPlan, held 
 // closed as interrupted. The same rules decide: a subagent or a monitor that
 // died wakes the thread, shells alone are held for the next prompt. No turn
 // is cut: a restart waits for the turn to end.
-func planRestartWake(state *projection.State, now int64) (plan *recoveryPlan, held string) {
+//
+// Only work this restart killed, the jobs in killed, can wake the thread.
+// Work a Stop killed earlier is still news the agent has not heard, so the
+// note names it, but the human stopped it: no turn starts to bring it back.
+func planRestartWake(state *projection.State, now int64, killed map[string]bool) (plan *recoveryPlan, held string) {
 	if state.Closed {
 		return nil, ""
 	}
@@ -136,6 +140,15 @@ func planRestartWake(state *projection.State, now int64) (plan *recoveryPlan, he
 	note := ""
 	if list := deadWorkNote(dead); list != "" {
 		note = threadRestartIntro + " " + list
+	}
+	var ours []projection.Job
+	for _, j := range dead {
+		if killed[j.ID] {
+			ours = append(ours, j)
+		}
+	}
+	if !awaited(ours) {
+		return nil, note
 	}
 	return wakePlan(last, dead, note, false, now, proto.RecoveryThreadRestart)
 }
