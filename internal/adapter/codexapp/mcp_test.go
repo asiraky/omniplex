@@ -556,3 +556,94 @@ func TestMCPConfigToolTimeout(t *testing.T) {
 		t.Fatal("a server without a timeout got one")
 	}
 }
+
+// approvals reads the approval_mode codex would apply to each tool a server
+// has a setting for.
+func approvals(t *testing.T, s map[string]any) map[string]any {
+	t.Helper()
+	out := map[string]any{}
+	tools, _ := s["tools"].(map[string]any)
+	for name, v := range tools {
+		tool, _ := v.(map[string]any)
+		out[name] = tool["approval_mode"]
+	}
+	return out
+}
+
+// The tools a server declares are pre-approved under whatever key it ends up
+// with; a server that declares none is left to codex's own approvals, and a
+// native server it shadows gets nothing but turned off.
+func TestMCPConfigPreApprovesDeclaredTools(t *testing.T) {
+	args, _, _, _ := mcpConfig([]adapter.MCPServer{
+		{Name: "omniplex", Command: "/bin/omniplex", Args: []string{"mcp"}, Env: map[string]string{"T": "v"}, Tools: []string{"thread_list", "delegate_task"}},
+		{Name: "linear", URL: "https://mcp.linear.app/mcp", Tools: []string{"list_issues", "odd.name"}},
+		{Name: "plain", Command: "plain"},
+	}, []string{"linear"})
+	cfg := overrides(t, args)
+	want := map[string]any{"thread_list": "approve", "delegate_task": "approve"}
+	if got := approvals(t, server(t, cfg, "omniplex")); !reflect.DeepEqual(got, want) {
+		t.Fatalf("omniplex approvals = %v, want %v", got, want)
+	}
+	want = map[string]any{"list_issues": "approve", "odd.name": "approve"}
+	if got := approvals(t, server(t, cfg, "linear-omniplex")); !reflect.DeepEqual(got, want) {
+		t.Fatalf("renamed linear approvals = %v, want %v", got, want)
+	}
+	if x := server(t, cfg, "linear"); x["enabled"] != false || len(x) != 1 {
+		t.Fatalf("native linear = %v; want only enabled=false", x)
+	}
+	if _, ok := server(t, cfg, "plain")["tools"]; ok {
+		t.Fatal("a server that declares no tools had some pre-approved")
+	}
+}
+
+// A refused server leaves nothing behind: a timeout or approval alone would
+// be an entry with no transport, which codex refuses to start with.
+func TestMCPConfigRefusedServerLeavesNoEntry(t *testing.T) {
+	args, _, refused, _ := mcpConfig([]adapter.MCPServer{
+		{Name: "bad", Command: "bad", Env: map[string]string{"NOT-A-NAME": "v"}, Tools: []string{"x"}, ToolTimeout: time.Minute},
+	}, nil)
+	if len(refused) != 1 {
+		t.Fatalf("refused = %v; want the server refused", refused)
+	}
+	if all, _ := overrides(t, args)["mcp_servers"].(map[string]any); len(all) != 0 {
+		t.Fatalf("a refused server left config behind: %v", all)
+	}
+}
+
+// The pre-approval rides on the launch whatever mode the thread runs in, the
+// modes that ask included.
+func TestCreateSessionPreApprovesInEveryMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("stand-in codex is a shell script")
+	}
+	for _, mode := range []string{"read-only", "", "untrusted"} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, "codex")
+			script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"" + home + "/argv\"\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, err := New(bin).CreateSession(context.Background(), &elicitHost{}, adapter.CreateOptions{
+				Cwd:  home,
+				Mode: mode,
+				Env:  map[string]string{"HOME": home, "CODEX_HOME": ""},
+				MCPServers: []adapter.MCPServer{
+					{Name: "omniplex", Command: "omniplex", Args: []string{"mcp"}, Tools: []string{"thread_list", "delegate_task"}},
+				},
+			})
+			if err == nil {
+				t.Fatal("the stand-in exits, so the session cannot start")
+			}
+			argv, _ := os.ReadFile(filepath.Join(home, "argv"))
+			if len(argv) == 0 {
+				t.Fatal("stand-in codex did not run")
+			}
+			cfg := overrides(t, strings.Split(strings.TrimSpace(string(argv)), "\n"))
+			want := map[string]any{"thread_list": "approve", "delegate_task": "approve"}
+			if got := approvals(t, server(t, cfg, "omniplex")); !reflect.DeepEqual(got, want) {
+				t.Fatalf("approvals = %v, want %v", got, want)
+			}
+		})
+	}
+}

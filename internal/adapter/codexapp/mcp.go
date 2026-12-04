@@ -66,10 +66,22 @@ func mcpConfig(servers []adapter.MCPServer, native []string) (args []string, env
 		}
 		keys[name] = m.Name
 		key := "mcp_servers." + tomlKey(name)
+		// Settings every transport takes, added once the server is passed: on
+		// their own they would leave codex an entry with no transport.
+		var common []string
 		// Codex gives up on a tool call after 300 s by default
 		// (codex-mcp's DEFAULT_TOOL_TIMEOUT).
 		if m.ToolTimeout > 0 {
-			args = append(args, "-c", key+".tool_timeout_sec="+strconv.FormatFloat(m.ToolTimeout.Seconds(), 'f', 1, 64))
+			common = append(common, "-c", key+".tool_timeout_sec="+strconv.FormatFloat(m.ToolTimeout.Seconds(), 'f', 1, 64))
+		}
+		// Codex asks before every MCP tool call in any mode short of full
+		// access. The tools a server declares are pre-approved, as Claude's
+		// allowedTools does: omniplex's own already raise their own card where
+		// one is needed, and can grant no more than the thread has. Only the
+		// "may I run this tool" step goes; an elicitation the server raises
+		// itself still reaches the user.
+		for _, tool := range m.Tools {
+			common = append(common, "-c", key+".tools."+tomlKey(tool)+`.approval_mode="approve"`)
 		}
 		secret := func(kind string, j int, value string) string {
 			name := fmt.Sprintf("OMNIPLEX_MCP_%d_%s_%s%d_TOKEN", si, envSafe(m.Name), kind, j)
@@ -91,11 +103,13 @@ func mcpConfig(servers []adapter.MCPServer, native []string) (args []string, env
 			if len(headers) > 0 {
 				args = append(args, "-c", key+".env_http_headers={"+strings.Join(headers, ",")+"}")
 			}
+			args = append(args, common...)
 			continue
 		}
 
 		if len(m.Env) == 0 {
 			args = append(args, "-c", key+".command="+strconv.Quote(m.Command), "-c", key+".args="+tomlStrings(m.Args))
+			args = append(args, common...)
 			continue
 		}
 		if runtime.GOOS == "windows" {
@@ -127,6 +141,7 @@ func mcpConfig(servers []adapter.MCPServer, native []string) (args []string, env
 			"-c", key+".args="+tomlStrings(append([]string{"-c", script, m.Command}, m.Args...)),
 			"-c", key+".env_vars="+tomlStrings(generated),
 		)
+		args = append(args, common...)
 	}
 	return args, env, refused, keys
 }
