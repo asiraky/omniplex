@@ -213,6 +213,10 @@ type promptArgs struct {
 	Revision int    `json:"revision"`
 	DueAt    int64  `json:"dueAt"`
 	TimeZone string `json:"timeZone"`
+	// Cron and Title are a schedule's: a repeating one's 5-field expression,
+	// read in TimeZone, and its name.
+	Cron     string `json:"cron,omitempty"`
+	Title    string `json:"title,omitempty"`
 	ThreadID string `json:"threadId"`
 	Text     string `json:"text"`
 	// ImageIDs names images already uploaded to this thread, in the order

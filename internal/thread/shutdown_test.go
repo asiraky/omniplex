@@ -149,7 +149,7 @@ func TestShutdownLeavesADueScheduleItsStartWasCutShortFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := scheduleInput("cut-short")
-	if err := a.Schedule(ctx, p); err != nil {
+	if _, err := a.Schedule(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	id := a.ID

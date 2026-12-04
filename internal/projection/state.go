@@ -264,7 +264,8 @@ type Item struct {
 
 	// notice
 	// A restart notice's Text is why it failed, and empty when it worked.
-	NoticeKind string `json:"noticeKind,omitempty"` // compaction | account | model | notify | restart | started
+	// A schedule notice's Text is a firing the thread missed, at Level warning.
+	NoticeKind string `json:"noticeKind,omitempty"` // compaction | account | model | notify | restart | started | schedule
 	Model      string `json:"model,omitempty"`
 	Effort     string `json:"effort,omitempty"`
 	// From is what the turn before ran on. The log names models by whatever
@@ -285,7 +286,7 @@ type Item struct {
 	PromptRev  int `json:"promptRev,omitempty"`
 	CompactRev int `json:"compactRev,omitempty"`
 	// Level is a notify notice's severity, warning or error; Text is the
-	// extension's message.
+	// extension's message. A schedule notice is a warning.
 	Level string `json:"level,omitempty"`
 
 	// artefact: Title is its name. Enough to draw the tile without the
@@ -1059,6 +1060,13 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.ThreadClosed:
 		s.Closed = true
 		s.Phase = "closed"
+		// Nothing fires into a closed thread again.
+		for i := range s.Scheduled {
+			if st := s.Scheduled[i].Status; st == "pending" || st == "ready" {
+				s.Scheduled[i].Status = "cancelled"
+				s.Scheduled[i].Revision++
+			}
+		}
 		// No process will run for this thread again, so nothing is keeping
 		// its extensions' statuses. A thread can close with no actor live to
 		// clear them first, so the close itself is what clears them.
@@ -1146,9 +1154,14 @@ func (s *State) Apply(ev proto.Event) {
 			s.removeQueued(p.QueueID)
 			for i := range s.Scheduled {
 				if s.Scheduled[i].ID == p.QueueID {
-					s.Scheduled[i].Status = "sent"
+					// A repeating schedule moved on to its next firing
+					// before this turn started, and stays pending. Its
+					// TurnID is only what a failure is matched by.
 					s.Scheduled[i].TurnID = p.TurnID
-					s.Scheduled[i].Revision++
+					if s.Scheduled[i].Cron == "" {
+						s.Scheduled[i].Status = "sent"
+						s.Scheduled[i].Revision++
+					}
 				}
 			}
 		}
@@ -1184,16 +1197,33 @@ func (s *State) Apply(ev proto.Event) {
 	case proto.PromptScheduled:
 		var p proto.ScheduledPrompt
 		decode(ev.Payload, &p)
-		found := false
+		var old *proto.ScheduledPrompt
 		for i := range s.Scheduled {
 			if s.Scheduled[i].ID == p.ID {
+				prev := s.Scheduled[i]
+				old = &prev
 				s.Scheduled[i] = p
-				found = true
 				break
 			}
 		}
-		if !found {
+		if old == nil {
 			s.Scheduled = append(s.Scheduled, p)
+		}
+		// A missed firing gets one line in the thread,
+		// carrying the schedule's own account of it. A firing is new when
+		// its due time is: edits and later records keep LastFiredAt as is.
+		// A usage-limit continuation is the thread's own housekeeping.
+		if p.Kind == "" && p.LastOutcome == "missed" &&
+			(old == nil || old.LastOutcome != "missed" || old.LastFiredAt != p.LastFiredAt) {
+			s.upsert("schedule:"+strconv.FormatInt(ev.Seq, 10), func(it *Item) {
+				it.Kind = ItemNotice
+				if it.ReceivedAt == 0 {
+					it.ReceivedAt = ev.Timestamp
+				}
+				it.NoticeKind = "schedule"
+				it.Level = proto.NotifyWarning
+				it.Text = p.Error
+			})
 		}
 
 	case proto.PromptQueued:
@@ -1309,7 +1339,13 @@ func (s *State) Apply(ev proto.Event) {
 		if p.StopReason == proto.StopError {
 			for i := range s.Scheduled {
 				if s.Scheduled[i].TurnID == p.TurnID {
-					s.Scheduled[i].Status = "failed"
+					// A repeating schedule records the failure and keeps
+					// its next firing.
+					if s.Scheduled[i].Cron == "" {
+						s.Scheduled[i].Status = "failed"
+					} else {
+						s.Scheduled[i].LastOutcome = "failed"
+					}
 					s.Scheduled[i].Error = p.Error
 					s.Scheduled[i].Revision++
 				}

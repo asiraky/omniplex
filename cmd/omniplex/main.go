@@ -236,7 +236,6 @@ func main() {
 		logf("recount failures: %v", err)
 	}
 	mgr.ResumeInterrupted()
-	mgr.StartScheduler()
 	mgr.StartIdleEvictor()
 	// Harness CLIs only update themselves from their interactive UI, which a
 	// server never opens, so the server runs their self-update. The config is
@@ -306,6 +305,9 @@ func main() {
 		// and this server talks to Vite, so the upgrade check can stay on.
 		AllowAnyOrigin: false,
 	})
+	// After server.New, which gives the manager what starts a scheduled
+	// thread's run, so a firing due at boot can start one.
+	mgr.StartScheduler()
 
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),

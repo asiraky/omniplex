@@ -26,7 +26,9 @@ export function NoticeCard({
       catalogue. Absent until the catalogue has loaded. */
   describeSettings?: (model: string, effort: string) => string;
 }) {
-  if (item.noticeKind === "notify") return <NotifyNotice item={item} />;
+  // A missed scheduled firing reads like an extension's warning: one line in
+  // the server's own words.
+  if (item.noticeKind === "notify" || item.noticeKind === "schedule") return <NotifyNotice item={item} />;
   if (item.noticeKind === "model") {
     // Without the catalogue an alias and the id it resolves to read as two
     // models; drawing nothing until it loads beats a line for no switch.

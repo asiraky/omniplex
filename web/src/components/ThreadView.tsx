@@ -682,6 +682,7 @@ function ComposerDock({
         disabled={state.closed || workspace.busy || workspace.failed}
         onEdit={(p) => activeId && schedule.openExisting(activeId, p)}
         onAction={(action, p) => schedule.runAction(activeId, action, p)}
+        onOpenThread={onOpenThread}
       />
       {editing && (
         <Suspense fallback={null}>

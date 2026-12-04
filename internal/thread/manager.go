@@ -58,7 +58,11 @@ type Manager struct {
 	binaryMu      sync.Mutex
 	binarySeen    map[string]string
 	scheduleReady sync.Map
-	store         *store.Store
+	// runnerMu guards scheduleRunner, what starts target-new schedule runs
+	// (SetScheduleRunner).
+	runnerMu       sync.Mutex
+	scheduleRunner ScheduleRunner
+	store          *store.Store
 	// The idle-actor sweeper; see evict.go. idleEvictAfter is how long a
 	// view-only actor may sit unused before it is dropped.
 	evictorCancel  context.CancelFunc

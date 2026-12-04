@@ -143,7 +143,8 @@ func harnessExtras(ctx context.Context, st *store.Store, ad adapter.Adapter, met
 	x.suggestPrompts = err != nil || cfg.SuggestPrompts == nil || *cfg.SuggestPrompts
 	x.instructions = omniplexInstructions
 	if meta.ProjectID == "" {
-		x.instructions = cfg.AssistantPromptOrDefault()
+		// The prompt is the user's; the schedule line goes on every agent's.
+		x.instructions = cfg.AssistantPromptOrDefault() + "\n\n" + scheduleInstruction
 	}
 	x.ephemeral = ephemeral.Is(meta.ID)
 	if meta.AgentID != "" {
