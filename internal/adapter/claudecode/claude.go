@@ -284,6 +284,8 @@ type sidecarConfig struct {
 	// their own session is noise.
 	MCPServers   map[string]sdkMCPServer `json:"mcpServers,omitempty"`
 	AllowedTools []string                `json:"allowedTools,omitempty"`
+	// DisallowedTools removes Claude Code tools from the session outright.
+	DisallowedTools []string `json:"disallowedTools,omitempty"`
 	// AdditionalDirectories are folders outside Cwd the agent may work in.
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	// Plugins load for this session only, never into the user's config.
@@ -388,6 +390,10 @@ func (a *Adapter) CreateSession(ctx context.Context, host adapter.HostServices, 
 		Ephemeral:                       noTranscript,
 		PromptSuggestions:               o.SuggestPrompts,
 		Settings:                        compactSettings(o.CompactInstructionsFile),
+		// Claude Code's own timers live only as long as the session; a
+		// restart drops them. Omniplex's schedule tool survives one, so it
+		// is the only way an agent gets to do something later.
+		DisallowedTools: []string{"CronCreate", "CronDelete", "ScheduleWakeup"},
 	}
 	servers, secrets, err := sidecarMCP(o.MCPServers)
 	if err != nil {

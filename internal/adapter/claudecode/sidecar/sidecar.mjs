@@ -318,6 +318,8 @@ const session = query({
     // MCP servers are not passed here (see mcpServers above); their tools,
     // omniplex's own above all, are still pre-approved by name.
     ...(config.allowedTools?.length ? { allowedTools: config.allowedTools } : {}),
+    // Claude Code tools the host removes (its session-only timers).
+    ...(config.disallowedTools?.length ? { disallowedTools: config.disallowedTools } : {}),
     ...(config.additionalDirectories?.length ? { additionalDirectories: config.additionalDirectories } : {}),
     // Session-only plugins: omniplex's bundled skill, never installed into
     // the user's Claude config.
