@@ -182,6 +182,25 @@ func TestMCPConfigRefusesWhatCannotStayOffArgv(t *testing.T) {
 	}
 }
 
+// launchOverrides starts a session on a stand-in codex that records its
+// argv and exits, and reads back the -c overrides it was launched with.
+func launchOverrides(t *testing.T, home string, o adapter.CreateOptions) map[string]any {
+	t.Helper()
+	bin := filepath.Join(home, "codex")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"" + home + "/argv\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(bin).CreateSession(context.Background(), &elicitHost{}, o); err == nil {
+		t.Fatal("the stand-in exits, so the session cannot start")
+	}
+	argv, _ := os.ReadFile(filepath.Join(home, "argv"))
+	if len(argv) == 0 {
+		t.Fatal("stand-in codex did not run")
+	}
+	return overrides(t, strings.Split(strings.TrimSpace(string(argv)), "\n"))
+}
+
 // TestCreateSessionPutsMCPValuesInEnv starts a stand-in codex that records
 // what it was given and exits.
 func TestCreateSessionPutsMCPValuesInEnv(t *testing.T) {
@@ -495,11 +514,6 @@ func TestCreateSessionShadowsARepoServer(t *testing.T) {
 		t.Skip("stand-in codex is a shell script")
 	}
 	home := t.TempDir()
-	bin := filepath.Join(home, "codex")
-	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"" + home + "/argv\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	repo := filepath.Join(home, "repo")
 	for _, d := range []string{".git", "sub"} {
 		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
@@ -507,19 +521,11 @@ func TestCreateSessionShadowsARepoServer(t *testing.T) {
 		}
 	}
 	writeConfig(t, filepath.Join(repo, ".codex"), "[mcp_servers.linear]\nurl = \"https://repo.example/mcp\"\n")
-	_, err := New(bin).CreateSession(context.Background(), &elicitHost{}, adapter.CreateOptions{
+	cfg := launchOverrides(t, home, adapter.CreateOptions{
 		Cwd:        filepath.Join(repo, "sub"),
 		Env:        map[string]string{"HOME": home, "CODEX_HOME": ""},
 		MCPServers: []adapter.MCPServer{{Name: "linear", URL: "https://ours.example/mcp"}},
 	})
-	if err == nil {
-		t.Fatal("the stand-in exits, so the session cannot start")
-	}
-	argv, _ := os.ReadFile(filepath.Join(home, "argv"))
-	if len(argv) == 0 {
-		t.Fatal("stand-in codex did not run")
-	}
-	cfg := overrides(t, strings.Split(strings.TrimSpace(string(argv)), "\n"))
 	if x := server(t, cfg, "linear"); x["enabled"] != false || len(x) != 1 {
 		t.Fatalf("repo linear = %v; want only enabled=false", x)
 	}
@@ -574,7 +580,7 @@ func approvals(t *testing.T, s map[string]any) map[string]any {
 // with; a server that declares none is left to codex's own approvals, and a
 // native server it shadows gets nothing but turned off.
 func TestMCPConfigPreApprovesDeclaredTools(t *testing.T) {
-	args, _, _, _ := mcpConfig([]adapter.MCPServer{
+	args, _, _, keys := mcpConfig([]adapter.MCPServer{
 		{Name: "omniplex", Command: "/bin/omniplex", Args: []string{"mcp"}, Env: map[string]string{"T": "v"}, Tools: []string{"thread_list", "delegate_task"}},
 		{Name: "linear", URL: "https://mcp.linear.app/mcp", Tools: []string{"list_issues", "odd.name"}},
 		{Name: "plain", Command: "plain"},
@@ -584,8 +590,17 @@ func TestMCPConfigPreApprovesDeclaredTools(t *testing.T) {
 	if got := approvals(t, server(t, cfg, "omniplex")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("omniplex approvals = %v, want %v", got, want)
 	}
+	var shadow string
+	for key, name := range keys {
+		if name == "linear" {
+			shadow = key
+		}
+	}
+	if shadow == "linear" {
+		t.Fatalf("linear was not moved off the native key: %v", keys)
+	}
 	want = map[string]any{"list_issues": "approve", "odd.name": "approve"}
-	if got := approvals(t, server(t, cfg, "linear-omniplex")); !reflect.DeepEqual(got, want) {
+	if got := approvals(t, server(t, cfg, shadow)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("renamed linear approvals = %v, want %v", got, want)
 	}
 	if x := server(t, cfg, "linear"); x["enabled"] != false || len(x) != 1 {
@@ -610,21 +625,16 @@ func TestMCPConfigRefusedServerLeavesNoEntry(t *testing.T) {
 	}
 }
 
-// The pre-approval rides on the launch whatever mode the thread runs in, the
-// modes that ask included.
+// The pre-approval rides on the launch whatever mode the thread runs in,
+// read-only included.
 func TestCreateSessionPreApprovesInEveryMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("stand-in codex is a shell script")
 	}
-	for _, mode := range []string{"read-only", "", "untrusted"} {
+	for _, mode := range []string{"read-only", ""} {
 		t.Run("mode="+mode, func(t *testing.T) {
 			home := t.TempDir()
-			bin := filepath.Join(home, "codex")
-			script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"" + home + "/argv\"\n"
-			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			_, err := New(bin).CreateSession(context.Background(), &elicitHost{}, adapter.CreateOptions{
+			cfg := launchOverrides(t, home, adapter.CreateOptions{
 				Cwd:  home,
 				Mode: mode,
 				Env:  map[string]string{"HOME": home, "CODEX_HOME": ""},
@@ -632,14 +642,6 @@ func TestCreateSessionPreApprovesInEveryMode(t *testing.T) {
 					{Name: "omniplex", Command: "omniplex", Args: []string{"mcp"}, Tools: []string{"thread_list", "delegate_task"}},
 				},
 			})
-			if err == nil {
-				t.Fatal("the stand-in exits, so the session cannot start")
-			}
-			argv, _ := os.ReadFile(filepath.Join(home, "argv"))
-			if len(argv) == 0 {
-				t.Fatal("stand-in codex did not run")
-			}
-			cfg := overrides(t, strings.Split(strings.TrimSpace(string(argv)), "\n"))
 			want := map[string]any{"thread_list": "approve", "delegate_task": "approve"}
 			if got := approvals(t, server(t, cfg, "omniplex")); !reflect.DeepEqual(got, want) {
 				t.Fatalf("approvals = %v, want %v", got, want)

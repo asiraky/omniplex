@@ -66,13 +66,21 @@ func mcpConfig(servers []adapter.MCPServer, native []string) (args []string, env
 		}
 		keys[name] = m.Name
 		key := "mcp_servers." + tomlKey(name)
-		// Settings every transport takes, added once the server is passed: on
-		// their own they would leave codex an entry with no transport.
-		var common []string
+		secret := func(kind string, j int, value string) string {
+			name := fmt.Sprintf("OMNIPLEX_MCP_%d_%s_%s%d_TOKEN", si, envSafe(m.Name), kind, j)
+			env[name] = value
+			return name
+		}
+		transport, refusal := transportArgs(m, key, secret)
+		if refusal != "" {
+			refused = append(refused, m.Name+": "+refusal)
+			continue
+		}
+		args = append(args, transport...)
 		// Codex gives up on a tool call after 300 s by default
 		// (codex-mcp's DEFAULT_TOOL_TIMEOUT).
 		if m.ToolTimeout > 0 {
-			common = append(common, "-c", key+".tool_timeout_sec="+strconv.FormatFloat(m.ToolTimeout.Seconds(), 'f', 1, 64))
+			args = append(args, "-c", key+".tool_timeout_sec="+strconv.FormatFloat(m.ToolTimeout.Seconds(), 'f', 1, 64))
 		}
 		// Codex asks before every MCP tool call in any mode short of full
 		// access. The tools a server declares are pre-approved, as Claude's
@@ -81,69 +89,58 @@ func mcpConfig(servers []adapter.MCPServer, native []string) (args []string, env
 		// "may I run this tool" step goes; an elicitation the server raises
 		// itself still reaches the user.
 		for _, tool := range m.Tools {
-			common = append(common, "-c", key+".tools."+tomlKey(tool)+`.approval_mode="approve"`)
+			args = append(args, "-c", key+".tools."+tomlKey(tool)+`.approval_mode="approve"`)
 		}
-		secret := func(kind string, j int, value string) string {
-			name := fmt.Sprintf("OMNIPLEX_MCP_%d_%s_%s%d_TOKEN", si, envSafe(m.Name), kind, j)
-			env[name] = value
-			return name
-		}
-		if m.URL != "" {
-			args = append(args, "-c", key+".url="+strconv.Quote(m.URL))
-			names := sortedKeys(m.Headers)
-			var headers []string
-			for j, h := range names {
-				v := m.Headers[h]
-				if token, ok := bearer(h, v); ok {
-					args = append(args, "-c", key+".bearer_token_env_var="+strconv.Quote(secret("B", j, token)))
-					continue
-				}
-				headers = append(headers, strconv.Quote(h)+"="+strconv.Quote(secret("H", j, v)))
-			}
-			if len(headers) > 0 {
-				args = append(args, "-c", key+".env_http_headers={"+strings.Join(headers, ",")+"}")
-			}
-			args = append(args, common...)
-			continue
-		}
-
-		if len(m.Env) == 0 {
-			args = append(args, "-c", key+".command="+strconv.Quote(m.Command), "-c", key+".args="+tomlStrings(m.Args))
-			args = append(args, common...)
-			continue
-		}
-		if runtime.GOOS == "windows" {
-			refused = append(refused, m.Name+": passing its env without a command line needs sh")
-			continue
-		}
-		names := sortedKeys(m.Env)
-		bad := ""
-		for _, n := range names {
-			if !shellName.MatchString(n) {
-				bad = n
-				break
-			}
-		}
-		if bad != "" {
-			refused = append(refused, fmt.Sprintf("%s: env name %q cannot be passed without a command line", m.Name, bad))
-			continue
-		}
-		var exports, generated []string
-		for j, n := range names {
-			g := secret("E", j, m.Env[n])
-			exports = append(exports, n+`="$`+g+`"`)
-			generated = append(generated, g)
-		}
-		// sh -c script cmd args...: inside the script $0 is cmd, "$@" its args.
-		script := "export " + strings.Join(exports, " ") + "; unset " + strings.Join(generated, " ") + `; exec "$0" "$@"`
-		args = append(args,
-			"-c", key+".command="+strconv.Quote("/bin/sh"),
-			"-c", key+".args="+tomlStrings(append([]string{"-c", script, m.Command}, m.Args...)),
-			"-c", key+".env_vars="+tomlStrings(generated),
-		)
-		args = append(args, common...)
 	}
 	return args, env, refused, keys
+}
+
+// transportArgs is how codex reaches one server, under key: its URL or its
+// command. secret puts a value in codex's environment and returns the name it
+// went under. A non-empty refusal says why the server cannot be passed.
+func transportArgs(m adapter.MCPServer, key string, secret func(kind string, j int, value string) string) (args []string, refusal string) {
+	if m.URL != "" {
+		args = append(args, "-c", key+".url="+strconv.Quote(m.URL))
+		names := sortedKeys(m.Headers)
+		var headers []string
+		for j, h := range names {
+			v := m.Headers[h]
+			if token, ok := bearer(h, v); ok {
+				args = append(args, "-c", key+".bearer_token_env_var="+strconv.Quote(secret("B", j, token)))
+				continue
+			}
+			headers = append(headers, strconv.Quote(h)+"="+strconv.Quote(secret("H", j, v)))
+		}
+		if len(headers) > 0 {
+			args = append(args, "-c", key+".env_http_headers={"+strings.Join(headers, ",")+"}")
+		}
+		return args, ""
+	}
+	if len(m.Env) == 0 {
+		return []string{"-c", key + ".command=" + strconv.Quote(m.Command), "-c", key + ".args=" + tomlStrings(m.Args)}, ""
+	}
+	if runtime.GOOS == "windows" {
+		return nil, "passing its env without a command line needs sh"
+	}
+	names := sortedKeys(m.Env)
+	for _, n := range names {
+		if !shellName.MatchString(n) {
+			return nil, fmt.Sprintf("env name %q cannot be passed without a command line", n)
+		}
+	}
+	var exports, generated []string
+	for j, n := range names {
+		g := secret("E", j, m.Env[n])
+		exports = append(exports, n+`="$`+g+`"`)
+		generated = append(generated, g)
+	}
+	// sh -c script cmd args...: inside the script $0 is cmd, "$@" its args.
+	script := "export " + strings.Join(exports, " ") + "; unset " + strings.Join(generated, " ") + `; exec "$0" "$@"`
+	return []string{
+		"-c", key + ".command=" + strconv.Quote("/bin/sh"),
+		"-c", key + ".args=" + tomlStrings(append([]string{"-c", script, m.Command}, m.Args...)),
+		"-c", key + ".env_vars=" + tomlStrings(generated),
+	}, ""
 }
 
 var (
