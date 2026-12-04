@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { loadDeleteThreadDialog } from "./loadDeleteThreadDialog";
 import { Sidebar } from "./Sidebar";
+import { loadThreadHoverCard } from "./sidebar/ThreadHoverCard";
 import { readKeyContext } from "~/app/useKeybindings";
 import type { Seen } from "~/app/useReadState";
 import { useProjectView } from "~/app/useProjectView";
@@ -472,6 +473,8 @@ describe("Sidebar", () => {
       model: "claude-opus-5-5",
     });
 
+    // Fetched on the first hover in the app; here, before the clock is faked.
+    beforeAll(async () => void (await loadThreadHoverCard()));
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
