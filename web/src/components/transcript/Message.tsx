@@ -44,7 +44,7 @@ export function Message({
   // is one even when a human asked for it, since the words are the server's.
   if (item.role === "user") {
     if (item.origin === "kickoff" && !recovered) return <KickoffMessage item={item} threadId={threadId} />;
-    if (recovered || item.origin) return <SystemPrompt item={item} recovered={recovered} />;
+    if (recovered || item.origin) return <SystemPrompt item={item} threadId={threadId} recovered={recovered} />;
   }
 
   if (item.role === "user") {

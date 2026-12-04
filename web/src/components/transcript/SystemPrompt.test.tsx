@@ -110,6 +110,14 @@ describe("a delegated thread's result", () => {
     expect(open).toHaveBeenLastCalledWith("c3");
   });
 
+  it("shows a scheduled prompt's pictures with its words once opened", () => {
+    mount(prompt({ origin: "scheduled", text: "check this", images: [{ id: "img1", mediaType: "image/png" }] }));
+    expect(screen.queryByAltText("Attachment")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Scheduled prompt" }));
+    expect(screen.getByAltText("Attachment")).toBeTruthy();
+    expect(screen.getByText("check this")).toBeTruthy();
+  });
+
   it("opens a wake's full report on a tap, keeping its thread lines", () => {
     mount(prompt({ origin: "child_result", threads: reported.slice(0, 1), text: "the whole report" }));
     expect(screen.queryByText("the whole report")).toBeNull();

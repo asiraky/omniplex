@@ -586,7 +586,8 @@ type WorkspaceState struct {
 //
 // 1: jobs' finishedSeq, lastActivityAt, exitCode, derived parentJobId and
 // monitor kind; pending permissions' jobId; turns' startSeq.
-const SnapshotVersion = 1
+// 2: prompt items' origin and the threads a child_result reports on.
+const SnapshotVersion = 2
 
 // ErrStaleSnapshot is FromSnapshot's answer to a snapshot from another
 // SnapshotVersion: fold the log from the start instead.

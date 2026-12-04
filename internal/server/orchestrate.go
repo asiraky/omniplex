@@ -2414,13 +2414,23 @@ func wakeText(entries []wakeEntry) (text string, some bool) {
 }
 
 // wakeThreads is the threads wakeText reports on, in its order: what the
-// transcript lists for the wake without parsing its text.
+// transcript lists for the wake without parsing its text. A thread with more
+// than one piece of news in the wake (a question, then its finish) is listed
+// once, where it first appears, with how it stands now.
 func wakeThreads(entries []wakeEntry) []proto.PromptThread {
 	var out []proto.PromptThread
+	at := map[string]int{}
 	for _, e := range entries {
-		if !e.gone {
-			out = append(out, proto.PromptThread{ID: e.id, Title: e.title, Status: e.status})
+		if e.gone {
+			continue
 		}
+		t := proto.PromptThread{ID: e.id, Title: e.title, Status: e.status}
+		if i, ok := at[e.id]; ok {
+			out[i] = t
+			continue
+		}
+		at[e.id] = len(out)
+		out = append(out, t)
 	}
 	return out
 }

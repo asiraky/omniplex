@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1313,5 +1314,21 @@ func TestOrchestratorCloseEndsAWindowAndTakesNoMoreWork(t *testing.T) {
 	o.bg.Wait()
 	if ran {
 		t.Fatal("work started after close")
+	}
+}
+
+func TestAWakeListsEachThreadOnceAsItStandsNow(t *testing.T) {
+	got := wakeThreads([]wakeEntry{
+		{id: "a", title: "A", status: "needs answer"},
+		{id: "b", title: "B", status: "completed"},
+		{id: "c", title: "C", status: "failed", gone: true},
+		{id: "a", title: "A", status: "completed"},
+	})
+	want := []proto.PromptThread{
+		{ID: "a", Title: "A", Status: "completed"},
+		{ID: "b", Title: "B", Status: "completed"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("wakeThreads = %+v, want %+v", got, want)
 	}
 }

@@ -16,6 +16,7 @@ import { OpenThreadContext, splitMentions } from "~/lib/threadMentions";
 import { cn } from "~/lib/utils";
 import type { Item, Origin, PromptThread, TurnRecovery } from "~/protocol";
 
+import { PromptImages } from "./Attachments";
 import { FIND_TEXT_ATTR, useRevealOpen } from "./findReveal";
 import { MessageMeta } from "./MessageMeta";
 import { ThreadPill } from "./ThreadPill";
@@ -101,7 +102,15 @@ function PromptText({ text, className }: { text: string; className?: string }) {
  * for a turn that picks interrupted work back up, which a human's "continue"
  * is too, and names the cause.
  */
-export function SystemPrompt({ item, recovered }: { item: Item; recovered?: Recovered }) {
+export function SystemPrompt({
+  item,
+  threadId,
+  recovered,
+}: {
+  item: Item;
+  threadId: string;
+  recovered?: Recovered;
+}) {
   // Opens itself when find in thread jumps to a match in the hidden text.
   const [open, setOpen] = useRevealOpen((id) => id === item.id);
   const threads = item.origin === "child_result" && !recovered ? (item.threads ?? []) : [];
@@ -136,7 +145,13 @@ export function SystemPrompt({ item, recovered }: { item: Item; recovered?: Reco
             ))}
           </ul>
         )}
-        {open && <PromptText text={text} className="text-foreground my-1.5 border-t pt-2 text-[13px] leading-relaxed" />}
+        {open && (
+          <div className="my-1.5 flex flex-col gap-2 border-t pt-2">
+            {/* A schedule's pictures went to the harness with its words. */}
+            {item.images && item.images.length > 0 && <PromptImages threadId={threadId} images={item.images} />}
+            {text && <PromptText text={text} className="text-foreground text-[13px] leading-relaxed" />}
+          </div>
+        )}
       </div>
     </div>
   );

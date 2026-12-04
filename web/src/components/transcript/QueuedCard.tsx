@@ -98,7 +98,7 @@ export function QueuedCard({
     return (
       <div data-queue-id={queued.queueId || undefined} className="fade-in flex flex-col items-center">
         <div className="w-full opacity-60">
-          <SystemPrompt item={queuedItem(queued)} />
+          <SystemPrompt item={queuedItem(queued)} threadId={threadId} />
         </div>
         <QueuedFooter
           queued={queued}
