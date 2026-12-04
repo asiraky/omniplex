@@ -94,6 +94,12 @@ describe("scheduled prompts", () => {
     expect(detail).toContain("new thread");
     expect(detail).toContain("gpt-5.5 · high");
     expect(screen.getByText("run started")).toBeTruthy();
+    // Both times read on Brisbane's clock, which the card already names: due
+    // 11pm today there, last fired 8pm yesterday.
+    const next = screen.getByText(/◷ Next/).textContent!;
+    expect(next).toMatch(/· (11:00pm|23:00)/);
+    expect(next).not.toMatch(/GMT/);
+    expect(screen.getByText(/^Last/).textContent).toMatch(/^Last Thu (8:00pm|20:00)/);
 
     fireEvent.click(screen.getByRole("button", { name: "Open last run" }));
     expect(onOpenThread).toHaveBeenCalledWith("run-7");

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ScheduledPrompt } from "~/protocol";
 import { Button } from "~/components/ui/button";
-import { scheduleLabel, shortTime } from "~/lib/scheduleTime";
+import { shortTime } from "~/lib/scheduleTime";
 import { useNow } from "~/useNow";
 
 const outcomes: Record<NonNullable<ScheduledPrompt["lastOutcome"]>, string> = {
@@ -77,17 +77,19 @@ export function ScheduledPrompts({
                 : p.cron
                   ? "Next"
                   : "Scheduled";
+        // Times read in the schedule's own zone, named on the line below.
+        const at = (t: number) => shortTime(t, now, { timeZone: p.timeZone });
         return (
           <div
             key={p.id}
             data-schedule-id={p.id}
-            className="mb-2 rounded-xl border bg-background p-3 text-sm shadow-sm"
+            className="mb-2 rounded-xl border bg-background p-2.5 text-sm shadow-sm sm:p-3"
           >
             {p.title && (
               <div className="font-medium break-words">{p.title}</div>
             )}
             <div className={p.title ? "text-xs" : "font-medium"}>
-              ◷ {status} · {scheduleLabel(p.dueAt, p.timeZone)}
+              ◷ {status} · {at(p.dueAt)}
               {p.by === "agent" && (
                 <span className="ml-1.5 inline-block rounded-full border px-1.5 align-middle text-[11px] font-normal text-muted-foreground">
                   by agent
@@ -112,7 +114,7 @@ export function ScheduledPrompts({
             </div>
             {!!p.lastFiredAt && p.lastOutcome && (
               <div className="text-xs text-muted-foreground">
-                Last {shortTime(p.lastFiredAt, now)} ·{" "}
+                Last {at(p.lastFiredAt)} ·{" "}
                 <span
                   className={
                     p.lastOutcome === "failed" || p.lastOutcome === "missed"
@@ -136,7 +138,7 @@ export function ScheduledPrompts({
                 )}
               </div>
             )}
-            <p className="mt-2 line-clamp-3 whitespace-pre-wrap break-words">
+            <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words sm:mt-2 sm:line-clamp-3">
               {p.prompt}
             </p>
             {!!p.images?.length && (
@@ -145,7 +147,7 @@ export function ScheduledPrompts({
             {p.error && (
               <p className="mt-1 text-xs text-destructive">{p.error}</p>
             )}
-            <div className="mt-1 flex flex-wrap gap-1">
+            <div className="mt-0.5 flex flex-wrap gap-1 sm:mt-1">
               <Button
                 variant="ghost"
                 disabled={disabled || !!pending}

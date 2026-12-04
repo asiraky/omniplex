@@ -1,7 +1,7 @@
 const minute = 60_000;
 export const day = 24 * 60 * minute;
 /** How far ahead a one-off can be set. Mirrors internal/thread/schedules.go. */
-export const scheduleLimit = 30 * day;
+export const scheduleHorizon = 30 * day;
 
 export function localDateTime(at: number, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -50,18 +50,28 @@ export function scheduleLabel(at: number, timeZone: string): string {
   }).format(at);
 }
 export function validateSchedule(at: number, now: number): string | undefined {
-  if (!Number.isFinite(at) || at <= now || at - now > scheduleLimit)
+  if (!Number.isFinite(at) || at <= now || at - now > scheduleHorizon)
     return "Choose a time in the next 30 days.";
 }
-// Whether two instants fall on the same calendar day on the reader's clock.
-export function sameDay(a: number, b: number): boolean {
+// Whether two instants fall on the same calendar day: on the reader's clock,
+// or in timeZone when given.
+export function sameDay(a: number, b: number, timeZone?: string): boolean {
+  if (timeZone)
+    return localDateTime(a, timeZone).slice(0, 10) === localDateTime(b, timeZone).slice(0, 10);
   return new Date(a).toDateString() === new Date(b).toDateString();
 }
-// A time on the reader's own clock, the way people say it: "3:40pm" today,
-// "Thu 3:40pm" on any other day. The locale is for tests; the app passes none
-// and gets the browser's.
-export function shortTime(at: number, now = Date.now(), locale?: string): string {
+// A time the way people say it: "3:40pm" today, "Thu 3:40pm" within the
+// week either side, "Dec 24 3:40pm" further out, where a weekday alone would
+// be ambiguous. On the reader's clock unless timeZone is given; no zone
+// suffix, so a caller showing another zone names it alongside. The locale is
+// for tests; the app passes none and gets the browser's.
+export function shortTime(
+  at: number,
+  now = Date.now(),
+  { locale, timeZone }: { locale?: string; timeZone?: string } = {},
+): string {
   const parts = new Intl.DateTimeFormat(locale, {
+    timeZone,
     hour: "numeric",
     minute: "2-digit",
   }).formatToParts(at);
@@ -72,7 +82,12 @@ export function shortTime(at: number, now = Date.now(), locale?: string): string
     )
     .map((p) => (p.type === "dayPeriod" ? p.value.toLowerCase() : p.value))
     .join("");
-  if (sameDay(at, now)) return time;
-  const weekday = new Intl.DateTimeFormat(locale, { weekday: "short" }).format(at);
-  return `${weekday} ${time}`;
+  if (sameDay(at, now, timeZone)) return time;
+  const date = new Intl.DateTimeFormat(
+    locale,
+    Math.abs(at - now) < 6 * day
+      ? { timeZone, weekday: "short" }
+      : { timeZone, month: "short", day: "numeric" },
+  ).format(at);
+  return `${date} ${time}`;
 }
