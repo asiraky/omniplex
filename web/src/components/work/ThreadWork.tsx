@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 
 import type { ChildPromptControls } from "~/app/useChildPrompts";
 import type { PanelControls } from "~/app/usePanel";
-import type { WorkAck } from "~/app/workAcks";
+import type { AckWork } from "~/app/workAcks";
 import type { Client } from "~/client";
 import { ChunkFallback } from "~/components/ChunkFallback";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "~/components/ui/sheet";
@@ -53,7 +53,7 @@ export function ThreadWork({
   lastViewedSeq: number;
   panel: PanelControls;
   clientRef: RefObject<Client | null>;
-  onAckWork: (threadId: string, ack: WorkAck) => void;
+  onAckWork: AckWork;
   resolvePermissionIn: (threadId: string, requestId: string, outcome: string, optionId: string) => void;
   focusQuestion: () => void;
   childPrompts: ChildPromptControls;

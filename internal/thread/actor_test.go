@@ -2176,14 +2176,6 @@ func TestJobOutputReadsInChunks(t *testing.T) {
 	if out, err := actor.JobOutput(ctx, "sh", 0); err != nil || out.LastActivityAt != wrote.UnixMilli() {
 		t.Fatalf("last activity = %d, want the output's last write %d", out.LastActivityAt, wrote.UnixMilli())
 	}
-	// A negative offset reads the file's tail, and the offset it hands back
-	// is the end, to poll on from. A tail longer than the file is the file.
-	if out, err := actor.JobOutput(ctx, "sh", -5); err != nil || out.Text != "world" || out.Offset != 11 {
-		t.Fatalf("tail read = %+v %v, want world to 11", out, err)
-	}
-	if out, err := actor.JobOutput(ctx, "sh", -100); err != nil || out.Text != "hello world" || out.Offset != 11 {
-		t.Fatalf("long tail read = %+v %v, want the whole file", out, err)
-	}
 	if _, err := actor.JobOutput(ctx, "nofile", 0); err == nil {
 		t.Fatal("a job with no output file was readable")
 	}

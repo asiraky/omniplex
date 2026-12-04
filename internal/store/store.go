@@ -199,9 +199,9 @@ type ThreadMeta struct {
 	// Not a column: the orchestrator knows, and the manager asks it when it
 	// serves a list.
 	Awaiting int `json:"awaiting,omitempty"`
-	// WorkAckSeq dismisses failed jobs: one that finished at or below it is
-	// no longer counted in Work.F. Like LastViewedSeq, one cursor shared by
-	// every device, and it only moves forward.
+	// WorkAckSeq dismisses failed subagents: one that finished at or below
+	// it is no longer counted in Work.F. Like LastViewedSeq, one cursor
+	// shared by every device, and it only moves forward.
 	WorkAckSeq int64 `json:"workAckSeq,omitempty"`
 	// Private is a thread that is never written to disk: its rows live in the
 	// store's in-memory database and are gone when the server stops. Read off

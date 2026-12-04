@@ -28,7 +28,7 @@ const STOP: NodeAction = { key: "stop", label: "Stop", destructive: true };
 function mount(
   job: Job,
   replies: JobOutputResult[],
-  opts: { workAckSeq?: number; canJump?: boolean; actions?: NodeAction[] } = {},
+  opts: { canJump?: boolean; actions?: NodeAction[] } = {},
 ) {
   const queue = [...replies];
   const command = vi.fn((_name: string, _args: unknown) => {
@@ -42,7 +42,6 @@ function mount(
       threadId="s1"
       job={job}
       command={command}
-      workAckSeq={opts.workAckSeq ?? 0}
       phone={false}
       actions={opts.actions ?? [STOP]}
       onAction={onAction}
@@ -98,17 +97,15 @@ describe("TailView", () => {
     expect(bar()).toEqual(["Copy"]);
   });
 
-  it("adds Dismiss to a failure not yet dismissed, and only then", async () => {
-    const failed = shell({ status: "failed", exitCode: 1, finishedSeq: 7 });
-    const { onAction } = mount(failed, [], { workAckSeq: 3 });
-    expect(bar()).toEqual(["Dismiss", "Copy", "Show in chat"]);
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(onAction).toHaveBeenCalledWith("dismiss");
+  it("offers a failed shell what any ended one gets, and no Dismiss", () => {
+    mount(shell({ status: "failed", exitCode: 1, finishedSeq: 7 }), []);
+    expect(bar()).toEqual(["Copy", "Show in chat"]);
   });
 
-  it("drops Dismiss once the failure is acknowledged", () => {
-    mount(shell({ status: "failed", exitCode: 1, finishedSeq: 7 }), [], { workAckSeq: 7 });
-    expect(bar()).toEqual(["Copy", "Show in chat"]);
+  it("says a failed shell with no exit code ended, with nothing red", () => {
+    mount(shell({ status: "failed", finishedSeq: 7 }), []);
+    expect(screen.getByText("ended")).toBeTruthy();
+    expect(screen.queryByText("failed")).toBeNull();
   });
 
   it("reads a job the server has since finished as finished, though the snapshot says it runs", async () => {
@@ -167,7 +164,6 @@ describe("TailView", () => {
         threadId="s1"
         job={shell()}
         command={command}
-        workAckSeq={0}
         phone={false}
         actions={[STOP]}
         onAction={() => {}}

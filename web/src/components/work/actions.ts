@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { ChildPromptControls } from "~/app/useChildPrompts";
 import type { WorkAck } from "~/app/workAcks";
-import { failedUnacked, listed, type WorkNode } from "~/lib/work";
+import { failedAgentUnacked, listed, type WorkNode } from "~/lib/work";
 import type { Job } from "~/protocol";
 import { busy } from "~/threadStatus";
 
@@ -96,7 +96,7 @@ export function nodeActions(
   if (jobLive(j) && stopsJobs(ctx.harness)) out.push({ key: "stop", label: "Stop", destructive: true });
   if (j.kind === "shell") out.push({ key: "copy", label: "Copy command" });
   if (shownInChat(node, ctx.rootId, ctx.ownerId)) out.push({ key: "jump", label: "Show in chat" });
-  if (failedUnacked(j, ctx.workAckSeq)) out.push({ key: "dismiss", label: "Dismiss" });
+  if (failedAgentUnacked(j, ctx.workAckSeq)) out.push({ key: "dismiss", label: "Dismiss" });
   return out;
 }
 
@@ -115,12 +115,12 @@ export function useNow(ms: number): number {
 export type TailState = Pick<Job, "status" | "exitCode" | "finishedAt" | "lastActivityAt">;
 
 /** What the tail's bar offers (decision 5): a running shell can be stopped
-    (when its harness can stop one), copied, followed; an ended one copied,
-    dismissed when it failed, and found in the transcript. */
-export function tailBar(state: TailState, opts: { failedUnacked: boolean; canJump: boolean; canStop: boolean }) {
+    (when its harness can stop one), copied, followed; an ended one, failed
+    or not, copied and found in the transcript. */
+export function tailBar(state: TailState, opts: { canJump: boolean; canStop: boolean }) {
   const running = state.status === "running" || state.status === "paused";
   if (running) return [...(opts.canStop ? (["stop"] as const) : []), "copy" as const, "end" as const, "follow" as const];
-  return [...(opts.failedUnacked ? (["dismiss"] as const) : []), "copy" as const, ...(opts.canJump ? (["jump"] as const) : [])];
+  return ["copy" as const, ...(opts.canJump ? (["jump"] as const) : [])];
 }
 
 /** What "Stop all" stops: every live job of the thread, and every direct

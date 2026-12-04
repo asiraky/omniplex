@@ -14,7 +14,7 @@ import (
 )
 
 // seedWorkThread writes thread w1: turn u1 starts agent a1 (left running),
-// 25 shells that complete and one, f1, that fails; turn u2 runs 5 more
+// 25 shells that complete and a subagent, f1, that fails; turn u2 runs 5 more
 // shells to completion. It returns the head seq and f1's finishing seq.
 func seedWorkThread(t *testing.T, st *store.Store) (head, failedAt int64) {
 	t.Helper()
@@ -33,16 +33,17 @@ func seedWorkThread(t *testing.T, st *store.Store) (head, failedAt int64) {
 		head = ev.Seq
 		return ev.Seq
 	}
-	shell := func(id, status string) int64 {
-		add(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: id, Kind: proto.JobShell, Status: proto.JobRunning}))
+	job := func(id, kind, status string) int64 {
+		add(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: id, Kind: kind, Status: proto.JobRunning}))
 		return add(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: id, Status: status}))
 	}
+	shell := func(id, status string) int64 { return job(id, proto.JobShell, status) }
 	add(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "u1", Prompt: "go"}))
 	add(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: "a1", Kind: proto.JobAgent, Status: proto.JobRunning}))
 	for i := 1; i <= 25; i++ {
 		shell(fmt.Sprintf("s%d", i), proto.JobCompleted)
 	}
-	failedAt = shell("f1", proto.JobFailed)
+	failedAt = job("f1", proto.JobAgent, proto.JobFailed)
 	add(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "u1", StopReason: "end_turn"}))
 	add(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "u2", Prompt: "more"}))
 	for i := 26; i <= 30; i++ {

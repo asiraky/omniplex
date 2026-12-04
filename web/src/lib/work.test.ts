@@ -11,6 +11,7 @@ import {
   kindCounts,
   liveRows,
   mergeHistory,
+  nodeState,
   ringBusy,
   stripSegments,
   tabBadge,
@@ -118,6 +119,12 @@ describe("jobState", () => {
     expect(states).toEqual(["done", "failed", "stopped", "interrupted"]);
   });
 
+  it("reads a failed shell or monitor as stopped for the Work model, and only a subagent as failed", () => {
+    const failed = (kind: Job["kind"]) => nodeState(job("j", { kind, status: "failed" }), now, NOTHING);
+    expect([failed("agent"), failed("shell"), failed("monitor")]).toEqual(["failed", "stopped", "stopped"]);
+    expect(nodeState(job("j", { kind: "shell", status: "completed" }), now, NOTHING)).toBe("done");
+  });
+
   it("is waiting when a request names it, or the harness paused it", () => {
     expect(jobState(job("j"), now, new Set(["j"]))).toBe("waiting");
     expect(jobState(job("j", { status: "paused" }), now, NOTHING)).toBe("waiting");
@@ -204,6 +211,19 @@ describe("workSections: failed", () => {
     ];
     expect(sections({ jobs, workAckSeq: 5 }).failed.map((j) => j.id)).toEqual(["new"]);
   });
+
+  it("never holds a failed shell or monitor, at any depth, and files them as finished work", () => {
+    const jobs = [
+      job("sh", { kind: "shell", status: "failed", exitCode: 144, finishedSeq: 4, finishedAt: 4 }),
+      job("mon", { kind: "monitor", status: "failed", finishedSeq: 5, finishedAt: 5 }),
+      job("agent", { status: "completed", finishedSeq: 6, finishedAt: 6 }),
+      job("deep", { kind: "shell", parentJobId: "agent", status: "failed", exitCode: 2, finishedSeq: 7, finishedAt: 7 }),
+    ];
+    const s = sections({ jobs });
+    expect(s.failed).toEqual([]);
+    expect(s.running).toEqual([]);
+    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["deep:stopped", "agent:done", "mon:stopped", "sh:stopped"]);
+  });
 });
 
 describe("workSections: running", () => {
@@ -235,16 +255,24 @@ describe("workSections: running", () => {
     const jobs = [
       job("agent"),
       ...done,
-      job("bad", { kind: "shell", parentJobId: "agent", status: "failed", finishedSeq: 50 }),
       job("stopped", { kind: "shell", parentJobId: "agent", status: "stopped", startedAt: 8, finishedAt: 200, finishedSeq: 51 }),
+      // A failed shell is finished work like the rest, not pulled out.
+      job("bad", { kind: "shell", parentJobId: "agent", status: "failed", startedAt: 9, finishedAt: 300, finishedSeq: 52 }),
     ];
     const s = sections({ jobs });
     expect(shape(s.running)).toEqual([
-      ["agent:running +3", ["d3:done", "d4:done", "d5:done", "d6:done", "stopped:stopped"]],
+      ["agent:running +4", ["d4:done", "d5:done", "d6:done", "stopped:stopped", "bad:stopped"]],
     ]);
     // Neither those folded away nor the shown ones are listed again.
     expect(s.sinceLastLooked).toEqual([]);
-    expect(s.failed.map((j) => j.id)).toEqual(["bad"]);
+    expect(s.failed).toEqual([]);
+  });
+
+  it("still pulls a failed subagent out of a live parent, to the failed section", () => {
+    const jobs = [job("agent"), job("sub", { parentJobId: "agent", status: "failed", finishedSeq: 5 })];
+    const s = sections({ jobs });
+    expect(shape(s.running)).toEqual(["agent:running"]);
+    expect(s.failed.map((j) => j.id)).toEqual(["sub"]);
   });
 
   it("leaves out hidden and housekeeping jobs everywhere", () => {
@@ -284,12 +312,13 @@ describe("workSections: since you last looked", () => {
       job("b", { kind: "shell", status: "interrupted", finishedSeq: 8, finishedAt: 8 }),
       job("acked", { status: "failed", finishedSeq: 7, finishedAt: 7 }),
       job("open", { status: "failed", finishedSeq: 9, finishedAt: 9 }),
+      job("sh", { kind: "shell", status: "failed", finishedSeq: 9, finishedAt: 9.5 }),
       job("stop", { status: "stopped", finishedSeq: 10, finishedAt: 10 }),
       job("seenStop", { status: "stopped", finishedSeq: 4, finishedAt: 4 }),
       job("live"),
     ];
     const s = sections({ jobs, lastViewedSeq: 5, workAckSeq: 7 });
-    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["stop:stopped", "b:interrupted", "acked:failed", "a:done"]);
+    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["stop:stopped", "sh:stopped", "b:interrupted", "acked:failed", "a:done"]);
   });
 
   it("lists direct children whose turn ended unread, but not closed or busy ones", () => {
@@ -342,16 +371,17 @@ describe("liveRows", () => {
     expect(rows.filter((r) => r.muted).map((r) => r.node.id)).toEqual(["sh", "mon"]);
   });
 
-  it("keeps a quiet shell among the muted, and lifts a failed or waiting one out", () => {
+  it("keeps a quiet shell among the muted, lifts a waiting one out, and has no row for a failed one", () => {
     const rows = rowsOf({
       jobs: [
         job("silent", { kind: "shell", startedAt: 0, lastActivityAt: 0 }),
         job("run", fresh),
         job("asks", { kind: "shell", status: "paused", ...fresh }),
         job("bad", { kind: "shell", status: "failed", finishedSeq: 5 }),
+        job("badMon", { kind: "monitor", status: "failed", finishedSeq: 6 }),
       ],
     });
-    expect(ids(rows)).toEqual(["asks", "bad", "run", "silent"]);
+    expect(ids(rows)).toEqual(["asks", "run", "silent"]);
   });
 
   it("is every depth of job once, and no finished one", () => {
@@ -361,6 +391,7 @@ describe("liveRows", () => {
         job("b", { parentJobId: "a", ...fresh }),
         job("c", { parentJobId: "b", ...fresh }),
         job("bad", { parentJobId: "b", status: "failed", finishedSeq: 5 }),
+        job("badShell", { kind: "shell", parentJobId: "b", status: "failed", finishedSeq: 6 }),
         job("seen", { status: "failed", finishedSeq: 1 }),
       ],
       workAckSeq: 2,
@@ -439,6 +470,16 @@ describe("dismissal", () => {
 
   it("acks up to the newest failure for all", () => {
     expect(dismissal(jobs, 0)).toEqual({ seq: 9, failedLeft: 0 });
+  });
+
+  it("never dismisses a failed shell or monitor, nor counts one as left", () => {
+    const shells = [
+      job("sh", { kind: "shell", status: "failed", finishedSeq: 10 }),
+      job("mon", { kind: "monitor", status: "failed", finishedSeq: 11 }),
+    ];
+    expect(dismissal(shells, 0)).toBeNull();
+    expect(dismissal(shells, 0, "sh")).toBeNull();
+    expect(dismissal([...jobs, ...shells], 0, "old")).toEqual({ seq: 4, failedLeft: 2 });
   });
 
   it("has nothing to do for an acked, unknown or unfailed job, or with no failures", () => {

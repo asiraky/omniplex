@@ -227,10 +227,13 @@ func main() {
 	// rather than when someone opens a browser. A restart should cost an agent
 	// a turn boundary, not its task.
 	// Nothing runs yet, so no thread's row may say it has work running; the
-	// failures stay until someone dismisses them. Before any actor starts and
-	// writes its own.
+	// failures stay until someone dismisses them, recounted under this
+	// server's rules. Before any actor starts and writes its own.
 	if err := st.ZeroLiveWork(context.Background()); err != nil {
 		logf("zero live work: %v", err)
+	}
+	if err := mgr.RecountFailures(context.Background()); err != nil {
+		logf("recount failures: %v", err)
 	}
 	mgr.ResumeInterrupted()
 	mgr.StartScheduler()

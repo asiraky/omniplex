@@ -253,6 +253,21 @@ describe("JobsStrip's list", () => {
     expect(rowNames().slice(0, 3)).toEqual(["Broke, no network", "B, Writing", "A, working…"]);
   });
 
+  it("lists no failed shell or monitor, at any depth: only the work that runs", async () => {
+    await open(
+      { rollup: roll({ running: 1 }) },
+      {
+        jobs: [
+          job("A", { activity: "Reading" }),
+          job("stall", { kind: "shell", status: "failed", exitCode: 144, finishedSeq: 3 }),
+          job("watch", { kind: "monitor", status: "failed", finishedSeq: 4 }),
+          job("e2e", { kind: "shell", parentJobId: "A", status: "failed", exitCode: 1, finishedSeq: 5 }),
+        ],
+      },
+    );
+    expect(rowNames()).toEqual(["A, Reading"]);
+  });
+
   it("shows three on a phone", async () => {
     viewport("phone");
     await open({ rollup: roll({ running: 5 }) }, { jobs: ["a", "b", "c", "d", "e"].map((id) => job(id)) });

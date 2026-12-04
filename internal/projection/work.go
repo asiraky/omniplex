@@ -19,7 +19,7 @@ const (
 	WorkHistoryPage = 50
 )
 
-// jobSeq is one failed job filed under the seq that finished it.
+// jobSeq is one failed subagent filed under the seq that finished it.
 type jobSeq struct {
 	seq int64
 	at  int
@@ -39,9 +39,20 @@ func (s *State) indexJobs() {
 // web/src/lib/work.ts.
 func listed(j *Job) bool { return !j.Hidden && j.Kind != proto.JobInert }
 
-// trackJob files the job at position i in the live set and, if it is listed,
-// the failed list, as its status now says. Idempotent; the indexes must be
-// built.
+// failedAgent: the job is a failure the user is shown, counted and kept until
+// dismissed. Only a listed subagent that failed is one. A shell or monitor
+// that fails is finished work like any other: the agent that started it has
+// its result, and the user can do nothing with it. Mirrored in
+// web/src/lib/work.ts.
+func failedAgent(j *Job) bool {
+	return j.Status == proto.JobFailed && j.Kind == proto.JobAgent && listed(j)
+}
+
+// trackJob files the job at position i in the live set and, if it is a
+// failed subagent, the failed list, as its status now says. Idempotent; the
+// indexes must be built. A job row re-runs it, so a kind or hidden flag a row
+// changes refiles the job; deriveJob's shell-to-monitor turn needs no refile,
+// as neither kind is ever filed.
 func (s *State) trackJob(i int) {
 	j := &s.Jobs[i]
 	if proto.JobDone(j.Status) {
@@ -50,7 +61,7 @@ func (s *State) trackJob(i int) {
 		s.liveJobs[i] = struct{}{}
 	}
 	var want int64
-	if j.Status == proto.JobFailed && listed(j) {
+	if failedAgent(j) {
 		want = j.FinishedSeq
 	}
 	had, filed := s.failedAt[i]
@@ -153,9 +164,10 @@ func (s *State) askingJob(call string) string {
 }
 
 // OwnWork is the thread's own running work by kind — never its children's —
-// and how many of its jobs failed after workAckSeq, the failures the user has
-// not dismissed. Interrupted and stopped jobs are not failures. Only listed
-// jobs count: what is counted is what the work view shows. It reads the live
+// and how many of its subagents failed after workAckSeq, the failures the
+// user has not dismissed (see failedAgent). Interrupted and stopped jobs are
+// not failures. Only listed jobs count: what is counted is what the work view
+// shows. It reads the live
 // set and the failed list, never the roster, so it is cheap on every event of
 // a thread with thousands of jobs.
 func (s *State) OwnWork(workAckSeq int64) (agents, shells, monitors, failed int) {
@@ -192,7 +204,7 @@ type WireWindow struct {
 // what is kept is copied. maxTop <= 0 keeps every top-level item; the other
 // trims still apply.
 //
-// Jobs is the work window: the live jobs, the failures
+// Jobs is the work window: the live jobs, the failed subagents
 // after w.WorkAckSeq, the newest WorkSinceViewed others finished after
 // w.LastViewedSeq, the jobs a kept item spawned, and every ancestor of
 // those. A finished shell is never sent otherwise. Only listed jobs count
@@ -234,7 +246,7 @@ func (s *State) markWork(keep []bool, w WireWindow) {
 	for i := range s.Jobs {
 		j := &s.Jobs[i]
 		if listed(j) && proto.JobDone(j.Status) && j.FinishedSeq > w.LastViewedSeq &&
-			!(j.Status == proto.JobFailed && j.FinishedSeq > w.WorkAckSeq) {
+			!(failedAgent(j) && j.FinishedSeq > w.WorkAckSeq) {
 			since = append(since, i)
 		}
 	}

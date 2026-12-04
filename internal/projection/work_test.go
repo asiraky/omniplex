@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -324,13 +325,13 @@ func TestPendingPermissionNamesItsJob(t *testing.T) {
 	}
 }
 
-// OwnWork counts live jobs by kind, and failures after the ack seq. A stop
-// or interrupt is not a failure, a reopened failure stops counting, and the
-// counts follow a snapshot and a rewind.
+// OwnWork counts live jobs by kind, and failed subagents after the ack seq.
+// A stop or interrupt is not a failure, a reopened failure stops counting,
+// and the counts follow a snapshot and a rewind.
 func TestOwnWork(t *testing.T) {
 	th := subagent(t)
+	th.startJob("a2", "", "local_agent")
 	th.startJob("sh1", "", "local_bash")
-	th.startJob("sh2", "", "local_bash")
 	th.apply(proto.JobStarted, proto.JobPayload{JobID: "m1", Kind: proto.JobMonitor})
 	th.startJob("p1", "", "plan")
 	check := func(ack int64, a, sh, m, f int) {
@@ -340,12 +341,12 @@ func TestOwnWork(t *testing.T) {
 			t.Fatalf("OwnWork(%d) = %d,%d,%d,%d, want %d,%d,%d,%d", ack, ga, gs, gm, gf, a, sh, m, f)
 		}
 	}
-	check(0, 1, 2, 1, 0)
+	check(0, 2, 1, 1, 0)
 
-	f1 := th.finishJob("sh1", proto.JobFailed)
+	f1 := th.finishJob("a1", proto.JobFailed)
 	th.finishJob("m1", proto.JobStopped)
-	th.finishJob("a1", proto.JobInterrupted)
-	f2 := th.apply(proto.JobUpdated, proto.JobPayload{JobID: "sh2", Status: proto.JobFailed})
+	th.finishJob("sh1", proto.JobInterrupted)
+	f2 := th.apply(proto.JobUpdated, proto.JobPayload{JobID: "a2", Status: proto.JobFailed})
 	check(0, 0, 0, 0, 2)
 	check(f1, 0, 0, 0, 1)
 	check(f2, 0, 0, 0, 0)
@@ -354,8 +355,8 @@ func TestOwnWork(t *testing.T) {
 	check(f1, 0, 0, 0, 1)
 
 	// A failure reported running again is not a failure any more.
-	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "sh2", Status: proto.JobRunning})
-	check(0, 0, 1, 0, 1)
+	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "a2", Status: proto.JobRunning})
+	check(0, 1, 0, 0, 1)
 
 	// A rewind past the turn takes its jobs and their counts with it.
 	th.apply(proto.ThreadRewound, proto.ThreadRewoundPayload{TurnID: "t1", At: 0})
@@ -370,7 +371,7 @@ func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
 		name  string
 		start proto.JobPayload
 	}{
-		{"hidden", proto.JobPayload{JobID: "x", TaskType: "local_bash", Status: proto.JobRunning, Hidden: true}},
+		{"hidden", proto.JobPayload{JobID: "x", TaskType: "local_agent", Status: proto.JobRunning, Hidden: true}},
 		{"inert", proto.JobPayload{JobID: "x", TaskType: "plan", Status: proto.JobRunning}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,7 +411,7 @@ func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
 
 	// Hidden on a later row takes back a failure already counted.
 	th := newThread(t)
-	th.startJob("x", "", "local_bash")
+	th.startJob("x", "", "local_agent")
 	th.finishJob("x", proto.JobFailed)
 	if _, _, _, f := th.s.OwnWork(0); f != 1 {
 		t.Fatalf("failed = %d, want 1", f)
@@ -421,7 +422,84 @@ func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
 	}
 }
 
-// The snapshot's work window holds live jobs, failures not yet dismissed,
+// A shell or monitor that fails is finished work, not a failure: at any depth
+// it adds nothing to the failed count and is never held in the window as one.
+// It is in the window while it finished since the thread was last viewed, and
+// in history after. A failed subagent beside them counts until acked. Neither
+// a shell turning out to be a monitor after it failed nor a later row hiding
+// it brings a count back.
+func TestFailedShellsAndMonitorsAreFinishedWork(t *testing.T) {
+	th := subagent(t)
+	th.startJob("sh", "", "local_bash")
+	th.apply(proto.JobStarted, proto.JobPayload{JobID: "m", Kind: proto.JobMonitor})
+	// Run by the subagent: its call runs inside a1's Task call.
+	th.tool("b-sub", "c1", "sleep 100")
+	th.startJob("sub-sh", "b-sub", "local_bash")
+	th.tool("b-mon", "c1", "Monitor")
+	th.startJob("sub-mon", "b-mon", "local_bash")
+	// Its call lands after it has failed, and says it is a monitor.
+	th.startJob("late-mon", "b-late", "local_bash")
+	// Hidden by a row after it has failed.
+	th.startJob("hid", "", "local_bash")
+	viewed := th.seq
+
+	shells := []string{"sh", "m", "sub-sh", "sub-mon", "late-mon", "hid"}
+	for _, id := range shells {
+		th.finishJob(id, proto.JobFailed)
+	}
+	th.tool("b-late", "c1", "Monitor")
+	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "hid", Hidden: true})
+	for id, want := range map[string]string{"sub-sh": proto.JobShell, "sub-mon": proto.JobMonitor, "late-mon": proto.JobMonitor} {
+		if j := th.s.job(id); j.Kind != want || j.ParentJobID != "a1" || j.Depth != 1 {
+			t.Fatalf("%s = %+v, want a %s under a1 at depth 1", id, j, want)
+		}
+	}
+	finished := []string{"sh", "m", "sub-sh", "sub-mon", "late-mon"}
+
+	for _, s := range []*State{th.s, roundTrip(t, th.s)} {
+		if _, _, _, f := s.OwnWork(0); f != 0 {
+			t.Fatalf("failed = %d, want 0", f)
+		}
+		// Since viewed, with nothing acked: in the window as finished work.
+		jobs, history := s.WorkJobs(viewed, 0)
+		if got, want := jobIDs(jobs), append([]string{"a1"}, finished...); !reflect.DeepEqual(got, want) || history != 0 {
+			t.Fatalf("since viewed: WorkJobs = %v history %d, want %v and 0", got, history, want)
+		}
+		// Viewed since: out of the window, and in history.
+		jobs, history = s.WorkJobs(th.seq, 0)
+		if got := jobIDs(jobs); !reflect.DeepEqual(got, []string{"a1"}) || history != len(finished) {
+			t.Fatalf("viewed: WorkJobs = %v history %d, want a1 and %d", got, history, len(finished))
+		}
+		turns, _ := s.WorkHistory(0, 0)
+		var got []string
+		for _, tu := range turns {
+			got = append(got, jobIDs(tu.Jobs)...)
+		}
+		slices.Sort(got)
+		want := slices.Clone(finished)
+		slices.Sort(want)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("history = %v, want %v", got, want)
+		}
+	}
+
+	// The subagent that ran them failing is a failure, until it is acked.
+	f := th.finishJob("a1", proto.JobFailed)
+	if _, _, _, n := th.s.OwnWork(0); n != 1 {
+		t.Fatalf("agent failed: failed = %d, want 1", n)
+	}
+	if jobs, _ := th.s.WorkJobs(th.seq, 0); !reflect.DeepEqual(jobIDs(jobs), []string{"a1"}) {
+		t.Fatalf("agent failed, viewed: WorkJobs = %v, want a1 held", jobIDs(jobs))
+	}
+	if _, _, _, n := th.s.OwnWork(f); n != 0 {
+		t.Fatalf("agent failed, acked: failed = %d, want 0", n)
+	}
+	if jobs, _ := th.s.WorkJobs(th.seq, f); len(jobs) != 0 {
+		t.Fatalf("agent failed, acked and viewed: WorkJobs = %v, want none", jobIDs(jobs))
+	}
+}
+
+// The snapshot's work window holds live jobs, failed subagents not yet dismissed,
 // the newest jobs finished since the thread was last viewed, the jobs the
 // transcript window spawned, and their ancestors. Everything else finished
 // is counted as history, never sent.
@@ -434,7 +512,7 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 	th.finishJob("old", proto.JobCompleted)
 	th.startJob("old-shell", "", "local_bash")
 	th.finishJob("old-shell", proto.JobCompleted)
-	th.startJob("old-fail", "", "local_bash")
+	th.startJob("old-fail", "", "local_agent")
 	acked := th.finishJob("old-fail", proto.JobFailed)
 	th.apply(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t0", StopReason: proto.StopEndTurn})
 	th.apply(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "more"})
@@ -443,14 +521,14 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 	th.finishJob("parent", proto.JobCompleted)
 	viewed := th.seq
 	// Since.
-	th.startJob("new-fail", "", "local_bash")
+	th.startJob("new-fail", "", "local_agent")
 	th.finishJob("new-fail", proto.JobFailed)
 	th.startJob("new-shell", "", "local_bash")
 	th.finishJob("new-shell", proto.JobCompleted)
 	th.tool("b-live", "c-parent", "sleep")
 	th.startJob("live", "b-live", "local_bash")
 	// A failure after the ack.
-	th.startJob("fail2", "", "local_bash")
+	th.startJob("fail2", "", "local_agent")
 	th.finishJob("fail2", proto.JobFailed)
 
 	w := th.s.WireCopyWindow(1, WireWindow{LastViewedSeq: viewed, WorkAckSeq: acked})
@@ -479,7 +557,8 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 }
 
 // Jobs finished since the thread was last viewed are capped at the newest
-// WorkSinceViewed; the rest are history. Unacked failures are not capped.
+// WorkSinceViewed; the rest are history. Unacked failed subagents are not
+// capped.
 func TestWorkJobsCapsWhatFinishedSince(t *testing.T) {
 	th := newThread(t)
 	for i := range WorkSinceViewed + 5 {
@@ -489,7 +568,7 @@ func TestWorkJobsCapsWhatFinishedSince(t *testing.T) {
 	}
 	for i := range 3 {
 		id := "f" + strconv.Itoa(i)
-		th.startJob(id, "", "local_bash")
+		th.startJob(id, "", "local_agent")
 		th.finishJob(id, proto.JobFailed)
 	}
 	jobs, history := th.s.WorkJobs(0, 0)

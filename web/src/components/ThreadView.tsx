@@ -14,7 +14,8 @@ import { useChildPrompts, type ChildPromptControls } from "~/app/useChildPrompts
 import type { ThreadCommands } from "~/app/useThreadCommands";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { DraftPreset } from "~/app/useThreadSelection";
-import type { WorkAck } from "~/app/workAcks";
+import { useClearSeenFailures } from "~/app/seenFailures";
+import type { AckWork } from "~/app/workAcks";
 import type { Client, ConnectionStatus } from "~/client";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
@@ -113,6 +114,7 @@ export function ThreadView({
   onOpenThread,
   clientRef,
   onAckWork,
+  pageVisible,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -150,7 +152,9 @@ export function ThreadView({
       close a delegated thread. */
   clientRef: RefObject<Client | null>;
   /** Dismisses failures, on the row at once (useWire). */
-  onAckWork: (threadId: string, ack: WorkAck) => void;
+  onAckWork: AckWork;
+  /** The page is on screen: not a background tab, not a locked phone. */
+  pageVisible: boolean;
 }) {
   const { layoutRef, overlayRef } = useOverlayHeight(activeId);
   const stateTitle = useThread(useThreadStore(), titleOf);
@@ -283,7 +287,25 @@ export function ThreadView({
   const waitingUnder = useMemo(() => needsYouUnder(tree, activeId), [tree, activeId]);
   // "Since you last looked" measures from where the reader was when this
   // thread opened, not from the read report opening it has just sent.
-  const lastViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq) ?? 0;
+  const latchedViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq);
+  const lastViewedSeq = latchedViewedSeq ?? 0;
+  // A failed subagent the user has seen clears itself on the next visit or
+  // the next message; the composer's send goes through here to say so.
+  const clearOnSend = useClearSeenFailures(activeId, pageVisible, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
+  const dockCommands = useMemo(() => {
+    const clearing =
+      <A extends unknown[], R>(fn: (...args: A) => R) =>
+      (...args: A) => {
+        clearOnSend();
+        return fn(...args);
+      };
+    return {
+      ...commands,
+      send: clearing(commands.send),
+      sendQueued: clearing(commands.sendQueued),
+      retry: clearing(commands.retry),
+    };
+  }, [commands, clearOnSend]);
   const focusQuestion = useCallback(() => focusPrompt("question"), [focusPrompt]);
   // Once this thread has had work, its transcript keeps the room the strip's
   // list opens over, so the list coming and going moves nothing.
@@ -355,7 +377,7 @@ export function ThreadView({
                     onPickRecent={recents.pick}
                     onDequeue={commands.dequeue}
                     onEditQueued={commands.editQueued}
-                    onSendQueued={commands.sendQueued}
+                    onSendQueued={dockCommands.sendQueued}
                     onResumeQueue={commands.resumeQueue}
                     onQueuedEditLost={commands.keepLostEdit}
                     steers={steers}
@@ -427,7 +449,7 @@ export function ThreadView({
           activeId={activeId}
           meta={meta}
           harnesses={harnesses}
-          commands={commands}
+          commands={dockCommands}
           harness={harness}
           panel={panel}
           recents={recents}
