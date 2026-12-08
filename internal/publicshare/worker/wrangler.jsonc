@@ -1,0 +1,11 @@
+// Local development only: `npx wrangler dev` from this folder, with
+// UPLOAD_SECRET in a .dev.vars file beside it (never committed). Omniplex
+// deploys worker.js itself through the Cloudflare API and does not read this
+// file, so keep compatibility_date in step with the one the Go uploader sends
+// (2025-09-01).
+{
+  "name": "omniplex-share",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "omniplex-shares" }]
+}

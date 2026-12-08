@@ -5,7 +5,7 @@ import type { PendingElicitation } from "~/protocol";
 
 import { useCardResolve, type ResolveCard } from "./CardFrame";
 import { McpCard } from "./McpCard";
-import { AccountCard, RemoveCard, SignInCard } from "./OtherCards";
+import { AccountCard, RemoveCard, ShareCard, SignInCard } from "./OtherCards";
 import { PromptEditCard } from "./PromptEditCard";
 import { CreateCard, InstallCard } from "./SkillCards";
 
@@ -45,6 +45,8 @@ export default function PendingCard({
       return <AccountCard card={card} ctl={ctl} />;
     case "prompt_edit":
       return <PromptEditCard card={card} ctl={ctl} />;
+    case "share_file":
+      return <ShareCard card={card} ctl={ctl} />;
     default:
       return null;
   }

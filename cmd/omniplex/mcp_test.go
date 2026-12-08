@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -382,4 +383,39 @@ func TestMCPOffersPromptEditOnlyToAnAgentsThread(t *testing.T) {
 			c.close()
 		})
 	}
+}
+
+// share_file goes to omniplex like the other tools, with a relative path
+// resolved first: omniplex does not know the agent's working directory.
+func TestMCPShareFileForwardsWithAnAbsolutePath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	type seen struct{ path, body string }
+	got := make(chan seen, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got <- seen{r.URL.Path, string(body)}
+		json.NewEncoder(w).Encode(map[string]string{"text": "published"})
+	}))
+	defer srv.Close()
+	c := startMCP(t, srv.URL)
+
+	for i, tc := range []struct{ args, want string }{
+		{`{"path":"report.html"}`, filepath.Join(dir, "report.html")},
+		{`{"path":"/abs/report.html","stop":true}`, "/abs/report.html"},
+	} {
+		c.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"share_file","arguments":%s}}`, i+1, tc.args))
+		if r := c.next(); r.Error != nil || r.Result.IsError || r.text() != "published" {
+			t.Fatalf("reply %+v", r)
+		}
+		s := <-got
+		var args map[string]any
+		if err := json.Unmarshal([]byte(s.body), &args); err != nil || s.path != "/api/agent/tools/share_file" || args["path"] != tc.want {
+			t.Fatalf("server saw %+v", s)
+		}
+		if strings.Contains(tc.args, "stop") && args["stop"] != true {
+			t.Fatalf("stop lost: %s", s.body)
+		}
+	}
+	c.close()
 }

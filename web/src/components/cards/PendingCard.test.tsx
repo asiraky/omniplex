@@ -274,3 +274,27 @@ describe("a prompt edit card", () => {
     await waitFor(() => expect(resolve).toHaveBeenCalledWith("accept", undefined));
   });
 });
+
+describe("a public share card", () => {
+  const shareCard = (over: Partial<NonNullable<Card["share"]>> = {}): Card => ({
+    kind: "share_file",
+    share: { artefactId: "a1", name: "site", path: "/home/p/site", dir: true, entry: "index.html", files: 3, size: 2_400_000, ...over },
+  });
+
+  it("publishes with no edits", async () => {
+    const resolve = show(shareCard());
+    save("Publish");
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith("accept", undefined));
+  });
+
+  it("declines", async () => {
+    const resolve = show(shareCard());
+    save("Don't share");
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith("decline", undefined));
+  });
+
+  it("says the link already out there changes when it updates one", () => {
+    show(shareCard({ updates: true }));
+    expect(screen.getByText(/The link already out there starts showing it as it is now/)).toBeTruthy();
+  });
+});

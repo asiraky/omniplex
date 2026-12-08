@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountEdits,
+  cardSummary,
   cliDraft,
   editableSpan,
   promptEditDraft,
@@ -328,5 +329,17 @@ describe("prompt_edit edits", () => {
     expect(promptEditDraft(card("a\nb\nc", "a\nc"), "x")).toEqual(sent("a\nx\nc"));
     // Cleared again, it is the proposal.
     expect(promptEditDraft(card("a\nb\nc", "a\nc"), " ")).toEqual({ status: "proposal" });
+  });
+});
+
+describe("share_file", () => {
+  const share = (updates?: boolean): Card => ({
+    kind: "share_file",
+    share: { artefactId: "a1", name: "report.html", path: "/p/report.html", entry: "report.html", files: 1, size: 10, updates },
+  });
+
+  it("says whether it makes a link or updates one", () => {
+    expect(cardSummary(share())).toBe("Share report.html publicly");
+    expect(cardSummary(share(true))).toBe("Update the public link to report.html");
   });
 });

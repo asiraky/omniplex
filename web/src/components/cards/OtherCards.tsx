@@ -4,6 +4,7 @@ import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { Marker } from "~/components/ui/marker";
 import { Textarea } from "~/components/ui/textarea";
+import { formatBytes } from "~/lib/artefacts";
 import { accountEdits, cliDraft, scopeText, signInEdits, type CliDraft } from "~/lib/cards";
 import { cn } from "~/lib/utils";
 import type { Card } from "~/protocol";
@@ -117,6 +118,33 @@ export function AccountCard({ card, ctl }: { card: Card; ctl: CardControl }) {
         {account?.cliName && account.cli && <Code className="text-muted-foreground ml-1.5">{account.cli}</Code>}
       </Fact>
       <TextField label="Account" value={name} onChange={setName} disabled={ctl.locked} mono />
+    </CardFrame>
+  );
+}
+
+/** share_file: what goes on the public link host, and who can then open it. */
+export function ShareCard({ card, ctl }: { card: Card; ctl: CardControl }) {
+  const share = card.share;
+  return (
+    <CardFrame card={card} ctl={ctl} accept="Publish" decline="Don't share">
+      {share && (
+        <Fact label={share.dir ? "Folder" : "File"}>
+          <Code className="text-[13px] font-medium">{share.name}</Code>
+          <Code className="text-muted-foreground mt-1 block">{share.path}</Code>
+          <span className="text-muted-foreground mt-1 block text-[12px]">
+            {share.dir ? `${share.files} ${share.files === 1 ? "file" : "files"}, ` : ""}
+            {formatBytes(share.size)}
+            {share.dir && share.entry ? `, opens at ${share.entry}` : ""}
+          </span>
+        </Fact>
+      )}
+      {/* The one thing to weigh before tapping Publish: this leaves the
+          tailnet, and the link is the only lock on it. */}
+      <p className="text-attention-foreground text-[12px] leading-snug">
+        {share?.updates
+          ? "The link already out there starts showing it as it is now. Anyone with the link can open it, on any device, for 7 days from now."
+          : "It is uploaded to your Cloudflare. Anyone with the link can open it, on any device, for 7 days."}
+      </p>
     </CardFrame>
   );
 }

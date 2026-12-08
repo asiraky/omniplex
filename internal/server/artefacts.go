@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"github.com/asiraky/omniplex/internal/artefact"
 	"github.com/asiraky/omniplex/internal/projection"
 	"github.com/asiraky/omniplex/internal/proto"
+	"github.com/asiraky/omniplex/internal/publicshare"
 	"github.com/asiraky/omniplex/internal/thread"
 )
 
@@ -66,27 +68,33 @@ func (s *Server) artefactsOff(w http.ResponseWriter) bool {
 	return false
 }
 
-func writeArtefactError(w http.ResponseWriter, err error) {
+// artefactErrStatus is the status and message an artefact error answers
+// with, on the API and to the agent alike.
+func artefactErrStatus(err error) (int, string) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge), errors.Is(err, artefact.ErrTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "too large: at most 200 MB and 2000 files")
+		return http.StatusRequestEntityTooLarge, "too large: at most 200 MB and 2000 files"
 	case errors.Is(err, artefact.ErrEmpty), errors.Is(err, artefact.ErrBadPath):
-		writeError(w, http.StatusBadRequest, err.Error())
+		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, artefact.ErrNotFound), errors.Is(err, thread.ErrNoArtefact):
-		writeError(w, http.StatusNotFound, err.Error())
-	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		return http.StatusNotFound, err.Error()
 	}
+	return http.StatusInternalServerError, err.Error()
 }
 
-// threadArtefact finds an artefact a thread has shown.
-func (s *Server) threadArtefact(r *http.Request, threadID, id string) (projection.Artefact, error) {
-	actor, err := s.mgr.View(r.Context(), threadID)
+func writeArtefactError(w http.ResponseWriter, err error) {
+	code, msg := artefactErrStatus(err)
+	writeError(w, code, msg)
+}
+
+// artefactOf finds an artefact a thread has shown.
+func (s *Server) artefactOf(ctx context.Context, threadID, id string) (projection.Artefact, error) {
+	actor, err := s.mgr.View(ctx, threadID)
 	if err != nil {
 		return projection.Artefact{}, thread.ErrNoArtefact
 	}
-	return actor.Artefact(r.Context(), id)
+	return actor.Artefact(ctx, id)
 }
 
 func artefactFromPayload(p proto.ArtefactShownPayload) projection.Artefact {
@@ -138,7 +146,7 @@ func (s *Server) handleUploadArtefact(w http.ResponseWriter, r *http.Request) {
 // device gate, so an <img>, <audio> or fetch gets it with the cookie and
 // nothing else.
 func (s *Server) handleRawArtefact(w http.ResponseWriter, r *http.Request) {
-	a, err := s.threadArtefact(r, r.PathValue("id"), r.PathValue("aid"))
+	a, err := s.artefactOf(r.Context(), r.PathValue("id"), r.PathValue("aid"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -160,7 +168,7 @@ func (s *Server) handlePreviewArtefact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	threadID, id := r.PathValue("id"), r.PathValue("aid")
-	a, err := s.threadArtefact(r, threadID, id)
+	a, err := s.artefactOf(r.Context(), threadID, id)
 	if err != nil {
 		writeArtefactError(w, err)
 		return
@@ -180,11 +188,63 @@ type shareStatus struct {
 	URL       string `json:"url"`
 	SharedAt  int64  `json:"sharedAt"`
 	ExpiresAt int64  `json:"expiresAt"`
+	// Public is true when URL opens for anyone, off the tailnet.
+	Public bool `json:"public"`
 }
 
-func (s *Server) shareStatusOf(r *http.Request, threadID, id string, sh artefact.Share) shareStatus {
+const (
+	// publishTimeout bounds one publish: copying the artefact and uploading
+	// up to 200 MB over the machine's uplink.
+	publishTimeout = 15 * time.Minute
+	// stopTimeout bounds stopping a share, which deletes its public copy.
+	stopTimeout = time.Minute
+	// rollbackTimeout bounds tidying up a public upload that failed.
+	rollbackTimeout = 15 * time.Second
+)
+
+// shareStatusOf describes sh. A share live on the connected host is its
+// public link, with the dates of the revision the host serves; any other is
+// its tailnet link, on origin. That includes one published to a host since
+// disconnected: Omniplex can no longer update or stop it there, so it is not
+// offered as the link.
+func (s *Server) shareStatusOf(origin, threadID, id string, sh artefact.Share) shareStatus {
+	if c := s.sharePublisher(); livePublic(c, sh.Public, time.Now()) {
+		p := sh.Public
+		return shareStatus{URL: p.URL, SharedAt: p.SharedAt, ExpiresAt: p.ExpiresAt, Public: true}
+	}
 	tok := s.signer.Mint(artefact.Claims{Kind: artefact.KindShare, Thread: threadID, Artefact: id, Nonce: sh.Nonce})
-	return shareStatus{URL: requestOrigin(r) + "/s/" + tok, SharedAt: sh.SharedAt, ExpiresAt: sh.ExpiresAt}
+	return shareStatus{URL: origin + "/s/" + tok, SharedAt: sh.SharedAt, ExpiresAt: sh.ExpiresAt}
+}
+
+// shareReply is every share route's answer: the share, or null, and whether
+// sharing now would make a public link.
+func (s *Server) shareReply(w http.ResponseWriter, st *shareStatus) {
+	writeJSON(w, map[string]any{"share": st, "publicSharing": s.sharePublisher() != nil})
+}
+
+// hostError is a share host failing a publish or a stop.
+type hostError struct{ err error }
+
+func (e *hostError) Error() string {
+	msg := e.err.Error()
+	if errors.Is(e.err, publicshare.ErrUnauthorized) {
+		msg += "; reconnect Cloudflare in Settings → Public sharing"
+	}
+	return "the public link: " + msg
+}
+
+func (e *hostError) Unwrap() error { return e.err }
+
+func writeShareError(w http.ResponseWriter, err error) {
+	var he *hostError
+	switch {
+	case errors.Is(err, publicshare.ErrFileTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.As(err, &he):
+		writeError(w, http.StatusBadGateway, err.Error())
+	default:
+		writeArtefactError(w, err)
+	}
 }
 
 // handleShareStatus says whether an artefact is shared, and where. An expired
@@ -196,32 +256,43 @@ func (s *Server) handleShareStatus(w http.ResponseWriter, r *http.Request) {
 	threadID, id := r.PathValue("id"), r.PathValue("aid")
 	sh, err := s.artefacts.Share(threadID, id)
 	if err != nil || sh.Expired(time.Now()) {
-		writeJSON(w, map[string]any{"share": nil})
+		s.shareReply(w, nil)
 		return
 	}
-	writeJSON(w, map[string]any{"share": s.shareStatusOf(r, threadID, id, sh)})
+	st := s.shareStatusOf(requestOrigin(r), threadID, id, sh)
+	s.shareReply(w, &st)
 }
 
 // handleShareArtefact copies the artefact as it is now and returns a link to
 // the copy. Sharing again updates the copy behind the same link, so the
 // colleague sent it on Monday sees Wednesday's revision only once someone
 // chose to send it.
+//
+// The upload runs to the end even if the phone that asked drops off on the
+// way: a flaky connection must not leave a share half published.
 func (s *Server) handleShareArtefact(w http.ResponseWriter, r *http.Request) {
 	if s.artefactsOff(w) {
 		return
 	}
-	threadID, id := r.PathValue("id"), r.PathValue("aid")
-	a, err := s.threadArtefact(r, threadID, id)
-	if err != nil {
-		writeArtefactError(w, err)
+	// public is what the button said it would make. Public sharing connected
+	// or disconnected since, so the share would not be what was asked for:
+	// a file meant for the tailnet would go public, or the other way round.
+	if want := r.URL.Query().Get("public"); want != "" && (want == "1") != (s.sharePublisher() != nil) {
+		msg := "Public sharing was disconnected since this opened, so the link would only open on your tailnet. Check it and try again."
+		if want == "0" {
+			msg = "Public sharing was connected since this opened, so the link would be public. Check it and try again."
+		}
+		writeError(w, http.StatusConflict, msg)
 		return
 	}
-	sh, err := s.artefacts.Snapshot(threadID, id, a.Path, time.Now())
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), publishTimeout)
+	defer cancel()
+	st, err := s.publishShare(ctx, r.PathValue("id"), r.PathValue("aid"), requestOrigin(r))
 	if err != nil {
-		writeArtefactError(w, err)
+		writeShareError(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"share": s.shareStatusOf(r, threadID, id, sh)})
+	s.shareReply(w, &st)
 }
 
 // handleUnshareArtefact deletes the copy. The link stops working at once.
@@ -229,11 +300,138 @@ func (s *Server) handleUnshareArtefact(w http.ResponseWriter, r *http.Request) {
 	if s.artefactsOff(w) {
 		return
 	}
-	if err := s.artefacts.Unshare(r.PathValue("id"), r.PathValue("aid")); err != nil {
-		writeArtefactError(w, err)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), stopTimeout)
+	defer cancel()
+	if err := s.stopShare(ctx, r.PathValue("id"), r.PathValue("aid")); err != nil {
+		writeShareError(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"share": nil})
+	s.shareReply(w, nil)
+}
+
+// publishShare snapshots the artefact and, when a share host is connected,
+// publishes the snapshot there behind the share's public link: the same
+// link and the next revision when it already has one, a new link otherwise.
+// origin is where a tailnet link points.
+//
+// A host failing a first publish undoes the share, so the user is never left
+// holding a link that opens for nobody. Failing an update leaves the public
+// link on the revision it had, which is still live.
+func (s *Server) publishShare(ctx context.Context, threadID, artefactID, origin string) (shareStatus, error) {
+	a, err := s.artefactOf(ctx, threadID, artefactID)
+	if err != nil {
+		return shareStatus{}, err
+	}
+	defer s.shareLocks.lock(threadID + "/" + artefactID)()
+	now := time.Now()
+	prev, err := s.artefacts.Share(threadID, artefactID)
+	fresh := err != nil || prev.Expired(now)
+	sh, err := s.artefacts.Snapshot(threadID, artefactID, a.Path, now)
+	if err != nil {
+		return shareStatus{}, err
+	}
+	c := s.sharePublisher()
+	if c == nil {
+		return s.shareStatusOf(origin, threadID, artefactID, sh), nil
+	}
+	pub := artefact.Public{ID: publicshare.NewID(), Rev: 1}
+	if livePublic(c, sh.Public, now) {
+		pub = artefact.Public{ID: sh.Public.ID, Rev: sh.Public.Rev + 1}
+	}
+	pub.URL = c.LinkURL(pub.ID)
+	pub.SharedAt, pub.ExpiresAt = sh.SharedAt, sh.ExpiresAt
+	// rollback deletes a copy nothing will point at.
+	rollback := func(id string) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		c.Delete(rctx, id)
+	}
+	files, err := s.publicFiles(threadID, artefactID, pub.ID, sh.Entry)
+	if err == nil {
+		err = c.Publish(ctx, pub.ID, publicshare.Manifest{V: 1, Rev: pub.Rev, Entry: sh.Entry, ExpiresAt: sh.ExpiresAt}, files)
+		if err != nil {
+			err = &hostError{err}
+		}
+	}
+	if err != nil {
+		if fresh {
+			s.artefacts.Unshare(threadID, artefactID)
+		}
+		if pub.Rev == 1 {
+			// Whatever of a new link made it up before the failure; without
+			// a manifest it opens for nobody, but it should not sit in the
+			// bucket.
+			rollback(pub.ID)
+		}
+		return shareStatus{}, err
+	}
+	replaced := sh.Public
+	sh, err = s.artefacts.SetPublic(threadID, artefactID, sh.Nonce, &pub)
+	if errors.Is(err, artefact.ErrNotFound) {
+		// The share went while this uploaded (its thread was deleted), so
+		// nothing would ever stop the copy just made.
+		rollback(pub.ID)
+	}
+	if err != nil {
+		return shareStatus{}, err
+	}
+	if onHost(c, replaced) && replaced.ID != pub.ID {
+		// A copy that had run out, replaced by the new link: it was dead,
+		// and now nothing points at it.
+		rollback(replaced.ID)
+	}
+	return s.shareStatusOf(origin, threadID, artefactID, sh), nil
+}
+
+// publicFiles is the share's snapshot as a host stores it. HTML and CSS are
+// rewritten here, as the tailnet share route does when it serves them,
+// because the host serves bytes as they are.
+func (s *Server) publicFiles(threadID, artefactID, publicID, entry string) ([]publicshare.File, error) {
+	shared, err := s.artefacts.SharedFiles(threadID, artefactID)
+	if err != nil {
+		return nil, err
+	}
+	root := siteRoot("/"+publicID, entry)
+	files := make([]publicshare.File, 0, len(shared))
+	for _, f := range shared {
+		mediaType := artefact.MediaType(f.Abs)
+		html, css := strings.HasPrefix(mediaType, "text/html"), strings.HasPrefix(mediaType, "text/css")
+		file := publicshare.File{Path: f.Path, ContentType: mediaType, Size: f.Size}
+		if (html || css) && f.Size <= rewriteLimit {
+			body, err := os.ReadFile(f.Abs)
+			if err != nil {
+				return nil, err
+			}
+			if html {
+				body = injectBridge(rootURLsHTML(body, root))
+			} else {
+				body = rootURLsCSS(body, root)
+			}
+			file.Size = int64(len(body))
+			file.Open = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		} else {
+			abs := f.Abs
+			file.Open = func() (io.ReadCloser, error) { return os.Open(abs) }
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+// stopShare deletes the share. A public copy on the connected host is
+// deleted first, and a host failing that keeps the share, so the user can
+// try again rather than lose the way to stop a link that still works. One
+// on a host since disconnected cannot be reached; it dies at its expiry,
+// which the host enforces itself.
+func (s *Server) stopShare(ctx context.Context, threadID, artefactID string) error {
+	defer s.shareLocks.lock(threadID + "/" + artefactID)()
+	sh, err := s.artefacts.Share(threadID, artefactID)
+	if c := s.sharePublisher(); err == nil && onHost(c, sh.Public) {
+		if err := c.Delete(ctx, sh.Public.ID); err != nil {
+			return &hostError{err}
+		}
+	}
+	return s.artefacts.Unshare(threadID, artefactID)
 }
 
 const deadLink = "This link has expired or is not valid."
@@ -249,7 +447,7 @@ func (s *Server) handlePreviewToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, deadLink, http.StatusNotFound)
 		return
 	}
-	a, err := s.threadArtefact(r, c.Thread, c.Artefact)
+	a, err := s.artefactOf(r.Context(), c.Thread, c.Artefact)
 	if err != nil {
 		http.NotFound(w, r)
 		return

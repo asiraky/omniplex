@@ -29,6 +29,7 @@ export const CARD_LABEL: Record<CardKind, string> = {
   add_sign_in: "add sign-in",
   add_account: "add account",
   prompt_edit: "prompt edit",
+  share_file: "share publicly",
 };
 
 export const PROJECT_SCOPE = "This project";
@@ -75,6 +76,10 @@ export function cardSummary(card: Card): string {
       // An append reads as the rule it is; anything else is a change.
       const verb = edit && edit.after.startsWith(edit.before) ? "add to" : "change";
       return `${edit?.agentName || "The agent"} wants to ${verb} ${what}.`;
+    }
+    case "share_file": {
+      const name = card.share?.name || "a file";
+      return card.share?.updates ? `Update the public link to ${name}` : `Share ${name} publicly`;
     }
   }
 }
@@ -277,6 +282,10 @@ export function resultText(kind: CardKind, result: CardResult, outcome?: CardOut
       return `Saved as ${revisionLabel(card?.promptEdit?.kind ?? "prompt", outcome.revision)}`;
     }
     if (result === "declined") return "Rejected — nothing saved";
+  }
+  if (kind === "share_file") {
+    if (result === "saved") return "Published";
+    if (result === "declined") return "Not shared";
   }
   switch (result) {
     case "pending":

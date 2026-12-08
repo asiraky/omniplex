@@ -407,7 +407,9 @@ describe("searching", () => {
     const sectionName = (e: SettingEntry) =>
       e.place.kind === "project"
         ? projects.find((p) => e.place.kind === "project" && p.id === e.place.id)!.name
-        : e.place.kind[0].toUpperCase() + e.place.kind.slice(1);
+        : e.place.kind === "publicSharing"
+          ? "Public sharing"
+          : e.place.kind[0].toUpperCase() + e.place.kind.slice(1);
 
     open({ projects, harnesses, hasElevenLabsKey: true });
     for (const e of index) {

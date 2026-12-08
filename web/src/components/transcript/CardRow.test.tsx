@@ -79,3 +79,20 @@ describe("a prompt edit's row", () => {
     expect(screen.queryByText(/\br8\b/)).toBeNull();
   });
 });
+
+describe("a public share's row", () => {
+  const card: Card = {
+    kind: "share_file",
+    share: { artefactId: "a1", name: "r.html", path: "/p/r.html", entry: "r.html", files: 1, size: 10 },
+  };
+
+  it("links the published URL", () => {
+    row(card, { result: "saved", url: "https://pub.example/abc/", expiresAt: Date.now() + 1000 });
+    expect(screen.getByRole("link", { name: "https://pub.example/abc/" }).getAttribute("href")).toBe("https://pub.example/abc/");
+  });
+
+  it("links nothing when declined", () => {
+    row(card, { result: "declined", url: "https://pub.example/abc/" });
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+});

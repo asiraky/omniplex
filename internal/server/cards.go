@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/asiraky/omniplex/internal/adapter"
 	"github.com/asiraky/omniplex/internal/mcp"
@@ -39,6 +40,8 @@ const (
 	// cardPromptEdit is the card propose_prompt_edit raises: the one card
 	// not named after its tool.
 	cardPromptEdit = "prompt_edit"
+	// cardShareFile publishes an artefact for anyone with the link.
+	cardShareFile = "share_file"
 )
 
 // When the agent can use what was saved.
@@ -165,6 +168,8 @@ type heldCard struct {
 	saveNote              string
 	restart               string
 	reads                 adapter.CompactReads
+	// share_file: the artefact to publish.
+	artefactID, artefactName string
 }
 
 func newHeldCard(t toolThread, kind string) *heldCard {
@@ -197,6 +202,7 @@ type cardJSON struct {
 	CLI          *cliDefinition       `json:"cli,omitempty"`
 	Account      *cardAccount         `json:"account,omitempty"`
 	PromptEdit   *promptEditCard      `json:"promptEdit,omitempty"`
+	Share        *cardShare           `json:"share,omitempty"`
 }
 
 type cardServer struct {
@@ -272,6 +278,20 @@ type promptEditCard struct {
 	Reason    string `json:"reason"`
 }
 
+// cardShare is the artefact a share_file card would publish, as it is on
+// disk now. Updates is set when it already has a live public link, which
+// publishing replaces behind the same URL.
+type cardShare struct {
+	ArtefactID string `json:"artefactId"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Dir        bool   `json:"dir,omitempty"`
+	Entry      string `json:"entry"`
+	Files      int    `json:"files"`
+	Size       int64  `json:"size"`
+	Updates    bool   `json:"updates,omitempty"`
+}
+
 type cardAccount struct {
 	CLI     string `json:"cli"`
 	CLIName string `json:"cliName,omitempty"`
@@ -295,6 +315,10 @@ type cardOutcome struct {
 	Shadowed bool `json:"shadowed,omitempty"`
 	// Revision is the n a saved prompt edit got: r<n> or c<n>.
 	Revision int `json:"revision,omitempty"`
+	// URL is a published share's public link, and ExpiresAt (unix millis)
+	// when it stops working.
+	URL       string `json:"url,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
 }
 
 type outcomeServer struct {
@@ -440,6 +464,8 @@ func declined(c *heldCard) (cardOutcome, string) {
 		what = "adding the sign-in " + c.cli.Name
 	case cardAddAccount:
 		what = "adding the account " + c.accountName
+	case cardShareFile:
+		what = "sharing " + c.artefactName + " publicly"
 	}
 	out.Summary = "Declined " + what
 	return out, "The user declined " + what + ". Nothing was changed."
@@ -473,6 +499,8 @@ func (s *Server) applyCard(ctx context.Context, c *heldCard, e cardEdits) (cardO
 		return s.applyAddSignIn(c, e)
 	case cardPromptEdit:
 		return s.applyPromptEdit(ctx, c, e)
+	case cardShareFile:
+		return s.applyShareFile(ctx, c)
 	case cardAddAccount:
 		if s.conns == nil {
 			return cardOutcome{}, nil, errNoConnections
@@ -802,6 +830,30 @@ func (s *Server) applyPromptEdit(ctx context.Context, c *heldCard, e cardEdits) 
 	}, changed, nil
 }
 
+// applyShareFile publishes the artefact as the Share button does. The upload
+// is not tied to the request that answered the card: a phone dropping off
+// 4G midway would otherwise fail it and leave the card asking again.
+func (s *Server) applyShareFile(ctx context.Context, c *heldCard) (cardOutcome, []string, error) {
+	if s.sharePublisher() == nil {
+		return cardOutcome{}, nil, errors.New("public sharing was disconnected after this card was raised; connect Cloudflare again in Settings → Public sharing, or decline the card")
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	defer cancel()
+	st, err := s.publishShare(pctx, c.thread, c.artefactID, "")
+	if err != nil {
+		return cardOutcome{}, nil, fmt.Errorf("could not publish %s: %w", c.artefactName, err)
+	}
+	return cardOutcome{Summary: "Shared " + c.artefactName + " publicly", URL: st.URL, ExpiresAt: st.ExpiresAt}, nil, nil
+}
+
+// shareText is what the agent is told of a published share: the link, to
+// pass on, and how long it lasts.
+func shareText(c *heldCard, out cardOutcome) string {
+	until := time.UnixMilli(out.ExpiresAt).Format("Mon 2 Jan 2006, 15:04 MST")
+	return "The user approved it. " + c.artefactName + " is published at this link:\n" + out.URL + "\n\nAnyone with the link can open it until " + until +
+		", on any device, without signing in. Give the user the link. It is a snapshot: your later edits reach it only when you call share_file again, which updates the same link. share_file with stop takes it down."
+}
+
 // revisionLetter is how a revision of a kind is named: r3 or c3.
 func revisionLetter(kind string) string {
 	if kind == store.RevisionCompact {
@@ -850,8 +902,11 @@ func promptEditText(c *heldCard, out cardOutcome, edited bool) string {
 // --- what the agent is told ---
 
 func savedText(c *heldCard, out cardOutcome, changed []string) string {
-	if c.kind == cardPromptEdit {
+	switch c.kind {
+	case cardPromptEdit:
 		return promptEditText(c, out, len(changed) > 0)
+	case cardShareFile:
+		return shareText(c, out)
 	}
 	var b strings.Builder
 	if len(changed) > 0 {

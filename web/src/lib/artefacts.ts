@@ -87,9 +87,21 @@ export interface ExpiringUrl {
   expiresAt: number;
 }
 
+/** A request the server refused, with its status so a caller can tell one
+    refusal from another. */
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "HttpError";
+  }
+}
+
 async function call<T>(method: string, url: string): Promise<T> {
   const res = await fetch(url, { method });
-  if (!res.ok) throw new Error((await errorText(res)) || `request failed (${res.status})`);
+  if (!res.ok) throw new HttpError((await errorText(res)) || `request failed (${res.status})`, res.status);
   return (await res.json()) as T;
 }
 
@@ -111,24 +123,42 @@ export interface ShareLink {
   url: string;
   sharedAt: number;
   expiresAt: number;
+  /** Hosted on the user's Cloudflare, so it opens anywhere. Otherwise the
+      link is served by this machine and opens only on the tailnet. */
+  public: boolean;
 }
 
-type ShareReply = { share: ShareLink | null };
+/** An artefact's link, and whether Public sharing is connected, which decides
+    what Create link or Update link would make. */
+export interface ShareState {
+  link: ShareLink | null;
+  publicSharing: boolean;
+}
+
+type ShareReply = { share: ShareLink | null; publicSharing?: boolean };
+
+const shareState = (r: ShareReply): ShareState => ({ link: r.share, publicSharing: !!r.publicSharing });
 
 /** The artefact's share link, or null when it has none. */
-export function getShare(threadId: string, artefactId: string): Promise<ShareLink | null> {
-  return call<ShareReply>("GET", `${base(threadId, artefactId)}/share`).then((r) => r.share);
+export function getShare(threadId: string, artefactId: string): Promise<ShareState> {
+  return call<ShareReply>("GET", `${base(threadId, artefactId)}/share`).then(shareState);
 }
 
 /** Shares the artefact as it is now. When it is already shared, the link stays
-    the same and starts showing the files as they are now. */
-export function share(threadId: string, artefactId: string): Promise<ShareLink> {
-  return call<ShareReply>("POST", `${base(threadId, artefactId)}/share`).then((r) => r.share!);
+    the same and starts showing the files as they are now; with Public sharing
+    connected, a tailnet link becomes a public one.
+
+    `expectPublic` is what the user was shown: a public link or a tailnet one.
+    If Public sharing has been connected or disconnected since, the server
+    answers 409 and does nothing, rather than publish a file the button said
+    would stay on the tailnet. */
+export function share(threadId: string, artefactId: string, expectPublic: boolean): Promise<ShareState> {
+  return call<ShareReply>("POST", `${base(threadId, artefactId)}/share?public=${expectPublic ? 1 : 0}`).then(shareState);
 }
 
 /** Stops sharing: the link stops working, and sharing again makes a new one. */
-export function unshare(threadId: string, artefactId: string): Promise<void> {
-  return call<ShareReply>("DELETE", `${base(threadId, artefactId)}/share`).then(() => undefined);
+export function unshare(threadId: string, artefactId: string): Promise<ShareState> {
+  return call<ShareReply>("DELETE", `${base(threadId, artefactId)}/share`).then(shareState);
 }
 
 export interface UploadedArtefact {

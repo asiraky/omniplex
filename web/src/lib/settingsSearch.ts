@@ -9,6 +9,7 @@ export type SettingsPlace =
   /** With an account, that account's own view; without, the list of them. */
   | { kind: "providers"; account?: AccountRef }
   | { kind: "notifications" }
+  | { kind: "publicSharing" }
   | { kind: "project"; id: string };
 
 /**
@@ -150,6 +151,18 @@ const NOTIFICATIONS: Fixed[] = [
     label: "Devices",
     description: "Every device the server sends notifications to, and a test.",
     keywords: ["push", "test notification"],
+  },
+];
+
+// One entry: what is on screen depends on whether Cloudflare is connected,
+// which the index does not know, and this anchor is there either way.
+const PUBLIC_SHARING: Fixed[] = [
+  {
+    anchor: "public-sharing",
+    label: "Public share links",
+    description:
+      "Share links that open for anyone, on any device, hosted on your own Cloudflare account.",
+    keywords: ["cloudflare", "connect", "tailnet", "worker", "token", "domain", "disconnect"],
   },
 ];
 
@@ -322,6 +335,7 @@ export function settingsIndex({
     ...at(providers, "Providers", PROVIDERS),
     ...harnesses.flatMap(accountEntries),
     ...at({ kind: "notifications" }, "Notifications", NOTIFICATIONS),
+    ...at({ kind: "publicSharing" }, "Public sharing", PUBLIC_SHARING),
   ];
 
   for (const p of projects) {

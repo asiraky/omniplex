@@ -405,8 +405,9 @@ const commandTimeout = 60 * time.Second
 const fetchCommandTimeout = 250 * time.Second
 
 // cardCommandTimeout is for answering a card, which can install skills, check
-// a server and connect it to a live session in one go.
-const cardCommandTimeout = 2 * time.Minute
+// a server and connect it to a live session in one go, or publish a share,
+// which has publishTimeout to itself and must still be recorded after.
+const cardCommandTimeout = publishTimeout + time.Minute
 
 // rewindCommandTimeout is for a rewind, which can restart the harness to fork
 // its conversation (up to two minutes) and then wait behind the last turn's

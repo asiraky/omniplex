@@ -2,6 +2,7 @@ import {
   BellIcon,
   ChevronRightIcon,
   FolderIcon,
+  GlobeIcon,
   KeyRoundIcon,
   PlusIcon,
   SearchIcon,
@@ -15,6 +16,7 @@ import { GeneralSettings } from "~/components/GeneralSettings";
 import { NotificationsSettings } from "~/components/NotificationsSettings";
 import { ProjectSettings, type AddFolderRequest } from "~/components/ProjectSettings";
 import ProvidersSettings from "~/components/ProvidersSettings";
+import { PublicSharingSettings } from "~/components/PublicSharingSettings";
 import { SettingsPane } from "~/components/SettingsPane";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
@@ -41,6 +43,7 @@ export type SettingsSection =
   /** addFor opens on adding an account: a harness id preselects it, null asks which. */
   | { kind: "providers"; addFor?: string | null }
   | { kind: "notifications" }
+  | { kind: "publicSharing" }
   | { kind: "project"; id: string };
 
 const GENERAL: SettingsSection = { kind: "general" };
@@ -222,6 +225,8 @@ export function SettingsScreen({
     );
   } else if (section?.kind === "notifications") {
     pane = <NotificationsSettings onBack={back} />;
+  } else if (section?.kind === "publicSharing") {
+    pane = <PublicSharingSettings onBack={back} />;
   } else if (section?.kind === "project") {
     const project = projects.find((p) => p.id === section.id)!;
     pane = (
@@ -274,7 +279,8 @@ export function SettingsScreen({
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
-          Your defaults, the accounts agents sign in with, notifications, and each project's settings.
+          Your defaults, the accounts agents sign in with, notifications, public sharing, and each
+          project's settings.
         </DialogDescription>
 
         {(isDesktop || !section) && (
@@ -308,6 +314,7 @@ export function SettingsScreen({
                   {item(GENERAL, <SlidersHorizontalIcon />, "General")}
                   {item({ kind: "providers" }, <KeyRoundIcon />, "Providers")}
                   {item({ kind: "notifications" }, <BellIcon />, "Notifications")}
+                  {item({ kind: "publicSharing" }, <GlobeIcon />, "Public sharing")}
                 </div>
                 <p className="text-muted-foreground px-2.5 pt-4 pb-1 text-[11px] font-medium">
                   Projects
