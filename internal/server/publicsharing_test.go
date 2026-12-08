@@ -149,7 +149,8 @@ func TestPublicShareHostFailures(t *testing.T) {
 	}
 
 	host.FailWith(0)
-	link := shareIn(t, send(t, "POST", r.api(id)+"/share"))["url"].(string)
+	first := shareIn(t, send(t, "POST", r.api(id)+"/share"))
+	link := first["url"].(string)
 	pid := linkID(host, link)
 
 	// A failed update keeps the live revision and the link.
@@ -159,8 +160,10 @@ func TestPublicShareHostFailures(t *testing.T) {
 		t.Fatalf("failed update: %d", code)
 	}
 	host.FailWith(0)
-	if st := shareIn(t, send(t, "GET", r.api(id)+"/share")); st["url"] != link || st["public"] != true {
-		t.Fatalf("status after a failed update %v", st)
+	// It reports the dates of the revision the host still serves, not those
+	// of the snapshot that failed to go up.
+	if st := shareIn(t, send(t, "GET", r.api(id)+"/share")); st["url"] != link || st["public"] != true || st["expiresAt"] != first["expiresAt"] {
+		t.Fatalf("status after a failed update %v, first %v", st, first)
 	}
 	if _, body := get(t, link); !strings.Contains(body, "one") {
 		t.Fatalf("live revision after a failed update: %q", body)
@@ -185,6 +188,60 @@ func TestPublicShareHostFailures(t *testing.T) {
 	send(t, "POST", r.api(id)+"/share")
 	if m, _ := host.Manifest(pid); m.Rev != 2 {
 		t.Fatalf("manifest after recovering %+v", m)
+	}
+}
+
+func TestSharingRefusesALinkOfAnotherKindThanTheButtonSaid(t *testing.T) {
+	host := sharetest.New(t)
+	r, _ := newPublicRig(t, host)
+	_, shown := r.show(t, r.agent, r.write(t, "notes.md", map[string]string{"": "# n"}))
+	id := shown["artefactId"].(string)
+
+	// Connected since the popover said "tailnet": nothing goes public.
+	if code, out := shareCall(t, "POST", r.api(id)+"/share?public=0", ""); code != http.StatusConflict || out["error"] == nil {
+		t.Fatalf("tailnet asked, connected: %d %v", code, out)
+	}
+	if st := send(t, "GET", r.api(id)+"/share"); st["share"] != nil || len(host.Keys()) != 0 {
+		t.Fatalf("a refused share left something: %v, host %v", st, host.Keys())
+	}
+	if sh := shareIn(t, send(t, "POST", r.api(id)+"/share?public=1")); sh["public"] != true {
+		t.Fatalf("public asked, connected: %v", sh)
+	}
+
+	// Disconnected since it said "public": no tailnet link stands in for it.
+	r.srv.setSharePublisher(nil)
+	if code, _ := shareCall(t, "POST", r.api(id)+"/share?public=1", ""); code != http.StatusConflict {
+		t.Fatalf("public asked, disconnected: %d", code)
+	}
+}
+
+func TestAnExpiredPublicLinkStaysDeadWhenSharedAgain(t *testing.T) {
+	host := sharetest.New(t)
+	r, _ := newPublicRig(t, host)
+	_, shown := r.show(t, r.agent, r.write(t, "notes.md", map[string]string{"": "# n"}))
+	id := shown["artefactId"].(string)
+	old := linkID(host, shareIn(t, send(t, "POST", r.api(id)+"/share"))["url"].(string))
+
+	// Run the public copy out, as the host would see it at its expiry.
+	sh, err := r.srv.artefacts.Share(r.thread, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := *sh.Public
+	p.ExpiresAt = time.Now().Add(-time.Minute).UnixMilli()
+	if _, err := r.srv.artefacts.SetPublic(r.thread, id, sh.Nonce, &p); err != nil {
+		t.Fatal(err)
+	}
+	if st := shareIn(t, send(t, "GET", r.api(id)+"/share")); st["public"] != false {
+		t.Fatalf("an expired public copy shown as the link: %v", st)
+	}
+
+	again := linkID(host, shareIn(t, send(t, "POST", r.api(id)+"/share"))["url"].(string))
+	if again == old {
+		t.Fatal("sharing again revived the expired link")
+	}
+	if host.Has(old) || !host.Has(again) {
+		t.Fatalf("host after sharing again: %v", host.Keys())
 	}
 }
 

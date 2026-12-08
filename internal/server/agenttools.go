@@ -989,7 +989,7 @@ func (s *Server) shareFile(ctx context.Context, t toolThread, body []byte) (*hel
 		shown = artefactFromPayload(payload)
 	}
 	updates := false
-	if sh, err := s.artefacts.Share(t.id, shown.ID); err == nil && !sh.Expired(time.Now()) && onHost(s.sharePublisher(), sh.Public) {
+	if sh, err := s.artefacts.Share(t.id, shown.ID); err == nil && livePublic(s.sharePublisher(), sh.Public, time.Now()) {
 		updates = true
 	}
 	c := newHeldCard(t, cardShareFile)
@@ -1022,11 +1022,17 @@ func (s *Server) stopShareTool(ctx context.Context, actor *thread.Actor, t toolT
 	if !ok {
 		return "", &toolError{code: http.StatusNotFound, msg: "this thread has not shown " + raw + ", so it has no link to stop"}
 	}
-	if _, err := s.artefacts.Share(t.id, shown.ID); err != nil {
+	sh, err := s.artefacts.Share(t.id, shown.ID)
+	if err != nil {
 		return "", &toolError{code: http.StatusNotFound, msg: shown.Name + " is not shared, so there is no link to stop"}
 	}
 	if err := s.stopShare(ctx, t.id, shown.ID); err != nil {
 		return "", &toolError{code: http.StatusBadGateway, msg: "could not stop sharing " + shown.Name + ": " + err.Error()}
+	}
+	now := time.Now()
+	if p := sh.Public; p != nil && !p.Expired(now) && !onHost(s.sharePublisher(), p) {
+		return "Stopped sharing " + shown.Name + " on the tailnet. Its public link is on a Cloudflare account Omniplex is no longer connected to, so it keeps working until " +
+			time.UnixMilli(p.ExpiresAt).UTC().Format("2 Jan 15:04 UTC") + ".", nil
 	}
 	return "Stopped sharing " + shown.Name + ". Its link is dead: anyone who opens it now gets a page saying it has expired or is not valid.", nil
 }

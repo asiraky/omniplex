@@ -254,7 +254,14 @@ type Public struct {
 	// Rev is the revision the host serves; each update uploads the next.
 	Rev int    `json:"rev"`
 	URL string `json:"url"`
+	// SharedAt and ExpiresAt are those of the revision the host serves,
+	// which are the share's own unless publishing its latest snapshot failed.
+	SharedAt  int64 `json:"sharedAt"`
+	ExpiresAt int64 `json:"expiresAt"`
 }
+
+// Expired reports whether the host has stopped serving the copy.
+func (p Public) Expired(now time.Time) bool { return now.UnixMilli() > p.ExpiresAt }
 
 // Expired reports whether the share has run out.
 func (s Share) Expired(now time.Time) bool { return now.UnixMilli() > s.ExpiresAt }

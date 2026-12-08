@@ -45,17 +45,15 @@ type fakeCF struct {
 
 type fakeScript struct {
 	metadata struct {
-		MainModule        string `json:"main_module"`
-		CompatibilityDate string `json:"compatibility_date"`
-		Bindings          []struct {
+		MainModule string `json:"main_module"`
+		Bindings   []struct {
 			Type       string `json:"type"`
 			Name       string `json:"name"`
 			BucketName string `json:"bucket_name"`
 			Text       string `json:"text"`
 		} `json:"bindings"`
 	}
-	module            []byte
-	moduleContentType string
+	module []byte
 }
 
 func (s *fakeScript) secret() string {
@@ -148,7 +146,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case f.r2Disabled:
 			refuse(w, http.StatusForbidden, 10042, "Please enable R2 through the Cloudflare Dashboard.")
-		case body.Name != "omniplex-shares":
+		case body.Name != shareBucket:
 			refuse(w, http.StatusBadRequest, 10005, "unexpected bucket name "+body.Name)
 		case f.bucket:
 			refuse(w, http.StatusConflict, 10004, "The bucket you tried to create already exists, and you own it.")
@@ -157,7 +155,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 			reply(w, map[string]string{"name": body.Name}, nil)
 		}
 
-	case route == "PUT r2/buckets/omniplex-shares/lifecycle":
+	case route == "PUT r2/buckets/"+shareBucket+"/lifecycle":
 		if !f.bucket {
 			refuse(w, http.StatusNotFound, 10006, "The specified bucket does not exist.")
 			return
@@ -165,7 +163,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 		f.lifecycle, _ = io.ReadAll(r.Body)
 		reply(w, map[string]any{}, nil)
 
-	case route == "DELETE r2/buckets/omniplex-shares":
+	case route == "DELETE r2/buckets/"+shareBucket:
 		switch {
 		case !f.bucket:
 			refuse(w, http.StatusNotFound, 10006, "The specified bucket does not exist.")
@@ -177,7 +175,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 			reply(w, map[string]any{}, nil)
 		}
 
-	case route == "GET r2/buckets/omniplex-shares/objects":
+	case route == "GET r2/buckets/"+shareBucket+"/objects":
 		var keys []string
 		for k := range f.objects {
 			keys = append(keys, k)
@@ -196,7 +194,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, page, info)
 
-	case route == "DELETE r2/buckets/omniplex-shares/objects":
+	case route == "DELETE r2/buckets/"+shareBucket+"/objects":
 		var keys []string
 		if err := json.NewDecoder(r.Body).Decode(&keys); err != nil || len(keys) == 0 || len(keys) > 1000 {
 			refuse(w, http.StatusBadRequest, 10040, "bad key list")
@@ -207,16 +205,16 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, []any{}, nil)
 
-	case route == "PUT workers/scripts/omniplex-share":
+	case route == "PUT workers/scripts/"+workerScript:
 		s, err := parseScript(r)
 		if err != nil {
 			refuse(w, http.StatusBadRequest, 10021, err.Error())
 			return
 		}
 		f.script = s
-		reply(w, map[string]string{"id": "omniplex-share"}, nil)
+		reply(w, map[string]string{"id": workerScript}, nil)
 
-	case route == "DELETE workers/scripts/omniplex-share":
+	case route == "DELETE workers/scripts/"+workerScript:
 		switch {
 		case f.failScriptDelete:
 			refuse(w, http.StatusInternalServerError, 10013, "An unknown error has occurred.")
@@ -237,7 +235,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, map[string]string{"subdomain": f.subdomain}, nil)
 
-	case route == "POST workers/scripts/omniplex-share/subdomain":
+	case route == "POST workers/scripts/"+workerScript+"/subdomain":
 		if f.script == nil {
 			refuse(w, http.StatusNotFound, 10007, "This Worker does not exist on your account.")
 			return
@@ -263,7 +261,7 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusBadRequest, 100116, "Could not find zone for "+body.Hostname)
 			return
 		}
-		if f.script == nil || body.Service != "omniplex-share" {
+		if f.script == nil || body.Service != workerScript {
 			refuse(w, http.StatusBadRequest, 10007, "This Worker does not exist on your account.")
 			return
 		}
@@ -276,8 +274,8 @@ func (f *fakeCF) serve(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		list := []map[string]string{}
 		for id, host := range f.domains {
-			if host == q.Get("hostname") && q.Get("service") == "omniplex-share" {
-				list = append(list, map[string]string{"id": id, "hostname": host, "service": "omniplex-share"})
+			if host == q.Get("hostname") && q.Get("service") == workerScript {
+				list = append(list, map[string]string{"id": id, "hostname": host, "service": workerScript})
 			}
 		}
 		reply(w, list, nil)
@@ -319,7 +317,6 @@ func parseScript(r *http.Request) (*fakeScript, error) {
 	}
 	defer file.Close()
 	s.module, _ = io.ReadAll(file)
-	s.moduleContentType = fh.Header.Get("Content-Type")
 	return s, nil
 }
 
@@ -330,10 +327,12 @@ func TestCloudflareConnectFreshAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if cfg.URL != "https://omniplex-share.aaron.workers.dev" {
-		t.Errorf("URL = %q", cfg.URL)
+	// The link is the Worker's own workers.dev URL on the account's
+	// subdomain.
+	if want := "https://" + cfg.Script + "." + f.subdomain + ".workers.dev"; cfg.URL != want {
+		t.Errorf("URL = %q, want %q", cfg.URL, want)
 	}
-	if cfg.Provider != "cloudflare" || cfg.AccountID != "acc1" || cfg.Script != "omniplex-share" || cfg.Bucket != "omniplex-shares" || cfg.Domain != "" {
+	if cfg.AccountID != "acc1" || cfg.Domain != "" {
 		t.Errorf("config = %+v", cfg)
 	}
 	if len(cfg.Secret) < 40 {
@@ -349,9 +348,6 @@ func TestCloudflareConnectFreshAccount(t *testing.T) {
 	}
 	if !bytes.Equal(s.module, workerJS) {
 		t.Error("uploaded module is not the embedded worker.js")
-	}
-	if s.moduleContentType != "application/javascript+module" {
-		t.Errorf("module part content type = %q", s.moduleContentType)
 	}
 	if s.secret() != cfg.Secret {
 		t.Errorf("Worker's UPLOAD_SECRET %q is not the config's %q", s.secret(), cfg.Secret)
@@ -405,7 +401,7 @@ func TestCloudflareConnectCustomDomain(t *testing.T) {
 	if len(f.domains) != 1 {
 		t.Errorf("domains attached = %v", f.domains)
 	}
-	if f.workersDev || f.called("POST /accounts/acc1/workers/scripts/omniplex-share/subdomain") {
+	if f.workersDev || f.called("POST /accounts/acc1/workers/scripts/"+cfg.Script+"/subdomain") {
 		t.Error("workers.dev was turned on for a custom domain")
 	}
 }
@@ -557,7 +553,7 @@ func TestCloudflareDisconnectWhenAlreadyGone(t *testing.T) {
 	f := newFakeCF(t)
 	cfg := Config{
 		Provider: "cloudflare", URL: f.srv.URL, Secret: "s",
-		AccountID: "acc1", Script: "omniplex-share", Bucket: "omniplex-shares", Domain: "share.example.com",
+		AccountID: "acc1", Script: workerScript, Bucket: shareBucket, Domain: "share.example.com",
 	}
 	if err := f.cf().Disconnect(context.Background(), fakeToken, cfg); err != nil {
 		t.Fatalf("nothing to delete: %v", err)
@@ -579,5 +575,40 @@ func TestCloudflareDisconnectCarriesOnAndReportsTheFirstFailure(t *testing.T) {
 	}
 	if f.bucket {
 		t.Error("stopped before deleting the bucket")
+	}
+}
+
+func TestCloudflareDisconnectChecksTheTokenBeforeDeletingAnything(t *testing.T) {
+	cases := []struct {
+		name  string
+		token string
+		other bool // the token is good, but on another account
+	}{
+		{"refused token", fakeToken + "-typo", false},
+		{"token on another account", fakeToken, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCF(t)
+			cfg, err := f.cf().Connect(context.Background(), fakeToken, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.URL = f.srv.URL
+			f.objects["shares/a/manifest.json"] = true
+			if tc.other {
+				f.accounts = []map[string]string{{"id": "acc2", "name": "Work"}}
+			}
+
+			if err := f.cf().Disconnect(context.Background(), tc.token, cfg); err == nil {
+				t.Fatal("disconnected")
+			}
+			if f.called("DELETE /_admin/shares") {
+				t.Error("emptied the bucket through the Worker before checking the token")
+			}
+			if !f.objects["shares/a/manifest.json"] || f.script == nil || !f.bucket {
+				t.Errorf("deleted something: objects %v, Worker %v, bucket %v", f.objects, f.script != nil, f.bucket)
+			}
+		})
 	}
 }

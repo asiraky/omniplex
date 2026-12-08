@@ -94,6 +94,13 @@ func onHost(c *publicshare.Client, p *artefact.Public) bool {
 	return c != nil && p != nil && p.URL == c.LinkURL(p.ID)
 }
 
+// livePublic reports whether p is on the connected host and still served
+// there: the only public copy that is shown as a share's link, or updated in
+// place. One that has run out stays dead; sharing again makes a new link.
+func livePublic(c *publicshare.Client, p *artefact.Public, now time.Time) bool {
+	return onHost(c, p) && !p.Expired(now)
+}
+
 // removePublic deletes a public copy when its thread is purged.
 func (s *Server) removePublic(ctx context.Context, p artefact.Public) error {
 	c := s.sharePublisher()

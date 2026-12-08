@@ -188,11 +188,19 @@ type Client struct {
 }
 
 // NewClient talks to the host cfg names. hc nil is http.DefaultClient.
+//
+// The client never follows a redirect. A host or custom domain that
+// redirects is misconfigured: following it would send the secret on to
+// wherever it points, and a 301 turns a PUT into a GET whose 200 would read
+// as a successful upload. A copy of hc is used, so the caller's is left as
+// it was.
 func NewClient(cfg Config, hc *http.Client) *Client {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	return &Client{cfg: cfg, http: hc}
+	noRedirects := *hc
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{cfg: cfg, http: &noRedirects}
 }
 
 // Config is the config the client was made with.
@@ -225,9 +233,10 @@ var (
 	retryBackoff  = 500 * time.Millisecond
 )
 
-// Publish uploads files as revision m.Rev of share id, a few at a time with
-// retries, then the manifest, which makes them live, then deletes revision
-// m.Rev-1. A file over MaxFileBytes fails it before anything is sent.
+// Publish clears revision m.Rev of share id, uploads files as that revision,
+// a few at a time with retries, then the manifest, which makes them live,
+// then deletes revision m.Rev-1. A file over MaxFileBytes fails it before
+// anything is sent.
 func (c *Client) Publish(ctx context.Context, id string, m Manifest, files []File) error {
 	if !IDPattern.MatchString(id) {
 		return fmt.Errorf("share id %q is not valid", id)
@@ -253,6 +262,13 @@ func (c *Client) Publish(ctx context.Context, id string, m Manifest, files []Fil
 	}
 
 	rev := "/_admin/shares/" + id + "/r" + strconv.Itoa(m.Rev)
+	// An earlier attempt at this revision that failed part way left some of
+	// its files behind. Uploading on top would merge into them, so a file
+	// since removed from the share would still be served once the manifest
+	// goes in. Starting from an empty revision is the only way to be sure.
+	if _, err := c.send(ctx, http.MethodDelete, rev, nil, uploadTries); err != nil {
+		return fmt.Errorf("clearing an earlier attempt: %w", err)
+	}
 	if err := c.uploadAll(ctx, rev, files); err != nil {
 		return err
 	}
@@ -372,7 +388,7 @@ const maxErrorText = 300
 
 // send makes one admin call, trying up to tries times while the failure is
 // one that might pass: a network error, a 5xx or a 429. It returns the
-// reply body of a 2xx.
+// reply body of a 2xx; anything else, a redirect included, is an error.
 func (c *Client) send(ctx context.Context, method, path string, body *requestBody, tries int) ([]byte, error) {
 	var err error
 	for attempt := range tries {
@@ -439,6 +455,14 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body *reques
 	text := strings.TrimSpace(string(b))
 	if len(text) > maxErrorText {
 		text = strings.ToValidUTF8(text[:maxErrorText], "") + "…"
+	}
+	// A redirect is never followed (see NewClient), so it lands here as an
+	// error. Where it points says more than its body.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		text = "it redirects instead of answering, so the URL is not the share host's"
+		if loc := resp.Header.Get("Location"); loc != "" {
+			text = "it redirects to " + loc + " instead of answering, so the URL is not the share host's"
+		}
 	}
 	retry = resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests
 	return nil, retry, &HostError{Status: resp.StatusCode, Text: text}

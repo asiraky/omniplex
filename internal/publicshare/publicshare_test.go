@@ -124,28 +124,84 @@ func TestUpdateBumpsRevisionAndDropsTheOld(t *testing.T) {
 	}
 }
 
-// failDeletes answers 500 to every DELETE without passing it on.
-type failDeletes struct{}
+// failDeletes answers 500 to every DELETE whose path ends in suffix, without
+// passing it on.
+type failDeletes struct{ suffix string }
 
-func (failDeletes) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodDelete {
+func (f failDeletes) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, f.suffix) {
 		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("no")), Request: r}, nil
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
 
 func TestUpdateSucceedsWhenTidyingTheOldRevisionFails(t *testing.T) {
-	h, _ := setup(t)
-	c := publicshare.NewClient(h.Config(), &http.Client{Transport: failDeletes{}})
+	h, c := setup(t)
 	id := publicshare.NewID()
 	ctx := context.Background()
-	for rev := 1; rev <= 2; rev++ {
-		if err := c.Publish(ctx, id, manifest(rev, "a.txt"), []publicshare.File{file("a.txt", "text/plain", "v")}); err != nil {
-			t.Fatalf("rev %d: %v", rev, err)
-		}
+	if err := c.Publish(ctx, id, manifest(1, "a.txt"), []publicshare.File{file("a.txt", "text/plain", "v1")}); err != nil {
+		t.Fatal(err)
+	}
+	c = publicshare.NewClient(h.Config(), &http.Client{Transport: failDeletes{"/r1"}})
+	if err := c.Publish(ctx, id, manifest(2, "a.txt"), []publicshare.File{file("a.txt", "text/plain", "v2")}); err != nil {
+		t.Fatal(err)
 	}
 	if m, _ := h.Manifest(id); m.Rev != 2 {
 		t.Fatalf("rev %d", m.Rev)
+	}
+}
+
+// putRaw stores one file on the host directly, as a Publish that died after
+// uploading it would have left it.
+func putRaw(t *testing.T, h *sharetest.Host, path, body string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPut, h.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sharetest.Secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("put %s: %d", path, resp.StatusCode)
+	}
+}
+
+func TestRetryAtTheSameRevisionDropsTheFailedAttemptsFiles(t *testing.T) {
+	h, c := setup(t)
+	id := publicshare.NewID()
+	// The earlier attempt uploaded a file that has since left the share, and
+	// an old version of one that is still in it, then failed before the
+	// manifest.
+	putRaw(t, h, "/_admin/shares/"+id+"/r1/removed.txt", "should be gone")
+	putRaw(t, h, "/_admin/shares/"+id+"/r1/index.html", "stale")
+
+	if err := c.Publish(context.Background(), id, manifest(1, "index.html"), []publicshare.File{
+		file("index.html", "text/html", "fresh"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.Files(id); len(got) != 1 || got["index.html"] != "fresh" {
+		t.Fatalf("files %v", got)
+	}
+	if code, _ := get(t, c.LinkURL(id)+"removed.txt"); code != 404 {
+		t.Fatalf("file from the failed attempt served: %d", code)
+	}
+}
+
+func TestPublishStopsWhenClearingTheRevisionFails(t *testing.T) {
+	h, _ := setup(t)
+	c := publicshare.NewClient(h.Config(), &http.Client{Transport: failDeletes{"/r1"}})
+	id := publicshare.NewID()
+	err := c.Publish(context.Background(), id, manifest(1, "a.txt"), []publicshare.File{file("a.txt", "text/plain", "x")})
+	if err == nil {
+		t.Fatal("published on top of a revision it could not clear")
+	}
+	if h.Has(id) {
+		t.Fatalf("uploaded anyway: %v", h.Keys())
 	}
 }
 
@@ -231,7 +287,7 @@ func TestPublishGivesUpAndSaysWhy(t *testing.T) {
 	}
 	r := h.Requests()
 	if len(r) != 3 {
-		t.Fatalf("requests %v, want 3 tries of the file", r)
+		t.Fatalf("requests %v, want 3 tries of the first call", r)
 	}
 	for _, req := range r {
 		if strings.HasSuffix(req, "/manifest") {
@@ -369,6 +425,42 @@ func TestPing(t *testing.T) {
 	defer other.Close()
 	if err := publicshare.NewClient(publicshare.Config{URL: other.URL, Secret: "s"}, nil).Ping(context.Background()); err == nil {
 		t.Fatal("pinged a page that is not a host")
+	}
+}
+
+// redirector answers every request with a 302 to the same path on target.
+func redirector(t *testing.T, target string) *httptest.Server {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestRedirectingHostIsRefused(t *testing.T) {
+	publicshare.NoBackoff(t.Cleanup)
+	// Where the redirect points answers 200 {"ok":true} to everything, so a
+	// client that followed it would take every call as a success, and a 302
+	// turns each PUT into a GET it would answer.
+	var reached atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer target.Close()
+	cfg := publicshare.Config{URL: redirector(t, target.URL).URL, Secret: "s"}
+	c := publicshare.NewClient(cfg, nil)
+
+	var he *publicshare.HostError
+	if err := c.Ping(context.Background()); !errors.As(err, &he) || he.Status != http.StatusFound {
+		t.Fatalf("ping: %v", err)
+	}
+	err := c.Publish(context.Background(), publicshare.NewID(), manifest(1, "a.txt"), []publicshare.File{file("a.txt", "text/plain", "x")})
+	if !errors.As(err, &he) || he.Status != http.StatusFound {
+		t.Fatalf("publish: %v", err)
+	}
+	if n := reached.Load(); n != 0 {
+		t.Fatalf("followed the redirect %d times", n)
 	}
 }
 

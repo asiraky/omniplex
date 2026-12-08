@@ -200,13 +200,15 @@ const (
 	rollbackTimeout = 15 * time.Second
 )
 
-// shareStatusOf describes sh. A share published to the connected host is its
-// public link; any other is its tailnet link, on origin. That includes one
-// published to a host since disconnected: Omniplex can no longer update or
-// stop it there, so it is not offered as the link.
+// shareStatusOf describes sh. A share live on the connected host is its
+// public link, with the dates of the revision the host serves; any other is
+// its tailnet link, on origin. That includes one published to a host since
+// disconnected: Omniplex can no longer update or stop it there, so it is not
+// offered as the link.
 func (s *Server) shareStatusOf(origin, threadID, id string, sh artefact.Share) shareStatus {
-	if c := s.sharePublisher(); onHost(c, sh.Public) {
-		return shareStatus{URL: sh.Public.URL, SharedAt: sh.SharedAt, ExpiresAt: sh.ExpiresAt, Public: true}
+	if c := s.sharePublisher(); livePublic(c, sh.Public, time.Now()) {
+		p := sh.Public
+		return shareStatus{URL: p.URL, SharedAt: p.SharedAt, ExpiresAt: p.ExpiresAt, Public: true}
 	}
 	tok := s.signer.Mint(artefact.Claims{Kind: artefact.KindShare, Thread: threadID, Artefact: id, Nonce: sh.Nonce})
 	return shareStatus{URL: origin + "/s/" + tok, SharedAt: sh.SharedAt, ExpiresAt: sh.ExpiresAt}
@@ -270,6 +272,17 @@ func (s *Server) handleShareArtefact(w http.ResponseWriter, r *http.Request) {
 	if s.artefactsOff(w) {
 		return
 	}
+	// public is what the button said it would make. Public sharing connected
+	// or disconnected since, so the share would not be what was asked for:
+	// a file meant for the tailnet would go public, or the other way round.
+	if want := r.URL.Query().Get("public"); want != "" && (want == "1") != (s.sharePublisher() != nil) {
+		msg := "Public sharing was disconnected since this opened, so the link would only open on your tailnet. Check it and try again."
+		if want == "0" {
+			msg = "Public sharing was connected since this opened, so the link would be public. Check it and try again."
+		}
+		writeError(w, http.StatusConflict, msg)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), publishTimeout)
 	defer cancel()
 	st, err := s.publishShare(ctx, r.PathValue("id"), r.PathValue("aid"), requestOrigin(r))
@@ -320,10 +333,17 @@ func (s *Server) publishShare(ctx context.Context, threadID, artefactID, origin 
 		return s.shareStatusOf(origin, threadID, artefactID, sh), nil
 	}
 	pub := artefact.Public{ID: publicshare.NewID(), Rev: 1}
-	if onHost(c, sh.Public) {
+	if livePublic(c, sh.Public, now) {
 		pub = artefact.Public{ID: sh.Public.ID, Rev: sh.Public.Rev + 1}
 	}
 	pub.URL = c.LinkURL(pub.ID)
+	pub.SharedAt, pub.ExpiresAt = sh.SharedAt, sh.ExpiresAt
+	// rollback deletes a copy nothing will point at.
+	rollback := func(id string) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		c.Delete(rctx, id)
+	}
 	files, err := s.publicFiles(threadID, artefactID, pub.ID, sh.Entry)
 	if err == nil {
 		err = c.Publish(ctx, pub.ID, publicshare.Manifest{V: 1, Rev: pub.Rev, Entry: sh.Entry, ExpiresAt: sh.ExpiresAt}, files)
@@ -334,17 +354,29 @@ func (s *Server) publishShare(ctx context.Context, threadID, artefactID, origin 
 	if err != nil {
 		if fresh {
 			s.artefacts.Unshare(threadID, artefactID)
-			// Whatever made it up before the failure; without a manifest
-			// it opens for nobody, but it should not sit in the bucket.
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-			c.Delete(rctx, pub.ID)
-			cancel()
+		}
+		if pub.Rev == 1 {
+			// Whatever of a new link made it up before the failure; without
+			// a manifest it opens for nobody, but it should not sit in the
+			// bucket.
+			rollback(pub.ID)
 		}
 		return shareStatus{}, err
 	}
+	replaced := sh.Public
 	sh, err = s.artefacts.SetPublic(threadID, artefactID, sh.Nonce, &pub)
+	if errors.Is(err, artefact.ErrNotFound) {
+		// The share went while this uploaded (its thread was deleted), so
+		// nothing would ever stop the copy just made.
+		rollback(pub.ID)
+	}
 	if err != nil {
 		return shareStatus{}, err
+	}
+	if onHost(c, replaced) && replaced.ID != pub.ID {
+		// A copy that had run out, replaced by the new link: it was dead,
+		// and now nothing points at it.
+		rollback(replaced.ID)
 	}
 	return s.shareStatusOf(origin, threadID, artefactID, sh), nil
 }

@@ -175,11 +175,22 @@ func (cf Cloudflare) Connect(ctx context.Context, token, domain string) (Config,
 // Disconnect deletes everything Connect made: every share, the domain, the
 // Worker and the bucket. Something already gone counts as deleted, and one
 // step failing does not stop the rest; the first failure is returned.
+//
+// The token is checked before anything is deleted. Emptying the bucket
+// through the Worker needs only the saved secret, so a mistyped token would
+// otherwise kill every link and then fail to remove the Worker and bucket,
+// leaving the user with neither working links nor a clean account.
 func (cf Cloudflare) Disconnect(ctx context.Context, token string, cfg Config) error {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return errors.New("paste a Cloudflare API token")
 	}
+	api := cf.api(token)
+	account, err := api.disconnectAccount(ctx, cfg.AccountID)
+	if err != nil {
+		return err
+	}
+
 	// Deleting the shares through the Worker first means the links die
 	// even if the token cannot delete the bucket. The bucket goes below
 	// anyway, so this failing changes nothing.
@@ -187,14 +198,6 @@ func (cf Cloudflare) Disconnect(ctx context.Context, token string, cfg Config) e
 		NewClient(cfg, cf.HTTP).DeleteAll(ctx)
 	}
 
-	api := cf.api(token)
-	account := cfg.AccountID
-	if account == "" {
-		var err error
-		if account, err = api.account(ctx); err != nil {
-			return err
-		}
-	}
 	script, bucket := cfg.Script, cfg.Bucket
 	if script == "" {
 		script = workerScript
@@ -210,7 +213,7 @@ func (cf Cloudflare) Disconnect(ctx context.Context, token string, cfg Config) e
 			errs = append(errs, fmt.Errorf("removing %s from the Worker: %w", cfg.Domain, err))
 		}
 	}
-	err := api.do(ctx, http.MethodDelete, base+"/workers/scripts/"+url.PathEscape(script), nil, nil)
+	err = api.do(ctx, http.MethodDelete, base+"/workers/scripts/"+url.PathEscape(script), nil, nil)
 	var ae *apiError
 	if err != nil && !(errors.As(err, &ae) && (ae.has(cfNotFound) || ae.Status == http.StatusNotFound)) {
 		errs = append(errs, fmt.Errorf("deleting the Worker: %w", err))
@@ -236,20 +239,51 @@ func (cf Cloudflare) api(token string) *cfAPI {
 	return &cfAPI{base: base, http: hc, token: token}
 }
 
-// account is the one account the token can see. A token on several
-// accounts is refused rather than guessing which one the user meant.
-func (api *cfAPI) account(ctx context.Context) (string, error) {
-	var accounts []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
+type cfAccount struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// accounts lists the accounts the token can see. It is also the check that
+// Cloudflare takes the token at all.
+func (api *cfAPI) accounts(ctx context.Context) ([]cfAccount, error) {
+	var accounts []cfAccount
 	err := api.do(ctx, http.MethodGet, "/accounts?per_page=50", nil, &accounts)
 	var ae *apiError
 	if errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden) {
-		return "", fmt.Errorf("Cloudflare refused the token: %w", err)
+		return nil, fmt.Errorf("Cloudflare refused the token: %w", err)
 	}
 	if err != nil {
-		return "", fmt.Errorf("finding the token's Cloudflare account: %w", err)
+		return nil, fmt.Errorf("finding the token's Cloudflare account: %w", err)
+	}
+	return accounts, nil
+}
+
+// disconnectAccount is the account to tear the host down on, once the
+// token is known to reach it: the one the host was set up on when that was
+// saved, else the token's one account.
+func (api *cfAPI) disconnectAccount(ctx context.Context, saved string) (string, error) {
+	if saved == "" {
+		return api.account(ctx)
+	}
+	accounts, err := api.accounts(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range accounts {
+		if a.ID == saved {
+			return saved, nil
+		}
+	}
+	return "", errors.New("the token has no access to the Cloudflare account public sharing was set up on: make one on that account")
+}
+
+// account is the one account the token can see. A token on several
+// accounts is refused rather than guessing which one the user meant.
+func (api *cfAPI) account(ctx context.Context) (string, error) {
+	accounts, err := api.accounts(ctx)
+	if err != nil {
+		return "", err
 	}
 	switch len(accounts) {
 	case 0:
