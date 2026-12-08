@@ -1,4 +1,12 @@
-import { BookOpenIcon, BotIcon, KeyRoundIcon, PlugIcon, UserPlusIcon, type LucideIcon } from "lucide-react";
+import {
+  BookOpenIcon,
+  BotIcon,
+  GlobeIcon,
+  KeyRoundIcon,
+  PlugIcon,
+  UserPlusIcon,
+  type LucideIcon,
+} from "lucide-react";
 
 import { Button } from "~/components/ui/button";
 import { Marker, type Tone } from "~/components/ui/marker";
@@ -14,6 +22,7 @@ const ICON: Record<CardKind, LucideIcon> = {
   add_sign_in: KeyRoundIcon,
   add_account: UserPlusIcon,
   prompt_edit: BotIcon,
+  share_file: GlobeIcon,
 };
 
 const TONE: Record<CardResult, Tone> = {
@@ -55,6 +64,16 @@ export function CardRow({
             {result === "saved" && outcome?.live && <Marker>{LIVE_TEXT[outcome.live]}</Marker>}
             {result === "saved" && outcome?.shadowed && <Marker>{SHADOWED_TEXT}</Marker>}
           </span>
+          {result === "saved" && outcome?.url && (
+            <a
+              href={outcome.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary block font-mono text-[12px] break-all underline underline-offset-4"
+            >
+              {outcome.url}
+            </a>
+          )}
         </div>
       </div>
       {targets.length > 0 && (

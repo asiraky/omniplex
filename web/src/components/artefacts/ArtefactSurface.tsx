@@ -7,6 +7,7 @@ import {
   EyeIcon,
   ExternalLinkIcon,
   FolderIcon,
+  GlobeIcon,
   Share2Icon,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -50,11 +51,12 @@ import {
   unshare,
   viewerFor,
   type Artefact,
-  type ShareLink,
+  type ShareState,
   type ViewerKind,
   type ViewMode,
 } from "~/lib/artefacts";
 import { useCopy } from "~/lib/clipboard";
+import { useOpenSettings } from "~/lib/openSettings";
 import { formatAge } from "~/lib/usageFormat";
 import { cn } from "~/lib/utils";
 import { useNow } from "~/useNow";
@@ -263,10 +265,15 @@ function canShareNatively(): boolean {
 }
 
 /**
- * A link anyone can open, to a copy of the artefact taken when it was shared.
- * The file stays in the project and the agent can go on changing it; the link
- * shows those changes only once someone updates it. Nothing is shared until
- * someone asks, so opening the popover only asks whether a link exists.
+ * A link to a copy of the artefact taken when it was shared. The file stays
+ * in the project and the agent can go on changing it; the link shows those
+ * changes only once someone updates it. Nothing is shared until someone asks,
+ * so opening the popover only asks whether a link exists.
+ *
+ * Who can open it depends on Public sharing. Connected, the copy is uploaded
+ * to the user's Cloudflare and anyone with the link can open it. Not, this
+ * machine serves it and it opens only on the tailnet, which the popover says
+ * rather than promising "anyone".
  *
  * Copy and Share use the link already on screen, so they run inside the tap:
  * Safari refuses both the clipboard and the share sheet once a network round
@@ -275,17 +282,18 @@ function canShareNatively(): boolean {
  */
 function SharePopover({ threadId, artefact: a }: { threadId: string; artefact: Artefact }) {
   const [open, setOpen] = useState(false);
-  // undefined: not asked yet. null: not shared.
-  const [link, setLink] = useState<ShareLink | null | undefined>(undefined);
+  // undefined: not asked yet.
+  const [state, setState] = useState<ShareState | undefined>(undefined);
   const [busy, setBusy] = useState<"" | "share" | "stop">("");
   const [error, setError] = useState("");
   const { copied, copy } = useCopy();
+  const openSettings = useOpenSettings();
 
   useEffect(() => {
     if (!open) return;
     let stale = false;
     getShare(threadId, a.id).then(
-      (l) => !stale && setLink(l),
+      (s) => !stale && setState(s),
       (e: unknown) => !stale && setError(e instanceof Error ? e.message : String(e)),
     );
     return () => {
@@ -297,11 +305,7 @@ function SharePopover({ threadId, artefact: a }: { threadId: string; artefact: A
     setBusy(what);
     setError("");
     try {
-      if (what === "share") setLink(await share(threadId, a.id));
-      else {
-        await unshare(threadId, a.id);
-        setLink(null);
-      }
+      setState(await (what === "share" ? share(threadId, a.id) : unshare(threadId, a.id)));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -320,11 +324,34 @@ function SharePopover({ threadId, artefact: a }: { threadId: string; artefact: A
     }
   };
 
+  const setUp = () => {
+    setOpen(false);
+    openSettings?.({ kind: "publicSharing" });
+  };
+
   const now = useNow();
+  const link = state?.link;
   const live = link && link.expiresAt > now ? link : null;
+  const connected = !!state?.publicSharing;
   // Only as good as the last time the file was shown: an edit the agent has
   // not shown yet is not known here, which is why Update link is always there.
   const changed = live !== null && a.modifiedAt > live.sharedAt;
+  // A tailnet link made before Public sharing was connected: Update link
+  // uploads it, and that is the thing to do here.
+  const makePublic = !!live && !live.public && connected;
+  // Uploading a folder of images on a home connection takes a while, and
+  // "Creating…" for half a minute reads as stuck.
+  const sharing = connected ? "Uploading…" : live ? "Updating…" : "Creating…";
+
+  const setUpLink = openSettings ? (
+    <Button variant="link" className="h-11 justify-start self-start px-0 text-[12px] md:h-auto" onClick={setUp}>
+      <GlobeIcon /> Set up public links
+    </Button>
+  ) : (
+    <p className="text-muted-foreground text-[11.5px] leading-snug">
+      To send links that open anywhere, set up Settings → Public sharing.
+    </p>
+  );
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -334,28 +361,34 @@ function SharePopover({ threadId, artefact: a }: { threadId: string; artefact: A
         </IconButton>
       </PopoverTrigger>
       <PopoverContent align="end" className="flex w-[min(20rem,calc(100vw-1rem))] flex-col gap-3 p-3">
-        {link === undefined ? (
+        {state === undefined ? (
           !error && <p className="text-muted-foreground text-[12px]">Checking…</p>
         ) : !live ? (
           <>
             <div>
-              <p className="text-[13px] font-medium">Share a link</p>
+              <p className="text-[13px] font-medium">{connected ? "Share a link" : "Share on your tailnet"}</p>
               <p className="text-muted-foreground text-[11.5px] leading-snug">
-                Anyone with the link sees a copy of this as it is now, for 7 days. Changes after that stay here until
-                you update the link.
+                {connected
+                  ? "Anyone with the link sees a copy of this as it is now, for 7 days. Changes after that stay here until you update the link."
+                  : "The link opens only on devices signed in to your Tailscale network. It shows a copy of this as it is now, for 7 days."}
               </p>
             </div>
             <Button disabled={busy !== ""} onClick={() => void run("share")}>
-              <Share2Icon /> {busy === "share" ? "Creating…" : "Create link"}
+              <Share2Icon /> {busy === "share" ? sharing : "Create link"}
             </Button>
+            {!connected && setUpLink}
           </>
         ) : (
           <>
             <div>
-              <p className="text-[13px] font-medium">Shared</p>
+              <p className="text-[13px] font-medium">{live.public ? "Shared" : "Shared on your tailnet"}</p>
               <p className="text-muted-foreground text-[11.5px] leading-snug">
+                {live.public
+                  ? "Anyone with the link can open it. "
+                  : "Only devices signed in to your Tailscale network can open it. "}
                 The link shows it as it was {formatAge(live.sharedAt, now)}
                 {changed ? ", and it has changed since" : ""}. It works for {timeLeft(live.expiresAt, now)}.
+                {makePublic && " Make it public to send it to anyone; the link will change."}
               </p>
             </div>
             <input
@@ -368,14 +401,18 @@ function SharePopover({ threadId, artefact: a }: { threadId: string; artefact: A
             <div className="flex gap-2">
               <Button
                 className="flex-1"
-                variant={canShareNatively() ? "outline" : "default"}
+                variant={canShareNatively() || makePublic ? "outline" : "default"}
                 onClick={() => void withLink(copy)}
               >
                 {copied ? <CheckIcon /> : <CopyIcon />}
                 {copied ? "Copied" : "Copy link"}
               </Button>
               {canShareNatively() && (
-                <Button className="flex-1" onClick={() => void withLink((url) => navigator.share({ title: a.name, url }))}>
+                <Button
+                  className="flex-1"
+                  variant={makePublic ? "outline" : "default"}
+                  onClick={() => void withLink((url) => navigator.share({ title: a.name, url }))}
+                >
                   <Share2Icon /> Share…
                 </Button>
               )}
@@ -383,20 +420,22 @@ function SharePopover({ threadId, artefact: a }: { threadId: string; artefact: A
             <div className="flex gap-2">
               <Button
                 className="flex-1"
-                variant={changed ? "default" : "outline"}
+                variant={changed || makePublic ? "default" : "outline"}
                 disabled={busy !== ""}
                 onClick={() => void run("share")}
               >
-                {busy === "share" ? "Updating…" : "Update link"}
+                {makePublic && busy !== "share" && <GlobeIcon />}
+                {busy === "share" ? sharing : makePublic ? "Make public" : "Update link"}
               </Button>
               <Button className="flex-1" variant="ghost" disabled={busy !== ""} onClick={() => void run("stop")}>
                 {busy === "stop" ? "Stopping…" : "Stop sharing"}
               </Button>
             </div>
+            {!live.public && !connected && setUpLink}
           </>
         )}
         {error && (
-          <p role="alert" className="text-destructive text-[11.5px]">
+          <p role="alert" className="text-destructive text-[11.5px] break-words">
             {error}
           </p>
         )}

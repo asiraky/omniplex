@@ -433,7 +433,8 @@ export type CardKind =
   | "remove_skill"
   | "add_sign_in"
   | "add_account"
-  | "prompt_edit";
+  | "prompt_edit"
+  | "share_file";
 
 export type CardScope = "project" | "everywhere";
 
@@ -519,6 +520,19 @@ export interface Card {
     /** The user's words that asked for it, as the agent quoted them. */
     reason: string;
   };
+  // share_file: an artefact the agent wants to publish on the public link
+  // host. updates: it already has a public link, and that link starts
+  // showing it as it is now.
+  share?: {
+    artefactId: string;
+    name: string;
+    path: string;
+    dir?: boolean;
+    entry: string;
+    files: number;
+    size: number;
+    updates?: boolean;
+  };
 }
 
 export type CardResult = "pending" | "saved" | "declined" | "cancelled";
@@ -540,6 +554,9 @@ export interface CardOutcome {
   shadowed?: boolean;
   /** prompt_edit: the revision it saved (r<n> or c<n>). */
   revision?: number;
+  /** share_file: the public link it published, and when it stops working (ms). */
+  url?: string;
+  expiresAt?: number;
 }
 
 /** resolve_card's edits: only what the user changed. Values are never echoed back. */

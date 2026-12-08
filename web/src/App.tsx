@@ -36,6 +36,7 @@ import { useThreadTitle } from "./app/useThreadTitle";
 import { useTranscriptCopy } from "./app/useTranscriptCopy";
 import { useWire } from "./app/useWire";
 import type { AgentPageAction } from "./components/agents/AgentPage";
+import type { SettingsSection } from "./components/SettingsScreen";
 import { ArchiveAgentDialog, NewAgentThreadDialog, RestartAgentDialog } from "./components/agents/lazyDialogs";
 import { AppDialogs } from "./components/AppDialogs";
 import { DeleteThreadDialog } from "./components/DeleteThreadDialog";
@@ -53,6 +54,7 @@ import type { Command } from "./lib/agentApi";
 import { AgentNavContext, type AgentFocus, type AgentNav, type AgentTab } from "./lib/agentNav";
 import { useCopy } from "./lib/clipboard";
 import { navigate } from "./lib/history";
+import { OpenSettingsContext } from "./lib/openSettings";
 import { isElectronApp } from "./lib/keybindings";
 import { loadLastProject } from "./lib/lastProject";
 import { skillsScope } from "./lib/skills";
@@ -397,6 +399,16 @@ export function App() {
     screens.uncover();
     screens.setSettings({});
   };
+  // A control in the thread view pointing at one setting, as the share
+  // popover does at Public sharing.
+  const { setSettings } = screens;
+  const openSettingsAt = useCallback(
+    (at: SettingsSection) => {
+      uncover();
+      setSettings({ at });
+    },
+    [uncover, setSettings],
+  );
   const copyTranscript = () => void copy.copyAll();
   // The open thread's find bar: the header's phone menu, the palette and
   // Ctrl/⌘+F all open it, and a thread switch closes it.
@@ -584,6 +596,7 @@ export function App() {
   return (
     <ThreadStoreContext.Provider value={threadStore}>
       <AgentNavContext.Provider value={agentNav}>
+        <OpenSettingsContext.Provider value={openSettingsAt}>
         <div className="flex h-full overflow-hidden">
           <Sidebar
             threads={threads}
@@ -863,6 +876,7 @@ export function App() {
           />
           {overlays}
         </div>
+        </OpenSettingsContext.Provider>
       </AgentNavContext.Provider>
     </ThreadStoreContext.Provider>
   );

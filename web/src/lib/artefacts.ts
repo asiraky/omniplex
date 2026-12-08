@@ -111,24 +111,37 @@ export interface ShareLink {
   url: string;
   sharedAt: number;
   expiresAt: number;
+  /** Hosted on the user's Cloudflare, so it opens anywhere. Otherwise the
+      link is served by this machine and opens only on the tailnet. */
+  public: boolean;
 }
 
-type ShareReply = { share: ShareLink | null };
+/** An artefact's link, and whether Public sharing is connected, which decides
+    what Create link or Update link would make. */
+export interface ShareState {
+  link: ShareLink | null;
+  publicSharing: boolean;
+}
+
+type ShareReply = { share: ShareLink | null; publicSharing?: boolean };
+
+const shareState = (r: ShareReply): ShareState => ({ link: r.share, publicSharing: !!r.publicSharing });
 
 /** The artefact's share link, or null when it has none. */
-export function getShare(threadId: string, artefactId: string): Promise<ShareLink | null> {
-  return call<ShareReply>("GET", `${base(threadId, artefactId)}/share`).then((r) => r.share);
+export function getShare(threadId: string, artefactId: string): Promise<ShareState> {
+  return call<ShareReply>("GET", `${base(threadId, artefactId)}/share`).then(shareState);
 }
 
 /** Shares the artefact as it is now. When it is already shared, the link stays
-    the same and starts showing the files as they are now. */
-export function share(threadId: string, artefactId: string): Promise<ShareLink> {
-  return call<ShareReply>("POST", `${base(threadId, artefactId)}/share`).then((r) => r.share!);
+    the same and starts showing the files as they are now; with Public sharing
+    connected, a tailnet link becomes a public one. */
+export function share(threadId: string, artefactId: string): Promise<ShareState> {
+  return call<ShareReply>("POST", `${base(threadId, artefactId)}/share`).then(shareState);
 }
 
 /** Stops sharing: the link stops working, and sharing again makes a new one. */
-export function unshare(threadId: string, artefactId: string): Promise<void> {
-  return call<ShareReply>("DELETE", `${base(threadId, artefactId)}/share`).then(() => undefined);
+export function unshare(threadId: string, artefactId: string): Promise<ShareState> {
+  return call<ShareReply>("DELETE", `${base(threadId, artefactId)}/share`).then(shareState);
 }
 
 export interface UploadedArtefact {
