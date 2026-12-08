@@ -27,7 +27,8 @@ type artefactRig struct {
 	agent  string // agent token for the thread
 }
 
-func newArtefactRig(t *testing.T) *artefactRig {
+// newArtefactRig starts a server with artefacts on; opts adjust its Options.
+func newArtefactRig(t *testing.T, opts ...func(*Options)) *artefactRig {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "a.db"))
@@ -41,7 +42,11 @@ func newArtefactRig(t *testing.T) *artefactRig {
 	arts := artefact.New(filepath.Join(dir, "artefacts"))
 	mgr.SetArtefacts(arts)
 	signer := artefact.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
-	srv := New(Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), Artefacts: arts, ArtefactSigner: signer})
+	o := Options{Manager: mgr, Store: st, Guard: auth.New(st, true, auth.DefaultPort), Artefacts: arts, ArtefactSigner: signer}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	srv := New(o)
 	a, err := mgr.Create(context.Background(), fa.ID(), "", dir, "test-model", "default")
 	if err != nil {
 		t.Fatal(err)

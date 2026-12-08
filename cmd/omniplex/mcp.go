@@ -20,7 +20,8 @@ import (
 // server beside each thread. It gives the agent omniplex's own tools:
 // show_file, with the instructions for when to make an artefact, and the
 // tools that list and propose MCP servers, skills and sign-ins, and notify,
-// which pushes a notification to the user's devices. An agent's thread also
+// which pushes a notification to the user's devices, and share_file, which
+// publishes an artefact for anyone with the link. An agent's thread also
 // gets propose_prompt_edit, which proposes a change to the agent's own prompt.
 //
 // It is configured entirely by environment, set by the server that started
@@ -28,7 +29,10 @@ import (
 // its own thread and nowhere else, the thread's home folder, and for an
 // agent's thread the agent's id.
 
-const mcpShowTool = "show_file"
+const (
+	mcpShowTool  = "show_file"
+	mcpShareTool = "share_file"
+)
 
 // mcpToolTimeout is how long a harness waits on one of these tools. A write
 // waits on a person tapping a card, maybe on a phone, and omniplex gives up
@@ -51,7 +55,7 @@ func serverInstructions(home string, agent bool) string {
 - A request that changes how a codebase behaves (a fix, a feature, a refactor): code change.
 - In a repository, a design request can be either a new look to explore (artefact) or a change to the app's UI (code change). Judge from the request, and ask the user when it could be either.
 
-Artefacts live in ` + where + `. Use markdown for documents, HTML for anything visual or interactive, CSV for tables, SVG for diagrams. An HTML artefact opens directly in a browser: one file with inline CSS and JS, or a folder with index.html when it needs images. Write it there, then present it with mcp__omniplex__` + mcpShowTool + `. When a small HTML page is the answer itself (a chart, a table, a diagram, a small mockup), show it with inline set so it renders in the conversation above your reply instead of as a card.
+Artefacts live in ` + where + `. Use markdown for documents, HTML for anything visual or interactive, CSV for tables, SVG for diagrams. An HTML artefact opens directly in a browser: one file with inline CSS and JS, or a folder with index.html when it needs images. Write it there, then present it with mcp__omniplex__` + mcpShowTool + `. When a small HTML page is the answer itself (a chart, a table, a diagram, a small mockup), show it with inline set so it renders in the conversation above your reply instead of as a card. When the user asks for a link they can send to someone, publish the artefact with mcp__omniplex__` + mcpShareTool + `; they approve it on a card.
 
 MCP servers, skills and CLI sign-ins are Omniplex's to manage: when the user asks to add or remove one, use the omniplex tools for it (list_mcp_servers, add_mcp_server, install_skill, add_sign_in and the rest) rather than editing config or skills folders, and load the omniplex skill first.
 
@@ -80,7 +84,7 @@ Set inline for a small HTML page that is the answer itself, such as a chart or a
 
 A file the user attached is already in front of them; show it again only after you have changed it.
 
-Only the user shares. Sharing takes a snapshot for a link; your later edits reach it only when they update the link.`
+Sharing takes a snapshot for a link: the user does it from the card's Share button, or you do it with share_file when they ask. Your later edits reach the link only when it is shared again.`
 
 // agentTool is one of the tools served by omniplex's /api/agent/tools/{name}
 // route: the arguments go to it as they came, and its text comes back.
@@ -350,6 +354,15 @@ var baseTools = []agentTool{
 		required: []string{"cli", "name"},
 	},
 	{
+		name:        mcpShareTool,
+		description: "Publish an artefact on the web for anyone with the link, on any device, without signing in, when the user asks for a link to send someone. It is the same as the Share button on the artefact's card: a snapshot of the file or folder as it is now, served until 7 days after it was last shared. Sharing it again updates the same link with your later edits. A path you have not shown yet is shown first. Needs public sharing set up in Omniplex's Settings; without it the call says so. Nothing is published until the user taps the card this raises, in every permission mode, bypass included. The call waits for that tap, often minutes, and returns the link and when it expires, or that the user declined. With stop, the link is taken down at once, with no card.",
+		properties: map[string]any{
+			"path": str("Absolute path of the file or folder, inside the project, as you would pass to show_file. Relative paths resolve against the working directory."),
+			"stop": map[string]any{"type": "boolean", "description": "Take the artefact's link down instead: it stops working at once. Defaults to false."},
+		},
+		required: []string{"path"},
+	},
+	{
 		name:        promptEditTool,
 		agentOnly:   true,
 		description: "Propose a change to your own system prompt or compaction instructions. Call it only when the user asks you to remember a rule, change your job or update your prompt; never on your own initiative. With find, the one place find occurs in the current text is replaced; without it, replace is appended as a new paragraph. On approval your system prompt changes when this turn ends. When compaction instructions apply depends on your harness: some read them at each compaction, some only when they start, so your thread restarts onto them when this turn ends, and some not at all; the result says which. If the user declines, nothing is saved." + writeNote,
@@ -568,7 +581,35 @@ func callTool(ctx context.Context, base, token, name string, args json.RawMessag
 		}
 		return showFile(ctx, base, token, a.Path, a.Title, a.Note, a.Inline)
 	}
+	if name == mcpShareTool {
+		var err error
+		if args, err = absolutePathArg(args); err != nil {
+			return "", err
+		}
+	}
 	return agentCall(ctx, base, token, name, args)
+}
+
+// absolutePathArg resolves a relative path argument against this process's
+// working directory, which is the agent's: omniplex cannot know it.
+func absolutePathArg(args json.RawMessage) (json.RawMessage, error) {
+	if len(args) == 0 || string(args) == "null" {
+		return args, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(args, &m); err != nil {
+		return nil, fmt.Errorf("arguments: %w", err)
+	}
+	p, ok := m["path"].(string)
+	if !ok || p == "" || filepath.IsAbs(p) {
+		return args, nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return nil, err
+	}
+	m["path"] = abs
+	return json.Marshal(m)
 }
 
 // agentCall forwards a tool's arguments to omniplex and returns its text.

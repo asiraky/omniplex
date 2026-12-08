@@ -38,6 +38,7 @@ import (
 	"github.com/asiraky/omniplex/internal/overlay"
 	"github.com/asiraky/omniplex/internal/procgroup"
 	"github.com/asiraky/omniplex/internal/provider"
+	"github.com/asiraky/omniplex/internal/publicshare"
 	"github.com/asiraky/omniplex/internal/push"
 	"github.com/asiraky/omniplex/internal/server"
 	"github.com/asiraky/omniplex/internal/skills"
@@ -284,23 +285,27 @@ func main() {
 	access := endpoints.NewBuilder(plan, plan.Port)
 
 	srv := server.New(server.Options{
-		Manager:        mgr,
-		Store:          st,
-		Guard:          guard,
-		Endpoints:      access,
-		WebFS:          webFS,
-		DevViteURL:     devViteURL,
-		Attachments:    attachments,
-		Artefacts:      artefacts,
-		ArtefactSigner: signer,
-		Commit:         buildCommit(),
-		Version:        version,
-		Connections:    conns,
-		ClaudeBundled:  claudeBundled,
-		Speech:         speech,
-		Push:           pushSvc,
-		BoxDir:         filepath.Dir(*dbPath),
-		Logf:           logf,
+		Manager:           mgr,
+		Store:             st,
+		Guard:             guard,
+		Endpoints:         access,
+		WebFS:             webFS,
+		DevViteURL:        devViteURL,
+		Attachments:       attachments,
+		Artefacts:         artefacts,
+		ArtefactSigner:    signer,
+		PublicShareConfig: filepath.Join(filepath.Dir(*dbPath), "public-share.json"),
+		// OMNIPLEX_CLOUDFLARE_API points Connect at a fake Cloudflare API in
+		// development; unset is the real one.
+		Cloudflare:    publicshare.Cloudflare{API: os.Getenv("OMNIPLEX_CLOUDFLARE_API")},
+		Commit:        buildCommit(),
+		Version:       version,
+		Connections:   conns,
+		ClaudeBundled: claudeBundled,
+		Speech:        speech,
+		Push:          pushSvc,
+		BoxDir:        filepath.Dir(*dbPath),
+		Logf:          logf,
 		// Nothing is cross-origin any more: the browser talks to this server
 		// and this server talks to Vite, so the upgrade check can stay on.
 		AllowAnyOrigin: false,

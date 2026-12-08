@@ -14,6 +14,7 @@
 package artefact
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -241,6 +242,18 @@ type Share struct {
 	Entry     string `json:"entry"`
 	SharedAt  int64  `json:"sharedAt"`
 	ExpiresAt int64  `json:"expiresAt"`
+	// Public is where the snapshot is also published for anyone with the
+	// link, off the tailnet. Nil when it is only on the tailnet.
+	Public *Public `json:"public,omitempty"`
+}
+
+// Public is a share's copy on a public share host.
+type Public struct {
+	// ID is the link's only secret, and stays the same across updates.
+	ID string `json:"id"`
+	// Rev is the revision the host serves; each update uploads the next.
+	Rev int    `json:"rev"`
+	URL string `json:"url"`
 }
 
 // Expired reports whether the share has run out.
@@ -250,6 +263,21 @@ func (s Share) Expired(now time.Time) bool { return now.UnixMilli() > s.ExpiresA
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	// removePublic deletes a share's public copy. Nil when public sharing
+	// is not wired up.
+	removePublic func(ctx context.Context, p Public) error
+}
+
+// purgeRemoveTimeout bounds each public delete when a thread is purged, so a
+// host that hangs cannot hold up deleting the thread.
+const purgeRemoveTimeout = 15 * time.Second
+
+// SetPublicRemover gives the store what deletes a public copy, so purging a
+// thread kills its public links too and not only the local snapshots.
+func (s *Store) SetPublicRemover(fn func(ctx context.Context, p Public) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.removePublic = fn
 }
 
 func New(dir string) *Store {
@@ -312,6 +340,11 @@ func (s *Store) Snapshot(thread, id, src string, now time.Time) (Share, error) {
 		nonce = newNonce()
 	}
 	sh := Share{Nonce: nonce, Entry: info.Entry, SharedAt: now.UnixMilli(), ExpiresAt: now.Add(ShareTTL).UnixMilli()}
+	if err == nil {
+		// An update keeps the public link; publishing it again is the
+		// caller's to do.
+		sh.Public = prev.Public
+	}
 
 	// Swap the new copy in with renames, so a reader mid-page sees the old
 	// files or the new ones and never a mix.
@@ -387,6 +420,96 @@ func (s *Store) readShare(dir string) (Share, error) {
 	return sh, nil
 }
 
+// SetPublic records where the share for (thread, id) is published, or that
+// it is not (p nil). nonce is the share it was published from: when the share
+// was stopped or replaced meanwhile, nothing is written and the result is
+// ErrNotFound.
+func (s *Store) SetPublic(thread, id, nonce string, p *Public) (Share, error) {
+	dir, err := s.shareDir(thread, id)
+	if err != nil {
+		return Share{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.readShare(dir)
+	if err != nil || sh.Nonce != nonce {
+		return Share{}, ErrNotFound
+	}
+	sh.Public = p
+	b, _ := json.Marshal(sh)
+	if err := writeAtomic(filepath.Join(dir, "share.json"), b); err != nil {
+		return Share{}, err
+	}
+	return sh, nil
+}
+
+// ForgetPublic drops the public record from every share, for when the host
+// they were published to has been deleted. Their links are already dead, and
+// a host set up again at the same URL must not show them as public. Each
+// share keeps its tailnet link.
+func (s *Store) ForgetPublic() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var first error
+	for _, root := range []string{s.dir, filepath.Join(ephemeral.Dir(), "artefacts")} {
+		dirs, _ := filepath.Glob(filepath.Join(root, "*", "*"))
+		for _, dir := range dirs {
+			sh, err := s.readShare(dir)
+			if err != nil || sh.Public == nil {
+				continue
+			}
+			sh.Public = nil
+			b, _ := json.Marshal(sh)
+			if err := writeAtomic(filepath.Join(dir, "share.json"), b); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+// SharedFile is one file of a share's snapshot.
+type SharedFile struct {
+	Path string // slash-separated, relative to the share
+	Size int64
+	Abs  string
+}
+
+// SharedFiles lists the files of the share's snapshot, sorted by path.
+func (s *Store) SharedFiles(thread, id string) ([]SharedFile, error) {
+	dir, err := s.shareDir(thread, id)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(dir, "files")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := os.Stat(root); err != nil {
+		return nil, ErrNotFound
+	}
+	var out []SharedFile
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		out = append(out, SharedFile{Path: filepath.ToSlash(rel), Size: info.Size(), Abs: p})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
 // Unshare deletes the share. Its link stops working at once.
 func (s *Store) Unshare(thread, id string) error {
 	dir, err := s.shareDir(thread, id)
@@ -407,13 +530,39 @@ func (s *Store) OpenShared(thread, id, rel string) (string, error) {
 	return Resolve(filepath.Join(dir, "files"), true, rel)
 }
 
-// PurgeThread deletes every share a thread made. The artefacts themselves
-// are the project's files and are left alone.
+// PurgeThread deletes every share a thread made, public copies included.
+// The artefacts themselves are the project's files and are left alone.
+//
+// A public copy is deleted best effort: a host that is down must not keep a
+// thread from being deleted, and its link still dies at its expiry.
 func (s *Store) PurgeThread(thread string) error {
 	if !safeID.MatchString(thread) {
 		return ErrBadPath
 	}
-	return os.RemoveAll(s.threadDir(thread))
+	dir := s.threadDir(thread)
+	s.mu.Lock()
+	remove := s.removePublic
+	var public []Public
+	if remove != nil {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if !e.IsDir() || !safeID.MatchString(e.Name()) {
+				continue
+			}
+			if sh, err := s.readShare(filepath.Join(dir, e.Name())); err == nil && sh.Public != nil {
+				public = append(public, *sh.Public)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, p := range public {
+		ctx, cancel := context.WithTimeout(context.Background(), purgeRemoveTimeout)
+		remove(ctx, p)
+		cancel()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return os.RemoveAll(dir)
 }
 
 func newNonce() string {

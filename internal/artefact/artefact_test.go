@@ -1,6 +1,7 @@
 package artefact
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -158,6 +159,113 @@ func readShared(t *testing.T, s *Store, rel string) string {
 	}
 	b, _ := os.ReadFile(p)
 	return string(b)
+}
+
+func TestPublicSurvivesUpdatesButNotAStoppedShare(t *testing.T) {
+	s := New(t.TempDir())
+	src := filepath.Join(t.TempDir(), "proto")
+	tree(t, src, map[string]string{"index.html": "one", "img/a.png": "png!"})
+	now := time.UnixMilli(1_000_000)
+	first, err := s.Snapshot("s", "a", src, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := &Public{ID: "id", Rev: 1, URL: "https://h/id/"}
+	if _, err := s.SetPublic("s", "a", first.Nonce, pub); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Snapshot("s", "a", src, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Public == nil || *second.Public != *pub {
+		t.Fatalf("update dropped the public copy: %+v", second.Public)
+	}
+
+	files, err := s.SharedFiles("s", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || files[0].Path != "img/a.png" || files[0].Size != 4 || files[1].Path != "index.html" {
+		t.Fatalf("files = %+v", files)
+	}
+	if b, _ := os.ReadFile(files[0].Abs); string(b) != "png!" {
+		t.Fatalf("abs path read %q", b)
+	}
+
+	// A publish that finishes after the share was stopped and made again
+	// must not mark the new share public.
+	s.Unshare("s", "a")
+	third, _ := s.Snapshot("s", "a", src, now)
+	if third.Public != nil {
+		t.Fatalf("a new share inherited a stopped one's public copy: %+v", third.Public)
+	}
+	if _, err := s.SetPublic("s", "a", first.Nonce, pub); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale publish recorded: %v", err)
+	}
+	if sh, _ := s.Share("s", "a"); sh.Public != nil {
+		t.Fatalf("share = %+v", sh)
+	}
+	if _, err := s.SharedFiles("s", "b"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("files of no share: %v", err)
+	}
+}
+
+func TestPurgeThreadRemovesPublicCopiesBestEffort(t *testing.T) {
+	s := New(t.TempDir())
+	src := filepath.Join(t.TempDir(), "r.md")
+	os.WriteFile(src, []byte("x"), 0o644)
+	for _, id := range []string{"a", "b", "c"} {
+		sh, err := s.Snapshot("s", id, src, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id != "b" {
+			s.SetPublic("s", id, sh.Nonce, &Public{ID: "pub-" + id, Rev: 1})
+		}
+	}
+	var removed []string
+	s.SetPublicRemover(func(ctx context.Context, p Public) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("remove has no deadline")
+		}
+		removed = append(removed, p.ID)
+		return errors.New("host down")
+	})
+	if err := s.PurgeThread("s"); err != nil {
+		t.Fatalf("a failed remote delete stopped the purge: %v", err)
+	}
+	if strings.Join(removed, ",") != "pub-a,pub-c" {
+		t.Fatalf("removed %v", removed)
+	}
+	if _, err := s.Share("s", "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("local share survived the purge: %v", err)
+	}
+}
+
+func TestForgetPublicKeepsEveryShareButItsPublicRecord(t *testing.T) {
+	s := New(t.TempDir())
+	src := filepath.Join(t.TempDir(), "r.md")
+	os.WriteFile(src, []byte("x"), 0o644)
+	for _, thread := range []string{"s", "t"} {
+		sh, err := s.Snapshot(thread, "a", src, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetPublic(thread, "a", sh.Nonce, &Public{ID: "pub-" + thread, Rev: 1})
+	}
+	if _, err := s.Snapshot("s", "b", src, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetPublic(); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range [][2]string{{"s", "a"}, {"t", "a"}, {"s", "b"}} {
+		sh, err := s.Share(k[0], k[1])
+		if err != nil || sh.Public != nil {
+			t.Fatalf("%v: %+v %v", k, sh, err)
+		}
+	}
 }
 
 func TestShareRefusesBadIDs(t *testing.T) {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/asiraky/omniplex/internal/artefact"
 	"github.com/asiraky/omniplex/internal/mcp"
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/skills"
 	"github.com/asiraky/omniplex/internal/store"
 	"github.com/asiraky/omniplex/internal/thread"
@@ -139,6 +140,8 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 		card, text, err = s.propose(ctx, t, name, body)
 	case "propose_prompt_edit":
 		card, text, err = s.propose(ctx, t, cardPromptEdit, body)
+	case cardShareFile:
+		card, text, err = s.shareFile(ctx, t, body)
 	default:
 		writeError(w, http.StatusNotFound, "no tool named "+name)
 		return
@@ -190,6 +193,9 @@ func (s *Server) raiseAndWait(ctx context.Context, c *heldCard, prompt string) (
 	case <-ctx.Done():
 		return "", true, nil
 	case <-timer.C:
+		if c.kind == cardShareFile {
+			return "The card is still waiting for the user. It stays answerable; once they approve it, the link is on the artefact's Share button. Do not call share_file again.", false, nil
+		}
 		return "The card is still waiting for the user. It stays answerable; when they answer, the result shows in the matching list_ tool. Do not propose it again.", false, nil
 	}
 }
@@ -917,6 +923,125 @@ func (s *Server) harnessList(only []skills.Harness) []cardHarness {
 		}
 	}
 	return out
+}
+
+// --- sharing ---
+
+// notConnectedText is share_file's refusal when public sharing is not set up.
+const notConnectedText = "Public sharing is not set up, so Omniplex cannot publish this for anyone with the link. The user can connect Cloudflare in Settings → Public sharing. Until then they can share it from the Share button on the artefact's card, but that link opens only on devices on their tailnet."
+
+// shareFile publishes an artefact for anyone with the link, through the same
+// path as the Share button, once the user approves the card it raises. A
+// path the thread has not shown is shown first, as show_file would, so the
+// user can open what they are asked to publish. With stop it takes the link
+// down without a card: that only ever narrows what is out there.
+func (s *Server) shareFile(ctx context.Context, t toolThread, body []byte) (*heldCard, string, error) {
+	if s.artefacts == nil {
+		return nil, "", &toolError{code: http.StatusNotImplemented, msg: "this server does not have artefacts"}
+	}
+	var a struct {
+		Path string `json:"path"`
+		Stop bool   `json:"stop"`
+	}
+	if err := decodeArgs(body, &a); err != nil {
+		return nil, "", err
+	}
+	if !filepath.IsAbs(a.Path) {
+		return nil, "", badArgs("path must be absolute")
+	}
+	actor, err := s.mgr.View(ctx, t.id)
+	if err != nil {
+		return nil, "", &toolError{code: http.StatusNotFound, msg: "no such thread"}
+	}
+	if a.Stop {
+		text, err := s.stopShareTool(ctx, actor, t, a.Path)
+		return nil, text, err
+	}
+	if s.sharePublisher() == nil {
+		return nil, "", &toolError{code: http.StatusConflict, msg: notConnectedText}
+	}
+	// The same rules as show_file.
+	home, roots, err := s.mgr.ArtefactRoots(ctx, t.id)
+	if err != nil {
+		return nil, "", err
+	}
+	p, err := filepath.EvalSymlinks(filepath.Clean(a.Path))
+	if err != nil {
+		return nil, "", &toolError{code: http.StatusNotFound, msg: "no such file: " + a.Path}
+	}
+	if !insideAny(roots, p) {
+		return nil, "", &toolError{code: http.StatusForbidden, msg: "that is outside this project. Move it into " + home + " and share it from there."}
+	}
+	info, err := artefact.Describe(p)
+	if err != nil {
+		return nil, "", artefactToolError(err)
+	}
+	state, err := actor.State(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	shown, ok := state.ArtefactByPath(p)
+	if !ok {
+		payload, err := actor.ShowArtefact(ctx, thread.Show{Path: p, Info: info, Source: proto.ArtefactFromAgent})
+		if err != nil {
+			return nil, "", artefactToolError(err)
+		}
+		shown = artefactFromPayload(payload)
+	}
+	updates := false
+	if sh, err := s.artefacts.Share(t.id, shown.ID); err == nil && !sh.Expired(time.Now()) && onHost(s.sharePublisher(), sh.Public) {
+		updates = true
+	}
+	c := newHeldCard(t, cardShareFile)
+	c.artefactID, c.artefactName = shown.ID, shown.Name
+	card := cardJSON{Kind: cardShareFile, ProjectID: t.projectID, ProjectName: t.projectName, Share: &cardShare{
+		ArtefactID: shown.ID, Name: shown.Name, Path: p, Dir: info.Dir, Entry: info.Entry, Files: info.Files, Size: info.Size, Updates: updates,
+	}}
+	if c.card, err = json.Marshal(card); err != nil {
+		return nil, "", err
+	}
+	if updates {
+		return c, "Update the public link to " + shown.Name, nil
+	}
+	return c, "Share " + shown.Name + " publicly", nil
+}
+
+// stopShareTool takes down the link of an artefact this thread shared. The
+// path only finds one of this thread's own artefacts, so it is not held to
+// the project's folders, and a file deleted since still finds its share.
+func (s *Server) stopShareTool(ctx context.Context, actor *thread.Actor, t toolThread, raw string) (string, error) {
+	p := filepath.Clean(raw)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	state, err := actor.State(ctx)
+	if err != nil {
+		return "", err
+	}
+	shown, ok := state.ArtefactByPath(p)
+	if !ok {
+		return "", &toolError{code: http.StatusNotFound, msg: "this thread has not shown " + raw + ", so it has no link to stop"}
+	}
+	if _, err := s.artefacts.Share(t.id, shown.ID); err != nil {
+		return "", &toolError{code: http.StatusNotFound, msg: shown.Name + " is not shared, so there is no link to stop"}
+	}
+	if err := s.stopShare(ctx, t.id, shown.ID); err != nil {
+		return "", &toolError{code: http.StatusBadGateway, msg: "could not stop sharing " + shown.Name + ": " + err.Error()}
+	}
+	return "Stopped sharing " + shown.Name + ". Its link is dead: anyone who opens it now gets a page saying it has expired or is not valid.", nil
+}
+
+// artefactToolError is an artefact error as the agent gets it.
+func artefactToolError(err error) error {
+	switch {
+	case errors.Is(err, artefact.ErrTooLarge):
+		return &toolError{code: http.StatusRequestEntityTooLarge, msg: "too large: at most 200 MB and 2000 files"}
+	case errors.Is(err, artefact.ErrEmpty), errors.Is(err, artefact.ErrBadPath):
+		return badArgs("%v", err)
+	case errors.Is(err, artefact.ErrNotFound), errors.Is(err, thread.ErrNoArtefact):
+		return &toolError{code: http.StatusNotFound, msg: err.Error()}
+	}
+	return err
 }
 
 // --- keeping values out of the log ---

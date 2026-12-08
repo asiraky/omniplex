@@ -28,6 +28,7 @@ import (
 	"github.com/asiraky/omniplex/internal/mcp"
 	"github.com/asiraky/omniplex/internal/overlay"
 	"github.com/asiraky/omniplex/internal/projection"
+	"github.com/asiraky/omniplex/internal/publicshare"
 	"github.com/asiraky/omniplex/internal/push"
 	"github.com/asiraky/omniplex/internal/setup"
 	"github.com/asiraky/omniplex/internal/skills"
@@ -66,6 +67,18 @@ type Server struct {
 	// open them outside the device gate. Both nil turns artefacts off.
 	artefacts *artefact.Store
 	signer    *artefact.Signer
+	// shareConfig is where the public share host's config is kept; empty
+	// turns public sharing off. sharePub, under shareMu, is the connected
+	// host, nil when there is none. shareLocks serialise publishing and
+	// stopping each share.
+	shareConfig string
+	cloudflare  publicshare.Cloudflare
+	shareMu     sync.Mutex
+	sharePub    *publicshare.Client
+	shareLocks  keyLocks
+	// shareHTTP is what talks to the share host; nil is the default
+	// client. A test routes it to a fake host.
+	shareHTTP *http.Client
 	// conns is the user's MCP servers and sign-ins. Nil turns those
 	// commands and the OAuth callback off.
 	conns *mcp.Connections
@@ -136,6 +149,11 @@ type Options struct {
 	// Artefacts and ArtefactSigner turn on thread artefacts.
 	Artefacts      *artefact.Store
 	ArtefactSigner *artefact.Signer
+	// PublicShareConfig is the file the public share host's config is kept
+	// in. Empty turns public sharing off: shares stay on the tailnet.
+	PublicShareConfig string
+	// Cloudflare sets a share host up; the zero value is the real API.
+	Cloudflare publicshare.Cloudflare
 	// Commit is the git revision this binary was built from. It is what makes
 	// a deploy verifiable: without it "the server restarted" and "the server
 	// restarted running the new binary" look identical from outside.
@@ -188,6 +206,7 @@ func New(o Options) *Server {
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
 	}
+	s.initPublicSharing(o)
 	s.orch = newOrchestrator(s)
 	if s.mgr != nil {
 		s.mgr.SetCardLive(s.cards.live)
@@ -590,6 +609,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeTTS(mux)
 	s.routeDictation(mux)
 	s.routePush(mux)
+	s.routePublicSharing(mux)
 
 	mux.HandleFunc("/ws", s.serveWS)
 
