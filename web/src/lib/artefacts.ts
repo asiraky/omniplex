@@ -87,9 +87,21 @@ export interface ExpiringUrl {
   expiresAt: number;
 }
 
+/** A request the server refused, with its status so a caller can tell one
+    refusal from another. */
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "HttpError";
+  }
+}
+
 async function call<T>(method: string, url: string): Promise<T> {
   const res = await fetch(url, { method });
-  if (!res.ok) throw new Error((await errorText(res)) || `request failed (${res.status})`);
+  if (!res.ok) throw new HttpError((await errorText(res)) || `request failed (${res.status})`, res.status);
   return (await res.json()) as T;
 }
 
@@ -134,9 +146,14 @@ export function getShare(threadId: string, artefactId: string): Promise<ShareSta
 
 /** Shares the artefact as it is now. When it is already shared, the link stays
     the same and starts showing the files as they are now; with Public sharing
-    connected, a tailnet link becomes a public one. */
-export function share(threadId: string, artefactId: string): Promise<ShareState> {
-  return call<ShareReply>("POST", `${base(threadId, artefactId)}/share`).then(shareState);
+    connected, a tailnet link becomes a public one.
+
+    `expectPublic` is what the user was shown: a public link or a tailnet one.
+    If Public sharing has been connected or disconnected since, the server
+    answers 409 and does nothing, rather than publish a file the button said
+    would stay on the tailnet. */
+export function share(threadId: string, artefactId: string, expectPublic: boolean): Promise<ShareState> {
+  return call<ShareReply>("POST", `${base(threadId, artefactId)}/share?public=${expectPublic ? 1 : 0}`).then(shareState);
 }
 
 /** Stops sharing: the link stops working, and sharing again makes a new one. */

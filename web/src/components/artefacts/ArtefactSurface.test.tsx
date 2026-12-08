@@ -206,37 +206,46 @@ describe("sharing", () => {
 
   /** The share route as the server answers it: a tailnet link, or with
       Public sharing connected a public one, which Update link makes of a
-      tailnet link too. */
+      tailnet link too. A POST that expects the other kind than the server
+      would make is refused with a 409, as the server does. */
   function shareServer(a: Artefact, { connected = false } = {}) {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const calls: string[] = [];
+    // The ?public= of each POST: what the popover said it would make.
+    const posted: string[] = [];
     let link: Link | null = null;
     let n = 0;
     let fail: { status: number; error: string } | null = null;
-    serve({
-      [raw(a)]: "x",
-      [`/api/threads/s1/artefacts/${a.id}/share`]: (_url, init) => {
-        const method = init?.method ?? "GET";
-        calls.push(method);
-        if (fail) return new Response(JSON.stringify({ error: fail.error }), { status: fail.status });
-        if (method === "POST") {
-          const keep = link && link.public === connected ? link.url : null;
-          link = {
-            url: keep ?? (connected ? `https://pub.example/${++n}/` : `https://h/s/${++n}`),
-            sharedAt: Date.now(),
-            expiresAt: Date.now() + 7 * 86_400_000,
-            public: connected,
-          };
+    const path = `/api/threads/s1/artefacts/${a.id}/share`;
+    const route: Route = (url, init) => {
+      const method = init?.method ?? "GET";
+      calls.push(method);
+      if (fail) return new Response(JSON.stringify({ error: fail.error }), { status: fail.status });
+      if (method === "POST") {
+        const expect = new URL(url, "http://x").searchParams.get("public") ?? "";
+        posted.push(expect);
+        if (expect !== (connected ? "1" : "0")) {
+          return new Response(JSON.stringify({ error: "Public sharing changed; check the link and try again." }), { status: 409 });
         }
-        if (method === "DELETE") link = null;
-        return new Response(JSON.stringify({ share: link, publicSharing: connected }));
-      },
-    });
+        const keep = link && link.public === connected ? link.url : null;
+        link = {
+          url: keep ?? (connected ? `https://pub.example/${++n}/` : `https://h/s/${++n}`),
+          sharedAt: Date.now(),
+          expiresAt: Date.now() + 7 * 86_400_000,
+          public: connected,
+        };
+      }
+      if (method === "DELETE") link = null;
+      return new Response(JSON.stringify({ share: link, publicSharing: connected }));
+    };
+    serve({ [raw(a)]: "x", [path]: route, [`${path}?public=0`]: route, [`${path}?public=1`]: route });
     return {
       writeText,
       calls,
+      posted,
       setLink: (l: Link | null) => (link = l),
+      setConnected: (c: boolean) => (connected = c),
       failWith: (f: typeof fail) => (fail = f),
     };
   }
@@ -246,7 +255,7 @@ describe("sharing", () => {
 
   it("shares nothing until asked, then copies, updates and stops the link", async () => {
     const a = artefact("r.txt", "text/plain");
-    const { writeText, calls } = shareServer(a);
+    const { writeText, calls, posted } = shareServer(a);
     mount(a);
     openPopover();
 
@@ -263,6 +272,7 @@ describe("sharing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
     expect(await screen.findByRole("button", { name: "Create link" })).toBeTruthy();
     expect(calls).toEqual(["GET", "POST", "POST", "DELETE"]);
+    expect(posted).toEqual(["0", "0"]);
   });
 
   it("says a link opens only on the tailnet while Public sharing is not connected, and points at it", async () => {
@@ -316,7 +326,7 @@ describe("sharing", () => {
 
   it("makes a tailnet link public once connected, with Make public as the thing to do", async () => {
     const a = artefact("r.txt", "text/plain");
-    const { setLink, calls } = shareServer(a, { connected: true });
+    const { setLink, calls, posted } = shareServer(a, { connected: true });
     setLink({ url: "https://h/s/old", sharedAt: Date.now(), expiresAt: Date.now() + 86_400_000, public: false });
     mount(a);
     openPopover();
@@ -332,6 +342,33 @@ describe("sharing", () => {
     expect(screen.getByText(/Anyone with the link can open it/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Update link" })).toBeTruthy();
     expect(calls).toEqual(["GET", "POST"]);
+    expect(posted).toEqual(["1"]);
+  });
+
+  it("refuses to make a different kind of link than it showed, and asks again", async () => {
+    const a = artefact("r.txt", "text/plain");
+    const { calls, posted, setConnected } = shareServer(a);
+    mount(a);
+    openPopover();
+    const create = await screen.findByRole("button", { name: "Create link" });
+    expect(screen.getByText(/Settings → Public sharing/)).toBeTruthy();
+
+    // Connected in another tab after the popover asked.
+    setConnected(true);
+    await act(async () => {
+      fireEvent.click(create);
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe("Public sharing changed; check the link and try again.");
+    await waitFor(() => expect(screen.queryByText(/Settings → Public sharing/)).toBeNull());
+    expect(screen.queryByRole("textbox", { name: "Share link" })).toBeNull();
+
+    // Now the button says public, and making it goes through.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    });
+    expect(await linkValue()).toBe("https://pub.example/1/");
+    expect(calls).toEqual(["GET", "POST", "GET", "POST"]);
+    expect(posted).toEqual(["0", "1"]);
   });
 
   it("shows the server's reason when sharing fails, and keeps the button", async () => {

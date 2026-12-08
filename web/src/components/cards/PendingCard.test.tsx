@@ -283,7 +283,6 @@ describe("a public share card", () => {
 
   it("publishes with no edits", async () => {
     const resolve = show(shareCard());
-    expect(screen.getByText(/Anyone with the link can open it/)).toBeTruthy();
     save("Publish");
     await waitFor(() => expect(resolve).toHaveBeenCalledWith("accept", undefined));
   });

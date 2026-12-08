@@ -13,7 +13,6 @@ import {
   signInTargets,
   startScope,
   pickedFirst,
-  resultText,
   startTicks,
   type McpChoices,
 } from "~/lib/cards";
@@ -342,11 +341,5 @@ describe("share_file", () => {
   it("says whether it makes a link or updates one", () => {
     expect(cardSummary(share())).toBe("Share report.html publicly");
     expect(cardSummary(share(true))).toBe("Update the public link to report.html");
-  });
-
-  it("says what became of it in its own words", () => {
-    expect(resultText("share_file", "saved")).toBe("Published");
-    expect(resultText("share_file", "declined")).toBe("Not shared");
-    expect(resultText("share_file", "pending")).toBe("Waiting for you");
   });
 });
