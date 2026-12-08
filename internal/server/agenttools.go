@@ -1039,15 +1039,11 @@ func (s *Server) stopShareTool(ctx context.Context, actor *thread.Actor, t toolT
 
 // artefactToolError is an artefact error as the agent gets it.
 func artefactToolError(err error) error {
-	switch {
-	case errors.Is(err, artefact.ErrTooLarge):
-		return &toolError{code: http.StatusRequestEntityTooLarge, msg: "too large: at most 200 MB and 2000 files"}
-	case errors.Is(err, artefact.ErrEmpty), errors.Is(err, artefact.ErrBadPath):
-		return badArgs("%v", err)
-	case errors.Is(err, artefact.ErrNotFound), errors.Is(err, thread.ErrNoArtefact):
-		return &toolError{code: http.StatusNotFound, msg: err.Error()}
+	code, msg := artefactErrStatus(err)
+	if code == http.StatusInternalServerError {
+		return err
 	}
-	return err
+	return &toolError{code: code, msg: msg}
 }
 
 // --- keeping values out of the log ---

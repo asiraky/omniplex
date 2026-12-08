@@ -68,25 +68,27 @@ func (s *Server) artefactsOff(w http.ResponseWriter) bool {
 	return false
 }
 
-func writeArtefactError(w http.ResponseWriter, err error) {
+// artefactErrStatus is the status and message an artefact error answers
+// with, on the API and to the agent alike.
+func artefactErrStatus(err error) (int, string) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge), errors.Is(err, artefact.ErrTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "too large: at most 200 MB and 2000 files")
+		return http.StatusRequestEntityTooLarge, "too large: at most 200 MB and 2000 files"
 	case errors.Is(err, artefact.ErrEmpty), errors.Is(err, artefact.ErrBadPath):
-		writeError(w, http.StatusBadRequest, err.Error())
+		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, artefact.ErrNotFound), errors.Is(err, thread.ErrNoArtefact):
-		writeError(w, http.StatusNotFound, err.Error())
-	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		return http.StatusNotFound, err.Error()
 	}
+	return http.StatusInternalServerError, err.Error()
 }
 
-// threadArtefact finds an artefact a thread has shown.
-func (s *Server) threadArtefact(r *http.Request, threadID, id string) (projection.Artefact, error) {
-	return s.artefactOf(r.Context(), threadID, id)
+func writeArtefactError(w http.ResponseWriter, err error) {
+	code, msg := artefactErrStatus(err)
+	writeError(w, code, msg)
 }
 
+// artefactOf finds an artefact a thread has shown.
 func (s *Server) artefactOf(ctx context.Context, threadID, id string) (projection.Artefact, error) {
 	actor, err := s.mgr.View(ctx, threadID)
 	if err != nil {
@@ -144,7 +146,7 @@ func (s *Server) handleUploadArtefact(w http.ResponseWriter, r *http.Request) {
 // device gate, so an <img>, <audio> or fetch gets it with the cookie and
 // nothing else.
 func (s *Server) handleRawArtefact(w http.ResponseWriter, r *http.Request) {
-	a, err := s.threadArtefact(r, r.PathValue("id"), r.PathValue("aid"))
+	a, err := s.artefactOf(r.Context(), r.PathValue("id"), r.PathValue("aid"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -166,7 +168,7 @@ func (s *Server) handlePreviewArtefact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	threadID, id := r.PathValue("id"), r.PathValue("aid")
-	a, err := s.threadArtefact(r, threadID, id)
+	a, err := s.artefactOf(r.Context(), threadID, id)
 	if err != nil {
 		writeArtefactError(w, err)
 		return
@@ -445,7 +447,7 @@ func (s *Server) handlePreviewToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, deadLink, http.StatusNotFound)
 		return
 	}
-	a, err := s.threadArtefact(r, c.Thread, c.Artefact)
+	a, err := s.artefactOf(r.Context(), c.Thread, c.Artefact)
 	if err != nil {
 		http.NotFound(w, r)
 		return

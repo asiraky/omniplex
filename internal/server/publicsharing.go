@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -43,10 +42,6 @@ var (
 )
 
 const hostNotAnswering = "Connected, but the share host isn't answering yet. New links may take a minute to start working; use Test to check."
-
-// hostname is a domain the user may put the host on: plain labels, at least
-// two of them.
-var hostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
 func (s *Server) routePublicSharing(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/public-sharing", s.handlePublicSharing)
@@ -148,7 +143,10 @@ func (s *Server) handleConnectPublicSharing(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "paste a Cloudflare API token")
 		return
 	}
-	domain, ok := cleanDomain(in.Domain)
+	domain, ok := strings.TrimSpace(in.Domain), true
+	if domain != "" {
+		domain, ok = publicshare.NormaliseDomain(domain)
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "the domain should be a hostname, like share.example.com")
 		return
@@ -171,18 +169,6 @@ func (s *Server) handleConnectPublicSharing(w http.ResponseWriter, r *http.Reque
 		out["warning"] = hostNotAnswering
 	}
 	writeJSON(w, out)
-}
-
-// cleanDomain takes what the user typed in the domain box: empty, or a
-// hostname, forgiving a scheme and a trailing slash.
-func cleanDomain(d string) (string, bool) {
-	d = strings.ToLower(strings.TrimSpace(d))
-	d = strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://")
-	d = strings.TrimSuffix(d, "/")
-	if d == "" {
-		return "", true
-	}
-	return d, hostname.MatchString(d)
 }
 
 // waitForHost pings a host just set up until it answers or connectPingWait

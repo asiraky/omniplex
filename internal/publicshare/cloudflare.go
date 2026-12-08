@@ -87,7 +87,7 @@ func (cf Cloudflare) Connect(ctx context.Context, token, domain string) (Config,
 		return Config{}, errors.New("paste a Cloudflare API token")
 	}
 	if domain != "" {
-		d, ok := normaliseDomain(domain)
+		d, ok := NormaliseDomain(domain)
 		if !ok {
 			return Config{}, fmt.Errorf("%q is not a domain name", domain)
 		}
@@ -442,7 +442,7 @@ func workerUpload(secret string) (*apiReq, error) {
 // normaliseDomain turns what a user might type for a domain ("Share.Example.com",
 // "https://share.example.com/") into a bare hostname. ok is false when what
 // is left is not one.
-func normaliseDomain(s string) (string, bool) {
+func NormaliseDomain(s string) (string, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	for _, scheme := range []string{"https://", "http://"} {
 		s = strings.TrimPrefix(s, scheme)
