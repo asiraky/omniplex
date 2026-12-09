@@ -2025,14 +2025,15 @@ func (o *orchestrator) wakeDueLocked(id string) bool {
 }
 
 // owedSince is the turn a delegated thread's result, still to reach its
-// parent, is owed from; 0, the whole thread, when nothing is owed.
+// parent, is owed from; -1, its latest request (projection.HoldResult),
+// when nothing is owed.
 func (o *orchestrator) owedSince(child string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if w, ok := o.owed[child]; ok && !o.abandoned[child] {
 		return w.since
 	}
-	return 0
+	return -1
 }
 
 // owedAt is when a delegated thread's result, still to reach its parent,

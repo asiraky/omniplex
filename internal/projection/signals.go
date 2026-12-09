@@ -197,6 +197,21 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 	return until > 0, until
 }
 
+// lastAsked is the index of the latest turn someone asked for: a person, a
+// parent or a schedule. A turn the harness or Omniplex started to carry on
+// (a background task's result, a wakeup, a recovery, a child's news) is
+// still the request before it. 0 when every turn carried on.
+func lastAsked(turns []Turn) int {
+	for i := len(turns) - 1; i >= 0; i-- {
+		switch turns[i].Origin {
+		case proto.OriginWakeup, proto.OriginTask, proto.OriginChildResult, proto.OriginRecovery:
+		default:
+			return i
+		}
+	}
+	return 0
+}
+
 // holds reports a kind of job that holds a request's done or a delegated
 // thread's result: one the agent set going and may come back to.
 func holds(kind string) bool {
@@ -218,7 +233,9 @@ type ResultHold struct {
 func (h ResultHold) Held() bool { return h.Until > 0 }
 
 // HoldResult reports what holds a thread's result, owed from turn since on,
-// after its latest turn ended. A shell, monitor or subagent started since
+// after its latest turn ended. A since below 0 is the latest request: the
+// last turn someone asked for, with the turns the thread went on with by
+// itself after it. A shell, monitor or subagent started since
 // that turn and still running holds it until ShellHold after the latest turn
 // ended: each turn that ends with tasks still out starts the bound again,
 // and one that ends with none lets the result go. One that finished after
@@ -231,7 +248,10 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 	if n == 0 || !s.Turns[n-1].Done {
 		return ResultHold{}
 	}
-	from := s.Turns[min(max(since, 0), n-1)].StartedAt
+	if since < 0 {
+		since = lastAsked(s.Turns)
+	}
+	from := s.Turns[min(since, n-1)].StartedAt
 	ended := s.Turns[n-1].FinishedAt
 	var h ResultHold
 	for _, j := range s.Jobs {

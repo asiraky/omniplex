@@ -1477,4 +1477,9 @@ func TestAShellFromAnEarlierRequestDoesNotHoldALaterOne(t *testing.T) {
 	if w := r.wakes(parent)[1]; !strings.Contains(w, "done: follow up") || strings.Contains(w, `"watcher"`) {
 		t.Fatalf("wake = %q, want the follow-up's reply with no shell in it", w)
 	}
+	// Delivered, it owes nothing: the status tools judge it by its latest
+	// request too, and the earlier shell does not make it look busy.
+	if got := r.ok(parent, "task_status", map[string]any{"id": child}); !strings.Contains(got, ": done,") {
+		t.Fatalf("task_status = %q, want it done", got)
+	}
 }
