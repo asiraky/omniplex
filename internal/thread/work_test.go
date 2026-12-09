@@ -176,3 +176,128 @@ func TestRecountFailuresFixesStoredCounts(t *testing.T) {
 		t.Fatalf("recounted after the ack %+v, want nothing", w)
 	}
 }
+
+// jobStatus is job id's status in the actor's state, read through its loop so
+// everything the actor did on starting has been done by the time it returns.
+func jobStatus(t *testing.T, a *Actor, id string) string {
+	t.Helper()
+	s, err := a.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range s.Jobs {
+		if j.ID == id {
+			return j.Status
+		}
+	}
+	t.Fatalf("no job %s", id)
+	return ""
+}
+
+// A thread closed with a shell still running ends the shell in its log, so
+// opening the transcript afterwards does not count it running again.
+func TestClosingAThreadWithALiveShellLeavesNothingRunning(t *testing.T) {
+	st := openRecoveryStore(t)
+	fa := &fakeAdapter{}
+	mgr, actor := startRecoveryThread(t, st, fa)
+	defer mgr.Shutdown()
+	id := actor.ID
+	ctx := context.Background()
+
+	startJob(fa, "s1", proto.JobShell, "npm run dev")
+	waitFor(t, func() bool { return storedWork(t, st, id) == store.Work{S: 1} })
+	if err := mgr.Close(ctx, id, "closed"); err != nil {
+		t.Fatal(err)
+	}
+	if w := storedWork(t, st, id); w != (store.Work{}) {
+		t.Fatalf("stored work after close %+v, want nothing", w)
+	}
+
+	view, err := mgr.View(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := jobStatus(t, view, "s1"); s != proto.JobInterrupted {
+		t.Fatalf("closed thread's shell is %q, want interrupted", s)
+	}
+	if w, sw := view.Work(), storedWork(t, st, id); w != (store.Work{}) || sw != (store.Work{}) {
+		t.Fatalf("reopened closed thread counts %+v (row %+v), want nothing", w, sw)
+	}
+}
+
+// A thread closed while no actor held it, by a server that did not end its
+// jobs on close, has a log still listing a running shell and possibly a row
+// counting it. The close clears the row, and opening the transcript ends the
+// shell in the log.
+func TestStaleClosedThreadIsClearedOnCloseAndOnOpen(t *testing.T) {
+	st := openRecoveryStore(t)
+	fa := &fakeAdapter{}
+	mgr, actor := startRecoveryThread(t, st, fa)
+	id := actor.ID
+	ctx := context.Background()
+
+	startJob(fa, "s1", proto.JobShell, "npm run dev")
+	startJob(fa, "a1", proto.JobAgent, "review")
+	waitFor(t, func() bool { return storedWork(t, st, id) == store.Work{S: 1, A: 1} })
+	mgr.Shutdown()
+	if err := st.SetThreadWork(ctx, id, store.Work{S: 1, A: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr2 := newManager(st, func(string, ...any) {}, fa)
+	defer mgr2.Shutdown()
+	if err := mgr2.Close(ctx, id, "closed"); err != nil {
+		t.Fatal(err)
+	}
+	if w := storedWork(t, st, id); w != (store.Work{}) {
+		t.Fatalf("stored work after closing a thread with no actor %+v, want nothing", w)
+	}
+
+	view, err := mgr2.View(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []string{"s1", "a1"} {
+		if s := jobStatus(t, view, j); s != proto.JobInterrupted {
+			t.Fatalf("job %s of a reopened closed thread is %q, want interrupted", j, s)
+		}
+	}
+	if w, sw := view.Work(), storedWork(t, st, id); w != (store.Work{}) || sw != (store.Work{}) {
+		t.Fatalf("reopened closed thread counts %+v (row %+v), want nothing", w, sw)
+	}
+}
+
+// After a restart the start's sweep clears a row left counting a shell, and
+// opening the thread to read it, which starts no process, does not count the
+// dead shell back onto the row.
+func TestRestartSweepStaysClearWhenTheThreadIsOpened(t *testing.T) {
+	st := openRecoveryStore(t)
+	fa := &fakeAdapter{}
+	mgr, actor := startRecoveryThread(t, st, fa)
+	id := actor.ID
+	ctx := context.Background()
+
+	startJob(fa, "s1", proto.JobShell, "npm run dev")
+	waitFor(t, func() bool { return storedWork(t, st, id) == store.Work{S: 1} })
+	mgr.Shutdown()
+	// A crash leaves the rollup the process last wrote.
+	if err := st.SetThreadWork(ctx, id, store.Work{S: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr2 := newManager(st, func(string, ...any) {}, fa)
+	defer mgr2.Shutdown()
+	if err := st.ZeroLiveWork(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := mgr2.View(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := jobStatus(t, view, "s1"); s != proto.JobRunning {
+		t.Fatalf("viewing rewrote the log: shell is %q, want it left running until a resume", s)
+	}
+	if w, sw := view.Work(), storedWork(t, st, id); w != (store.Work{}) || sw != (store.Work{}) {
+		t.Fatalf("viewed thread counts %+v (row %+v), want nothing: its process is gone", w, sw)
+	}
+}

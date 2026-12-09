@@ -604,8 +604,16 @@ func RestoreClosed(ctx context.Context, st *store.Store, meta store.ThreadMeta, 
 	if err != nil {
 		return nil, err
 	}
+	// A thread closed with no actor to finish its jobs, or before a close
+	// finished them, still lists them as running. Its process is long gone,
+	// so they end here, once, as the close would have ended them.
+	var closing []proto.Emission
+	closing = append(closing, interruptedJobs(state)...)
 	if !state.Closed {
-		ev, err := st.Append(ctx, meta.ID, proto.Emit(proto.ThreadClosed, proto.ThreadClosedPayload{Reason: "closed"}))
+		closing = append(closing, proto.Emit(proto.ThreadClosed, proto.ThreadClosedPayload{Reason: "closed"}))
+	}
+	for _, em := range closing {
+		ev, err := st.Append(ctx, meta.ID, em)
 		if err != nil {
 			return nil, err
 		}
@@ -2119,6 +2127,11 @@ func (a *Actor) handle(c command) (stop bool) {
 
 	case cmdClose:
 		if c.hard {
+			// Nothing runs in a closed thread again, and no resume will come
+			// to finish what the process was running: the log says so now.
+			for _, em := range interruptedJobs(a.state) {
+				a.append(em)
+			}
 			a.append(proto.Emit(proto.ThreadClosed, proto.ThreadClosedPayload{Reason: c.prompt}))
 		}
 		a.shutdown(c.hard)
@@ -2572,9 +2585,17 @@ func (a *Actor) noteAttention() {
 // holds for a human. Cards are left out, as /pending leaves them out: a card
 // is a proposal, not something the harness is blocked on. Cheap enough for
 // every event: the projection keeps the live jobs and failures indexed.
+//
+// With no harness process nothing runs, whatever the log last said: a thread
+// restored to be read holds the jobs of a process that died with the server
+// until a resume finishes them, and counting those would undo the start's
+// ZeroLiveWork.
 func (a *Actor) ownWork() store.Work {
 	var w store.Work
 	w.A, w.S, w.M, w.F = a.state.OwnWork(a.workAck)
+	if a.sess == nil {
+		w.A, w.S, w.M = 0, 0, 0
+	}
 	w.W = len(a.state.Pending)
 	for _, e := range a.state.Elicitations {
 		if !e.IsCard() {
