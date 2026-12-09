@@ -3,6 +3,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScheduledPrompts } from "./ScheduledPrompts";
+import { saveSchedulesOpen } from "~/lib/schedulesOpen";
 import { render, wrap } from "~/test/harness";
 import type { ScheduledPrompt } from "~/protocol";
 
@@ -20,7 +21,11 @@ const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
   ...over,
 });
 
-const noop = { threadId: "t1", onEdit: () => {}, onAction: async () => {} };
+const baseProps = {
+  threadId: "t1",
+  onEdit: () => {},
+  onAction: async () => {},
+};
 // The one-line summary that expands into the cards.
 const line = () => screen.getByRole("button", { expanded: false });
 const openLine = () => screen.getByRole("button", { expanded: true });
@@ -34,7 +39,7 @@ describe("scheduled prompts", () => {
   it("leaves out a limit continuation", () => {
     render(
       <ScheduledPrompts
-        {...noop}
+        {...baseProps}
         schedules={[
           schedule({ id: "human", prompt: "check the deploy" }),
           schedule({ id: "limit", prompt: "carry on", kind: "limit" }),
@@ -50,14 +55,16 @@ describe("scheduled prompts", () => {
   it("counts down from the time of the render, not the last minute tick", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-11T10:00:00Z"));
-    localStorage.setItem("omniplex.schedules.open.t1", "1");
-    const { rerender } = render(<ScheduledPrompts {...noop} schedules={[]} />);
+    saveSchedulesOpen("t1", true);
+    const { rerender } = render(
+      <ScheduledPrompts {...baseProps} schedules={[]} />,
+    );
     // 59 seconds after the tick, a schedule made for five minutes from now arrives.
     vi.setSystemTime(new Date("2026-11-11T10:00:59Z"));
     rerender(
       wrap(
         <ScheduledPrompts
-          {...noop}
+          {...baseProps}
           schedules={[schedule({ dueAt: Date.now() + 5 * 60_000 })]}
         />,
       ),
@@ -67,7 +74,10 @@ describe("scheduled prompts", () => {
 
   it("shows nothing when the continuation is all there is", () => {
     const { container } = render(
-      <ScheduledPrompts {...noop} schedules={[schedule({ kind: "limit" })]} />,
+      <ScheduledPrompts
+        {...baseProps}
+        schedules={[schedule({ kind: "limit" })]}
+      />,
     );
     expect(
       container.querySelector("[aria-label='Scheduled messages']"),
@@ -83,9 +93,11 @@ describe("scheduled prompts", () => {
       cron: "*/30 * * * *",
       dueAt: Date.parse("2026-12-04T03:30:00Z"),
     });
-    const { unmount } = render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    const { unmount } = render(
+      <ScheduledPrompts {...baseProps} schedules={[p]} />,
+    );
     expect(line().textContent).toMatch(
-      /^◷Backlog watch· next (3:30am|03:30) · every 30 min$/,
+      /^◷Backlog watch· next (3:30am|03:30)· every 30 min$/,
     );
     expect(cards()).toHaveLength(0);
 
@@ -93,21 +105,21 @@ describe("scheduled prompts", () => {
     expect(cards()).toHaveLength(1);
     unmount();
     // Opened, it opens again next time; another thread keeps its own state.
-    const again = render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    const again = render(<ScheduledPrompts {...baseProps} schedules={[p]} />);
     expect(cards()).toHaveLength(1);
     fireEvent.click(openLine());
     expect(cards()).toHaveLength(0);
     again.unmount();
-    render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    render(<ScheduledPrompts {...baseProps} schedules={[p]} />);
     expect(cards()).toHaveLength(0);
   });
 
   it("keeps each thread's expanded state apart", () => {
     const p = schedule({ prompt: "poll" });
-    const first = render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    const first = render(<ScheduledPrompts {...baseProps} schedules={[p]} />);
     fireEvent.click(line());
     first.unmount();
-    render(<ScheduledPrompts {...noop} threadId="t2" schedules={[p]} />);
+    render(<ScheduledPrompts {...baseProps} threadId="t2" schedules={[p]} />);
     expect(cards()).toHaveLength(0);
   });
 
@@ -116,7 +128,7 @@ describe("scheduled prompts", () => {
     vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
     render(
       <ScheduledPrompts
-        {...noop}
+        {...baseProps}
         schedules={[
           schedule({
             prompt: "Continue the feature\nthen open the PR",
@@ -135,7 +147,7 @@ describe("scheduled prompts", () => {
     vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
     render(
       <ScheduledPrompts
-        {...noop}
+        {...baseProps}
         schedules={[
           schedule({ id: "a", dueAt: Date.parse("2026-12-04T05:00:00Z") }),
           schedule({ id: "b", dueAt: Date.parse("2026-12-04T04:15:00Z") }),
@@ -149,7 +161,7 @@ describe("scheduled prompts", () => {
   it("opens a failed schedule by itself, and again for a new failure after it was collapsed", () => {
     const failed = schedule({ prompt: "deploy", status: "failed" });
     const { rerender } = render(
-      <ScheduledPrompts {...noop} schedules={[failed]} />,
+      <ScheduledPrompts {...baseProps} schedules={[failed]} />,
     );
     expect(openLine().className).toContain("text-destructive");
     expect(openLine().textContent).toContain("failed");
@@ -163,7 +175,7 @@ describe("scheduled prompts", () => {
     rerender(
       wrap(
         <ScheduledPrompts
-          {...noop}
+          {...baseProps}
           schedules={[
             failed,
             schedule({ id: "s2", prompt: "poll", status: "missed" }),
@@ -172,7 +184,23 @@ describe("scheduled prompts", () => {
       ),
     );
     expect(cards()).toHaveLength(2);
-    expect(openLine().textContent).toContain("2 need attention");
+    // Nothing left to fire: no "next", only what needs attention.
+    expect(openLine().textContent).toBe("◷2 schedules· 2 need attention");
+  });
+
+  it("stays open once the problem it opened for is dealt with", () => {
+    const ok = schedule({ id: "ok", prompt: "poll" });
+    const { rerender } = render(
+      <ScheduledPrompts
+        {...baseProps}
+        schedules={[schedule({ prompt: "deploy", status: "failed" }), ok]}
+      />,
+    );
+    expect(cards()).toHaveLength(2);
+    // The failed one is cancelled; the other card stays where it was.
+    rerender(wrap(<ScheduledPrompts {...baseProps} schedules={[ok]} />));
+    expect(openLine().className).not.toContain("text-destructive");
+    expect(cards()).toHaveLength(1);
   });
 
   it("shows an agent's repeating new-thread schedule and acts on it", async () => {
@@ -204,7 +232,7 @@ describe("scheduled prompts", () => {
         onOpenThread={onOpenThread}
       />,
     );
-    expect(line().textContent).toMatch(/· next (11:00pm|23:00) · weekdays$/);
+    expect(line().textContent).toMatch(/· next (11:00pm|23:00)· weekdays$/);
     fireEvent.click(line());
     expect(screen.getByText("by agent")).toBeTruthy();
     expect(screen.getByText("0 9 * * 1-5")).toBeTruthy();
@@ -235,7 +263,7 @@ describe("scheduled prompts", () => {
   it("marks a missed firing of a repeating schedule without failing the schedule", () => {
     render(
       <ScheduledPrompts
-        {...noop}
+        {...baseProps}
         schedules={[
           schedule({
             cron: "*/30 * * * *",

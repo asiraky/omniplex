@@ -677,15 +677,18 @@ function ComposerDock({
         </Suspense>
       )}
 
-      <ScheduledPrompts
-        key={activeId ?? ""}
-        threadId={activeId ?? ""}
-        schedules={state.scheduledPrompts ?? []}
-        disabled={state.closed || workspace.busy || workspace.failed}
-        onEdit={(p) => activeId && schedule.openExisting(activeId, p)}
-        onAction={(action, p) => schedule.runAction(activeId, action, p)}
-        onOpenThread={onOpenThread}
-      />
+      {activeId && (
+        <ScheduledPrompts
+          // Its own key: ThreadComposer is a sibling keyed by activeId too.
+          key={`schedules:${activeId}`}
+          threadId={activeId}
+          schedules={state.scheduledPrompts ?? []}
+          disabled={state.closed || workspace.busy || workspace.failed}
+          onEdit={(p) => schedule.openExisting(activeId, p)}
+          onAction={(action, p) => schedule.runAction(activeId, action, p)}
+          onOpenThread={onOpenThread}
+        />
+      )}
       {editing && (
         <Suspense fallback={null}>
           <ScheduleDialog

@@ -25,34 +25,50 @@ function untilLabel(ms: number): string {
   return `in ${Math.round(hours / 24)} days`;
 }
 
+const bad = (s?: string) => s === "missed" || s === "failed";
+
 // Whether a schedule needs looking at: it missed or failed, or its last
 // firing did. Such a line is red and opens by itself.
-function problem(p: ScheduledPrompt): boolean {
-  return (
-    p.status === "missed" ||
-    p.status === "failed" ||
-    p.lastOutcome === "missed" ||
-    p.lastOutcome === "failed"
-  );
+function needsAttention(p: ScheduledPrompt): boolean {
+  return bad(p.status) || bad(p.lastOutcome);
 }
 
 function scheduleName(p: ScheduledPrompt): string {
   return p.title || p.prompt.split("\n", 1)[0] || "Scheduled message";
 }
 
-// The collapsed line's text after the name: when it next fires, and how it
-// repeats or what went wrong.
-function lineDetail(p: ScheduledPrompt, now: number): string {
-  const at = shortTime(p.dueAt, now, { timeZone: p.timeZone });
-  if (p.status === "missed") return `missed ${at}`;
-  if (p.status === "failed") return `failed ${at}`;
-  if (p.status === "ready") return `due ${at}`;
-  if (!p.cron) return at;
-  const last =
-    p.lastOutcome === "missed" || p.lastOutcome === "failed"
-      ? ` · last ${p.lastOutcome}`
-      : "";
-  return `next ${at} · ${repeatLabel(p.cron)}${last}`;
+// Times read in the schedule's own zone, which its card names.
+const timeOf = (p: ScheduledPrompt, now: number) =>
+  shortTime(p.dueAt, now, { timeZone: p.timeZone });
+
+// The collapsed line after the name: when, which never truncates, then how it
+// repeats or what went wrong, which may.
+function lineDetail(
+  p: ScheduledPrompt,
+  now: number,
+): { when: string; more?: string } {
+  const at = timeOf(p, now);
+  if (bad(p.status)) return { when: `${p.status} ${at}` };
+  if (p.status === "ready") return { when: `due ${at}` };
+  if (!p.cron) return { when: at };
+  const last = bad(p.lastOutcome) ? ` · last ${p.lastOutcome}` : "";
+  return { when: `next ${at}`, more: repeatLabel(p.cron) + last };
+}
+
+// Several schedules: when the soonest still to fire goes, and how many need
+// looking at.
+function summary(
+  visible: ScheduledPrompt[],
+  attention: number,
+  now: number,
+): { when: string; more?: string } {
+  const soonest = visible.find(
+    (p) => p.status === "pending" || p.status === "ready",
+  );
+  const more = attention ? `${attention} need attention` : undefined;
+  return soonest
+    ? { when: `next ${timeOf(soonest, now)}`, more }
+    : { when: more ?? "" };
 }
 
 export function ScheduledPrompts({
@@ -75,9 +91,10 @@ export function ScheduledPrompts({
   const now = useNow();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
-  const [stored, setStored] = useState(() => loadSchedulesOpen(threadId));
-  // The problem the user collapsed by hand; a new one opens the line again.
-  const [dismissed, setDismissed] = useState("");
+  const [open, setOpen] = useState(() => loadSchedulesOpen(threadId));
+  // The problems the line last opened for: a new one opens it again, even
+  // after the user collapsed it.
+  const [shownProblems, setShownProblems] = useState("");
   // A limit continuation is the usage-limit card's to show and cancel.
   const visible = schedules
     .filter(
@@ -85,29 +102,30 @@ export function ScheduledPrompts({
         p.kind !== "limit" && p.status !== "sent" && p.status !== "cancelled",
     )
     .sort((a, b) => a.dueAt - b.dueAt);
-  if (!visible.length) return null;
-  const problems = visible.filter(problem);
+  const problems = visible.filter(needsAttention);
   const problemKey = problems
     .map((p) => `${p.id}:${p.status}:${p.lastFiredAt ?? ""}`)
     .join(",");
-  const forced = !!problemKey && dismissed !== problemKey;
-  const open = forced || stored;
+  // Opened for a problem, it stays open once the problem is dealt with, so
+  // the cards do not vanish under the thumb that just pressed Retry. Not
+  // saved: the next visit opens for whatever is still wrong.
+  if (problemKey !== shownProblems) {
+    setShownProblems(problemKey);
+    if (problemKey) setOpen(true);
+  }
+  if (!visible.length) return null;
   function toggle() {
-    if (open && forced) setDismissed(problemKey);
-    setStored(!open);
+    setOpen(!open);
     saveSchedulesOpen(threadId, !open);
   }
-  const soonest =
-    visible.find((p) => p.status === "pending" || p.status === "ready") ??
-    visible[0];
-  const [name, detail] =
+  const name =
     visible.length === 1
-      ? [scheduleName(soonest), lineDetail(soonest, now)]
-      : [
-          `${visible.length} schedules`,
-          `next ${shortTime(soonest.dueAt, now, { timeZone: soonest.timeZone })}` +
-            (problems.length ? ` · ${problems.length} need attention` : ""),
-        ];
+      ? scheduleName(visible[0])
+      : `${visible.length} schedules`;
+  const { when, more } =
+    visible.length === 1
+      ? lineDetail(visible[0], now)
+      : summary(visible, problems.length, now);
   async function action(name: string, p: ScheduledPrompt) {
     setPending(p.id);
     setError("");
@@ -127,10 +145,10 @@ export function ScheduledPrompts({
       <button
         type="button"
         aria-expanded={open}
-        aria-controls={`schedules-${threadId}`}
+        aria-controls={open ? `schedules-${threadId}` : undefined}
         onClick={toggle}
         className={cn(
-          "flex min-h-9 w-full items-center gap-1 rounded-xl border bg-background px-2.5 py-1.5 text-left text-xs shadow-sm hover:bg-muted sm:text-sm",
+          "flex min-h-9 w-full items-center gap-1 overflow-hidden rounded-xl border bg-background px-2.5 py-1.5 text-left text-xs shadow-sm hover:bg-muted sm:text-sm",
           problems.length
             ? "border-destructive/50 text-destructive"
             : "text-muted-foreground",
@@ -139,8 +157,13 @@ export function ScheduledPrompts({
         <span aria-hidden className="shrink-0">
           ◷
         </span>
-        <span className="min-w-0 truncate font-medium">{name}</span>
-        <span className="shrink-0 whitespace-nowrap">· {detail}</span>
+        {/* The name gives way first, down to a few letters; then the repeat
+            rule; the time never does. */}
+        <span className="min-w-[6ch] shrink-[1000] truncate font-medium">
+          {name}
+        </span>
+        {when && <span className="shrink-0 whitespace-nowrap">· {when}</span>}
+        {more && <span className="min-w-0 truncate">· {more}</span>}
         <ChevronDownIcon
           aria-hidden
           className={cn(
@@ -211,9 +234,7 @@ export function ScheduledPrompts({
                     Last {at(p.lastFiredAt)} ·{" "}
                     <span
                       className={
-                        p.lastOutcome === "failed" || p.lastOutcome === "missed"
-                          ? "text-destructive"
-                          : undefined
+                        bad(p.lastOutcome) ? "text-destructive" : undefined
                       }
                     >
                       {outcomes[p.lastOutcome] ?? p.lastOutcome}
@@ -247,9 +268,7 @@ export function ScheduledPrompts({
                     disabled={disabled || !!pending}
                     onClick={() => onEdit(p)}
                   >
-                    {p.status === "missed" || p.status === "failed"
-                      ? "Reschedule"
-                      : "Edit"}
+                    {bad(p.status) ? "Reschedule" : "Edit"}
                   </Button>
                   <Button
                     variant="ghost"
