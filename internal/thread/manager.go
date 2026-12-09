@@ -1824,8 +1824,8 @@ func (m *Manager) closeLocked(ctx context.Context, id, reason string) error {
 		}
 		// No actor means none to clear the rollup either: nothing runs in a
 		// closed thread, so only its failures stay.
-		if w := meta.Work; w != nil && *w != (store.Work{F: w.F}) {
-			if err := m.store.SetThreadWork(ctx, id, store.Work{F: w.F}); err != nil {
+		if w := meta.Work; w != nil && *w != w.Settled() {
+			if err := m.store.SetThreadWork(ctx, id, w.Settled()); err != nil {
 				return err
 			}
 		}

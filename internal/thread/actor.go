@@ -607,8 +607,7 @@ func RestoreClosed(ctx context.Context, st *store.Store, meta store.ThreadMeta, 
 	// A thread closed with no actor to finish its jobs, or before a close
 	// finished them, still lists them as running. Its process is long gone,
 	// so they end here, once, as the close would have ended them.
-	var closing []proto.Emission
-	closing = append(closing, interruptedJobs(state)...)
+	closing := endJobs(state, proto.JobStopped)
 	if !state.Closed {
 		closing = append(closing, proto.Emit(proto.ThreadClosed, proto.ThreadClosedPayload{Reason: "closed"}))
 	}
@@ -1303,13 +1302,18 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobO
 // interruptedJobs finishes every job still live in a state whose process is
 // gone. Nobody chose this, so the status is interrupted rather than stopped.
 func interruptedJobs(state *projection.State) []proto.Emission {
+	return endJobs(state, proto.JobInterrupted)
+}
+
+// endJobs finishes every job still live in state with status.
+func endJobs(state *projection.State, status string) []proto.Emission {
 	var out []proto.Emission
 	for _, j := range state.Jobs {
 		if proto.JobDone(j.Status) {
 			continue
 		}
 		out = append(out, proto.Emit(proto.JobFinished, proto.JobPayload{
-			JobID: j.ID, ToolCallID: j.ToolCallID, ParentJobID: j.ParentJobID, Status: proto.JobInterrupted,
+			JobID: j.ID, ToolCallID: j.ToolCallID, ParentJobID: j.ParentJobID, Status: status,
 		}))
 	}
 	return out
@@ -2129,7 +2133,7 @@ func (a *Actor) handle(c command) (stop bool) {
 		if c.hard {
 			// Nothing runs in a closed thread again, and no resume will come
 			// to finish what the process was running: the log says so now.
-			for _, em := range interruptedJobs(a.state) {
+			for _, em := range endJobs(a.state, proto.JobStopped) {
 				a.append(em)
 			}
 			a.append(proto.Emit(proto.ThreadClosed, proto.ThreadClosedPayload{Reason: c.prompt}))
@@ -2335,7 +2339,7 @@ func (a *Actor) shutdown(hard bool) {
 	}
 	// Nothing runs once the process is gone and nothing waits once its
 	// requests are cancelled; the failures stay until someone dismisses them.
-	a.storeWork(store.Work{F: a.ownWork().F})
+	a.storeWork(a.ownWork().Settled())
 	a.stop(phase == "closed")
 }
 
@@ -2589,10 +2593,14 @@ func (a *Actor) noteAttention() {
 // With no harness process nothing runs, whatever the log last said: a thread
 // restored to be read holds the jobs of a process that died with the server
 // until a resume finishes them, and counting those would undo the start's
-// ZeroLiveWork.
+// ZeroLiveWork. A closed thread waits on no one either: a request its log
+// left open will never be answered.
 func (a *Actor) ownWork() store.Work {
 	var w store.Work
 	w.A, w.S, w.M, w.F = a.state.OwnWork(a.workAck)
+	if a.state.Closed {
+		return w.Settled()
+	}
 	if a.sess == nil {
 		w.A, w.S, w.M = 0, 0, 0
 	}
