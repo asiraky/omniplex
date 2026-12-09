@@ -3,6 +3,7 @@ import {
   absoluteCandidates,
   day,
   localDateTime,
+  repeatLabel,
   shortTime,
   validateSchedule,
 } from "./scheduleTime";
@@ -70,5 +71,25 @@ describe("short times", () => {
     // 2:11pm in Brisbane; earlier the same Brisbane day, but the day before in UTC.
     expect(shortTime(at, Date.parse("2026-12-03T22:00:00Z"), brisbane)).toBe("2:11pm");
     expect(shortTime(at, Date.parse("2026-12-03T13:00:00Z"), brisbane)).toBe("Fri 2:11pm");
+  });
+});
+
+describe("repeat labels", () => {
+  it("reads the common cron shapes in words", () => {
+    expect(repeatLabel("*/30 * * * *")).toBe("every 30 min");
+    expect(repeatLabel("* * * * *")).toBe("every min");
+    expect(repeatLabel("5 * * * *")).toBe("hourly");
+    expect(repeatLabel("0 */4 * * *")).toBe("every 4 h");
+    expect(repeatLabel("30 13 * * *")).toBe("daily");
+    expect(repeatLabel("0 9 * * 1-5")).toBe("weekdays");
+    expect(repeatLabel("0 9 * * 1")).toBe("weekly");
+    expect(repeatLabel("0 9 1 * *")).toBe("monthly");
+  });
+
+  it("falls back to the expression when there is no plain reading", () => {
+    expect(repeatLabel("0 9 * 6 *")).toBe("0 9 * 6 *");
+    expect(repeatLabel("0,30 9-17 * * 1-5")).toBe("0,30 9-17 * * 1-5");
+    expect(repeatLabel("*/0 * * * *")).toBe("*/0 * * * *");
+    expect(repeatLabel("not cron")).toBe("not cron");
   });
 });

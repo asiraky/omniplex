@@ -91,3 +91,31 @@ export function shortTime(
   ).format(at);
   return `${date} ${time}`;
 }
+// A cron rule the way people say it, for the one-line schedule summary:
+// "every 30 min", "daily", "weekdays". The time of day is shown beside it as
+// the next firing, so it is left out here. Anything without a plain reading
+// comes back as the expression itself.
+export function repeatLabel(cron: string): string {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5) return cron;
+  const [min, hour, dom, mon, dow] = fields;
+  const num = (f: string) => /^\d+$/.test(f);
+  const step = (f: string) => (/^\*\/\d+$/.test(f) ? Number(f.slice(2)) : 0);
+  if (dom !== "*" || mon !== "*") {
+    return num(min) && num(hour) && num(dom) && mon === "*" && dow === "*"
+      ? "monthly"
+      : cron;
+  }
+  if (hour === "*" && dow === "*") {
+    if (min === "*") return "every min";
+    if (step(min)) return `every ${step(min)} min`;
+    if (num(min)) return "hourly";
+  }
+  if (num(min) && step(hour) && dow === "*") return `every ${step(hour)} h`;
+  if (num(min) && num(hour)) {
+    if (dow === "*") return "daily";
+    if (dow === "1-5") return "weekdays";
+    if (num(dow)) return "weekly";
+  }
+  return cron;
+}

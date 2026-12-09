@@ -24,10 +24,11 @@ async function open(width, id = threadId) {
     viewport: { width, height: width < 600 ? 844 : 1000 },
     timezoneId: "Australia/Brisbane",
   });
-  await context.addInitScript(
-    (id) => localStorage.setItem("omniplex.lastThread", id),
-    id,
-  );
+  // Schedules collapse to one line by default; these flows act on the cards.
+  await context.addInitScript((id) => {
+    localStorage.setItem("omniplex.lastThread", id);
+    localStorage.setItem(`omniplex.schedules.open.${id}`, "1");
+  }, id);
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(url);

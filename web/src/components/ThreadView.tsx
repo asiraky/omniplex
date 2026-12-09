@@ -678,6 +678,8 @@ function ComposerDock({
       )}
 
       <ScheduledPrompts
+        key={activeId ?? ""}
+        threadId={activeId ?? ""}
         schedules={state.scheduledPrompts ?? []}
         disabled={state.closed || workspace.busy || workspace.failed}
         onEdit={(p) => activeId && schedule.openExisting(activeId, p)}

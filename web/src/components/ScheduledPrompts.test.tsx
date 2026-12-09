@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScheduledPrompts } from "./ScheduledPrompts";
 import { render, wrap } from "~/test/harness";
@@ -20,45 +20,159 @@ const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
   ...over,
 });
 
+const noop = { threadId: "t1", onEdit: () => {}, onAction: async () => {} };
+// The one-line summary that expands into the cards.
+const line = () => screen.getByRole("button", { expanded: false });
+const openLine = () => screen.getByRole("button", { expanded: true });
+const cards = () => document.querySelectorAll("[data-schedule-id]");
+
 describe("scheduled prompts", () => {
+  beforeEach(() => localStorage.clear());
   afterEach(() => vi.useRealTimers());
 
   // The usage-limit card shows and cancels the continuation it armed.
   it("leaves out a limit continuation", () => {
     render(
       <ScheduledPrompts
+        {...noop}
         schedules={[
           schedule({ id: "human", prompt: "check the deploy" }),
           schedule({ id: "limit", prompt: "carry on", kind: "limit" }),
         ]}
-        onEdit={() => {}}
-        onAction={async () => {}}
       />,
     );
-    expect(screen.getByText("check the deploy")).toBeTruthy();
+    expect(line().textContent).toContain("check the deploy");
+    fireEvent.click(line());
+    expect(cards()).toHaveLength(1);
     expect(screen.queryByText("carry on")).toBeNull();
   });
 
   it("counts down from the time of the render, not the last minute tick", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-11T10:00:00Z"));
-    const props = { onEdit: () => {}, onAction: async () => {} };
-    const { rerender } = render(<ScheduledPrompts schedules={[]} {...props} />);
+    localStorage.setItem("omniplex.schedules.open.t1", "1");
+    const { rerender } = render(<ScheduledPrompts {...noop} schedules={[]} />);
     // 59 seconds after the tick, a schedule made for five minutes from now arrives.
     vi.setSystemTime(new Date("2026-11-11T10:00:59Z"));
-    rerender(wrap(<ScheduledPrompts schedules={[schedule({ dueAt: Date.now() + 5 * 60_000 })]} {...props} />));
+    rerender(
+      wrap(
+        <ScheduledPrompts
+          {...noop}
+          schedules={[schedule({ dueAt: Date.now() + 5 * 60_000 })]}
+        />,
+      ),
+    );
     expect(screen.getByText(/in 5 min/)).toBeTruthy();
   });
 
   it("shows nothing when the continuation is all there is", () => {
     const { container } = render(
+      <ScheduledPrompts {...noop} schedules={[schedule({ kind: "limit" })]} />,
+    );
+    expect(
+      container.querySelector("[aria-label='Scheduled messages']"),
+    ).toBeNull();
+  });
+
+  it("collapses a repeating schedule to one line and remembers when it is opened", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
+    const p = schedule({
+      title: "Backlog watch",
+      prompt: "triage new issues",
+      cron: "*/30 * * * *",
+      dueAt: Date.parse("2026-12-04T03:30:00Z"),
+    });
+    const { unmount } = render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    expect(line().textContent).toMatch(
+      /^◷Backlog watch· next (3:30am|03:30) · every 30 min$/,
+    );
+    expect(cards()).toHaveLength(0);
+
+    fireEvent.click(line());
+    expect(cards()).toHaveLength(1);
+    unmount();
+    // Opened, it opens again next time; another thread keeps its own state.
+    const again = render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    expect(cards()).toHaveLength(1);
+    fireEvent.click(openLine());
+    expect(cards()).toHaveLength(0);
+    again.unmount();
+    render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    expect(cards()).toHaveLength(0);
+  });
+
+  it("keeps each thread's expanded state apart", () => {
+    const p = schedule({ prompt: "poll" });
+    const first = render(<ScheduledPrompts {...noop} schedules={[p]} />);
+    fireEvent.click(line());
+    first.unmount();
+    render(<ScheduledPrompts {...noop} threadId="t2" schedules={[p]} />);
+    expect(cards()).toHaveLength(0);
+  });
+
+  it("names a one-off by its first prompt line and shows only its time", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
+    render(
       <ScheduledPrompts
-        schedules={[schedule({ kind: "limit" })]}
-        onEdit={() => {}}
-        onAction={async () => {}}
+        {...noop}
+        schedules={[
+          schedule({
+            prompt: "Continue the feature\nthen open the PR",
+            dueAt: Date.parse("2026-12-04T13:30:00Z"),
+          }),
+        ]}
       />,
     );
-    expect(container.querySelector("[aria-label='Scheduled messages']")).toBeNull();
+    expect(line().textContent).toMatch(
+      /^◷Continue the feature· (1:30pm|13:30)$/,
+    );
+  });
+
+  it("sums several schedules up by the soonest", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
+    render(
+      <ScheduledPrompts
+        {...noop}
+        schedules={[
+          schedule({ id: "a", dueAt: Date.parse("2026-12-04T05:00:00Z") }),
+          schedule({ id: "b", dueAt: Date.parse("2026-12-04T04:15:00Z") }),
+          schedule({ id: "c", dueAt: Date.parse("2026-12-04T09:00:00Z") }),
+        ]}
+      />,
+    );
+    expect(line().textContent).toMatch(/^◷3 schedules· next (4:15am|04:15)$/);
+  });
+
+  it("opens a failed schedule by itself, and again for a new failure after it was collapsed", () => {
+    const failed = schedule({ prompt: "deploy", status: "failed" });
+    const { rerender } = render(
+      <ScheduledPrompts {...noop} schedules={[failed]} />,
+    );
+    expect(openLine().className).toContain("text-destructive");
+    expect(openLine().textContent).toContain("failed");
+    expect(cards()).toHaveLength(1);
+
+    fireEvent.click(openLine());
+    expect(cards()).toHaveLength(0);
+    // Collapsing a problem is not remembered as the thread's choice to open.
+    expect(localStorage.getItem("omniplex.schedules.open.t1")).toBeNull();
+
+    rerender(
+      wrap(
+        <ScheduledPrompts
+          {...noop}
+          schedules={[
+            failed,
+            schedule({ id: "s2", prompt: "poll", status: "missed" }),
+          ]}
+        />,
+      ),
+    );
+    expect(cards()).toHaveLength(2);
+    expect(openLine().textContent).toContain("2 need attention");
   });
 
   it("shows an agent's repeating new-thread schedule and acts on it", async () => {
@@ -82,9 +196,16 @@ describe("scheduled prompts", () => {
     const onAction = vi.fn(async () => {});
     const onOpenThread = vi.fn();
     render(
-      <ScheduledPrompts schedules={[p]} onEdit={onEdit} onAction={onAction} onOpenThread={onOpenThread} />,
+      <ScheduledPrompts
+        threadId="t1"
+        schedules={[p]}
+        onEdit={onEdit}
+        onAction={onAction}
+        onOpenThread={onOpenThread}
+      />,
     );
-    expect(screen.getByText("Backlog watch")).toBeTruthy();
+    expect(line().textContent).toMatch(/· next (11:00pm|23:00) · weekdays$/);
+    fireEvent.click(line());
     expect(screen.getByText("by agent")).toBeTruthy();
     expect(screen.getByText("0 9 * * 1-5")).toBeTruthy();
     const detail = screen.getByText("0 9 * * 1-5").parentElement!.textContent!;
@@ -99,7 +220,9 @@ describe("scheduled prompts", () => {
     const next = screen.getByText(/◷ Next/).textContent!;
     expect(next).toMatch(/· (11:00pm|23:00)/);
     expect(next).not.toMatch(/GMT/);
-    expect(screen.getByText(/^Last/).textContent).toMatch(/^Last Thu (8:00pm|20:00)/);
+    expect(screen.getByText(/^Last/).textContent).toMatch(
+      /^Last Thu (8:00pm|20:00)/,
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Open last run" }));
     expect(onOpenThread).toHaveBeenCalledWith("run-7");
@@ -112,6 +235,7 @@ describe("scheduled prompts", () => {
   it("marks a missed firing of a repeating schedule without failing the schedule", () => {
     render(
       <ScheduledPrompts
+        {...noop}
         schedules={[
           schedule({
             cron: "*/30 * * * *",
@@ -120,10 +244,11 @@ describe("scheduled prompts", () => {
             lastOutcome: "missed",
           }),
         ]}
-        onEdit={() => {}}
-        onAction={async () => {}}
       />,
     );
+    // Red and open: the line says so, and the card is already showing.
+    expect(openLine().className).toContain("text-destructive");
+    expect(openLine().textContent).toContain("every 30 min · last missed");
     expect(screen.getByText(/◷ Next/)).toBeTruthy();
     expect(screen.getByText("missed")).toBeTruthy();
     // Sent into this thread, there is no run to open.
