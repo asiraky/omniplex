@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -151,8 +152,9 @@ func normalise(text string) string {
 // ShellHold is how long a background shell or monitor started for a request
 // holds off its done signal. One the harness will wake on settles well inside
 // it; a dev server or a log watcher never ends, and must not keep the request
-// open forever.
-const ShellHold = 30 * time.Minute
+// open forever. The same bound holds a delegated thread's result
+// (HoldResult). A var only so tests can shorten it.
+var ShellHold = 30 * time.Minute
 
 // WakeGrace is how long a job started for a request holds off its done
 // after it finishes. The harness wakes the agent on a finished job, but the
@@ -193,4 +195,61 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 		}
 	}
 	return until > 0, until
+}
+
+// ResultHold is what keeps a thread whose turn has ended from having its
+// result reported: background tasks the agent set going, which the harness
+// will come back to it with. Live names the tasks still running, oldest
+// first, whether or not they still hold: once the hold runs out the result
+// goes without them, and says what was left running.
+type ResultHold struct {
+	Live []string
+	// Until is when the hold runs out, in ms; 0 when nothing holds.
+	Until int64
+}
+
+// Held reports whether the result is still held.
+func (h ResultHold) Held() bool { return h.Until > 0 }
+
+// HoldResult reports what holds a thread's result, owed from turn since on,
+// after its latest turn ended. A shell, monitor or subagent started since
+// that turn and still running holds it until ShellHold after the latest turn
+// ended: each turn that ends with tasks still out starts the bound again,
+// and one that ends with none lets the result go. One that finished after
+// the turn ended holds it WakeGrace more, for the turn the harness opens on
+// it to start. now is passed in so the fold stays free of the wall clock.
+// Nothing holds while a turn runs or before the first: the turn is the
+// caller's to judge.
+func HoldResult(s *State, since int, now int64) ResultHold {
+	n := len(s.Turns)
+	if n == 0 || !s.Turns[n-1].Done {
+		return ResultHold{}
+	}
+	from := s.Turns[min(max(since, 0), n-1)].StartedAt
+	ended := s.Turns[n-1].FinishedAt
+	var h ResultHold
+	for _, j := range s.Jobs {
+		if j.StartedAt < from || j.Hidden {
+			continue
+		}
+		switch j.Kind {
+		case proto.JobAgent, proto.JobShell, proto.JobMonitor:
+		default:
+			continue
+		}
+		var d int64
+		if proto.JobDone(j.Status) {
+			if j.FinishedAt < ended {
+				continue
+			}
+			d = j.FinishedAt + WakeGrace.Milliseconds()
+		} else {
+			h.Live = append(h.Live, cmp.Or(j.Name, j.Kind))
+			d = ended + ShellHold.Milliseconds()
+		}
+		if d > now && d > h.Until {
+			h.Until = d
+		}
+	}
+	return h
 }

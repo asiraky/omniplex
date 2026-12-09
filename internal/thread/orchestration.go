@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asiraky/omniplex/internal/projection"
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
 )
 
@@ -98,6 +99,24 @@ func (a *Actor) Digest(ctx context.Context) (Digest, error) {
 		return Digest{}, err
 	}
 	return v.(Digest), nil
+}
+
+// ResultHold reports what still holds the thread's result, owed from turn
+// since on, once its latest turn has ended; see projection.HoldResult. With
+// no harness process nothing can be running, whatever jobs the log left
+// open, so nothing holds and nothing is live.
+func (a *Actor) ResultHold(ctx context.Context, since int) (projection.ResultHold, error) {
+	// The read runs on the loop, which owns sess.
+	v, err := a.read(ctx, func(s *projection.State) any {
+		if a.sess == nil {
+			return projection.ResultHold{}
+		}
+		return projection.HoldResult(s, since, proto.NowMillis())
+	})
+	if err != nil {
+		return projection.ResultHold{}, err
+	}
+	return v.(projection.ResultHold), nil
 }
 
 // Pending copies out the requests the thread waits on a human for, as the
