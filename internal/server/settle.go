@@ -187,8 +187,8 @@ func (o *orchestrator) settleRequests(ctx context.Context, list []store.ThreadMe
 
 // rescanLater arms the one timer that rescans when a shell-only hold, on a
 // request or on a delegated thread's result, runs out: no job event marks
-// that moment, so nothing else would. A timer due
-// sooner is kept; one due later gives way.
+// that moment, so nothing else would. A timer due sooner is kept; one due
+// later gives way.
 func (o *orchestrator) rescanLater(until int64) {
 	if until == 0 {
 		return

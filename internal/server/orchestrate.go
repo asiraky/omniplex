@@ -594,8 +594,7 @@ func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error
 			l.att = projection.AttentionClosed
 			return l, nil
 		}
-		since, _ := s.orch.owedSince(meta.ID)
-		if l.hold, err = a.ResultHold(ctx, since); err != nil && !errors.Is(err, thread.ErrClosed) {
+		if l.hold, err = a.ResultHold(ctx, s.orch.owedSince(meta.ID)); err != nil && !errors.Is(err, thread.ErrClosed) {
 			return l, err
 		}
 		return l, nil
@@ -2026,14 +2025,14 @@ func (o *orchestrator) wakeDueLocked(id string) bool {
 }
 
 // owedSince is the turn a delegated thread's result, still to reach its
-// parent, is owed from; ok is false when nothing is owed, and since 0.
-func (o *orchestrator) owedSince(child string) (since int, ok bool) {
+// parent, is owed from; 0, the whole thread, when nothing is owed.
+func (o *orchestrator) owedSince(child string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if w, ok := o.owed[child]; ok && !o.abandoned[child] {
-		return w.since, true
+		return w.since
 	}
-	return 0, false
+	return 0
 }
 
 // owedAt is when a delegated thread's result, still to reach its parent,

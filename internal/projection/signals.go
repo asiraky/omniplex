@@ -178,7 +178,7 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 		}
 		var d int64
 		switch {
-		case j.Kind != proto.JobAgent && j.Kind != proto.JobShell && j.Kind != proto.JobMonitor:
+		case !holds(j.Kind):
 			continue
 		case proto.JobDone(j.Status):
 			if j.FinishedAt == 0 {
@@ -195,6 +195,12 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 		}
 	}
 	return until > 0, until
+}
+
+// holds reports a kind of job that holds a request's done or a delegated
+// thread's result: one the agent set going and may come back to.
+func holds(kind string) bool {
+	return kind == proto.JobAgent || kind == proto.JobShell || kind == proto.JobMonitor
 }
 
 // ResultHold is what keeps a thread whose turn has ended from having its
@@ -229,12 +235,7 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 	ended := s.Turns[n-1].FinishedAt
 	var h ResultHold
 	for _, j := range s.Jobs {
-		if j.StartedAt < from || j.Hidden {
-			continue
-		}
-		switch j.Kind {
-		case proto.JobAgent, proto.JobShell, proto.JobMonitor:
-		default:
+		if j.StartedAt < from || j.Hidden || !holds(j.Kind) {
 			continue
 		}
 		var d int64
