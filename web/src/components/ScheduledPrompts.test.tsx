@@ -3,16 +3,24 @@ import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScheduledPrompts } from "./ScheduledPrompts";
+import { zoneTag } from "~/lib/scheduleTime";
 import { saveSchedulesOpen } from "~/lib/schedulesOpen";
 import { render, wrap } from "~/test/harness";
 import type { ScheduledPrompt } from "~/protocol";
+
+const reader = Intl.DateTimeFormat().resolvedOptions().timeZone;
+// A wall-clock time on the reader's clock, 4 Dec 2026.
+// Zone tags like "GMT+10" go into patterns.
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const at = (h: number, m: number) => new Date(2026, 11, 4, h, m).getTime();
 
 const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
   id: "s1",
   revision: 1,
   prompt: "",
   dueAt: Date.now() + 60_000,
-  timeZone: "UTC",
+  // The reader's own zone, so the line names none.
+  timeZone: reader,
   model: "",
   mode: "default",
   effort: "",
@@ -86,12 +94,12 @@ describe("scheduled prompts", () => {
 
   it("collapses a repeating schedule to one line and remembers when it is opened", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
+    vi.setSystemTime(at(3, 0));
     const p = schedule({
       title: "Backlog watch",
       prompt: "triage new issues",
       cron: "*/30 * * * *",
-      dueAt: Date.parse("2026-12-04T03:30:00Z"),
+      dueAt: at(3, 30),
     });
     const { unmount } = render(
       <ScheduledPrompts {...baseProps} schedules={[p]} />,
@@ -125,14 +133,14 @@ describe("scheduled prompts", () => {
 
   it("names a one-off by its first prompt line and shows only its time", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
+    vi.setSystemTime(at(3, 0));
     render(
       <ScheduledPrompts
         {...baseProps}
         schedules={[
           schedule({
             prompt: "Continue the feature\nthen open the PR",
-            dueAt: Date.parse("2026-12-04T13:30:00Z"),
+            dueAt: at(13, 30),
           }),
         ]}
       />,
@@ -144,14 +152,14 @@ describe("scheduled prompts", () => {
 
   it("sums several schedules up by the soonest", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-04T03:00:00Z"));
+    vi.setSystemTime(at(3, 0));
     render(
       <ScheduledPrompts
         {...baseProps}
         schedules={[
-          schedule({ id: "a", dueAt: Date.parse("2026-12-04T05:00:00Z") }),
-          schedule({ id: "b", dueAt: Date.parse("2026-12-04T04:15:00Z") }),
-          schedule({ id: "c", dueAt: Date.parse("2026-12-04T09:00:00Z") }),
+          schedule({ id: "a", dueAt: at(5, 0) }),
+          schedule({ id: "b", dueAt: at(4, 15) }),
+          schedule({ id: "c", dueAt: at(9, 0) }),
         ]}
       />,
     );
@@ -186,6 +194,87 @@ describe("scheduled prompts", () => {
     expect(cards()).toHaveLength(2);
     // Nothing left to fire: no "next", only what needs attention.
     expect(openLine().textContent).toBe("◷2 schedules· 2 need attention");
+  });
+
+  it("stays collapsed when one of two failures clears", () => {
+    const failing = (id: string, lastFiredAt: number) =>
+      schedule({
+        id,
+        cron: "*/30 * * * *",
+        lastFiredAt,
+        lastOutcome: "failed",
+      });
+    const { rerender } = render(
+      <ScheduledPrompts
+        {...baseProps}
+        schedules={[failing("a", 1), failing("b", 1)]}
+      />,
+    );
+    fireEvent.click(openLine());
+    rerender(
+      wrap(
+        <ScheduledPrompts
+          {...baseProps}
+          schedules={[
+            schedule({ id: "a", cron: "*/30 * * * *", lastOutcome: "sent" }),
+            failing("b", 1),
+          ]}
+        />,
+      ),
+    );
+    expect(cards()).toHaveLength(0);
+    // b failing again is news.
+    rerender(
+      wrap(
+        <ScheduledPrompts
+          {...baseProps}
+          schedules={[
+            schedule({ id: "a", cron: "*/30 * * * *", lastOutcome: "sent" }),
+            failing("b", 2),
+          ]}
+        />,
+      ),
+    );
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("does not hold a rescheduled one-off's old miss against it", () => {
+    render(
+      <ScheduledPrompts
+        {...baseProps}
+        schedules={[schedule({ prompt: "deploy", lastOutcome: "missed" })]}
+      />,
+    );
+    expect(line().className).not.toContain("text-destructive");
+    expect(cards()).toHaveLength(0);
+  });
+
+  it("keeps a repeating schedule's rule while it waits for the thread", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(at(3, 31));
+    render(
+      <ScheduledPrompts
+        {...baseProps}
+        schedules={[
+          schedule({
+            prompt: "poll",
+            cron: "*/30 * * * *",
+            status: "ready",
+            dueAt: at(3, 30),
+          }),
+        ]}
+      />,
+    );
+    expect(line().textContent).toMatch(/· due (3:30am|03:30)· every 30 min$/);
+  });
+
+  it("names the schedule's zone when the reader's clock differs", () => {
+    const zone = reader === "UTC" ? "Australia/Brisbane" : "UTC";
+    const p = schedule({ prompt: "poll", timeZone: zone });
+    render(<ScheduledPrompts {...baseProps} schedules={[p]} />);
+    expect(line().textContent).toMatch(
+      new RegExp(` ${escape(zoneTag(p.dueAt, zone))}$`),
+    );
   });
 
   it("stays open once the problem it opened for is dealt with", () => {
@@ -232,7 +321,13 @@ describe("scheduled prompts", () => {
         onOpenThread={onOpenThread}
       />,
     );
-    expect(line().textContent).toMatch(/· next (11:00pm|23:00)· weekdays$/);
+    // On Brisbane's clock, named unless the reader is on it too.
+    const tag = zoneTag(p.dueAt, "Australia/Brisbane");
+    expect(line().textContent).toMatch(
+      new RegExp(
+        `· next (11:00pm|23:00)${tag && ` ${escape(tag)}`}· weekdays$`,
+      ),
+    );
     fireEvent.click(line());
     expect(screen.getByText("by agent")).toBeTruthy();
     expect(screen.getByText("0 9 * * 1-5")).toBeTruthy();

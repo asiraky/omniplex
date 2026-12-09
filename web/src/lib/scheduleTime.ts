@@ -108,14 +108,32 @@ export function repeatLabel(cron: string): string {
   }
   if (hour === "*" && dow === "*") {
     if (min === "*") return "every min";
-    if (step(min)) return `every ${step(min)} min`;
+    // */45 fires at :00 and :45, so only a step that divides the hour is
+    // a steady interval; likewise for hours and the day.
+    if (step(min) && 60 % step(min) === 0) return `every ${step(min)} min`;
     if (num(min)) return "hourly";
   }
-  if (num(min) && step(hour) && dow === "*") return `every ${step(hour)} h`;
+  if (num(min) && step(hour) && 24 % step(hour) === 0 && dow === "*")
+    return `every ${step(hour)} h`;
   if (num(min) && num(hour)) {
     if (dow === "*") return "daily";
     if (dow === "1-5") return "weekdays";
     if (num(dow)) return "weekly";
   }
   return cron;
+}
+// The zone to name beside a time shown in timeZone, or "" when the reader's
+// clock reads the same there. reader is for tests; the app passes none and
+// gets the browser's.
+export function zoneTag(
+  at: number,
+  timeZone: string,
+  reader = Intl.DateTimeFormat().resolvedOptions().timeZone,
+): string {
+  if (localDateTime(at, timeZone) === localDateTime(at, reader)) return "";
+  return (
+    new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" })
+      .formatToParts(at)
+      .find((p) => p.type === "timeZoneName")?.value ?? timeZone
+  );
 }

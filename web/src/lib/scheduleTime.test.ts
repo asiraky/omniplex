@@ -6,6 +6,7 @@ import {
   repeatLabel,
   shortTime,
   validateSchedule,
+  zoneTag,
 } from "./scheduleTime";
 
 describe("scheduled local times", () => {
@@ -90,6 +91,22 @@ describe("repeat labels", () => {
     expect(repeatLabel("0 9 * 6 *")).toBe("0 9 * 6 *");
     expect(repeatLabel("0,30 9-17 * * 1-5")).toBe("0,30 9-17 * * 1-5");
     expect(repeatLabel("*/0 * * * *")).toBe("*/0 * * * *");
+    // Not a steady interval: */45 fires at :00 and :45.
+    expect(repeatLabel("*/45 * * * *")).toBe("*/45 * * * *");
+    expect(repeatLabel("0 */5 * * *")).toBe("0 */5 * * *");
     expect(repeatLabel("not cron")).toBe("not cron");
+  });
+});
+
+describe("zone tags", () => {
+  const at = Date.parse("2026-12-04T03:30:00Z");
+  it("says nothing when the reader's clock agrees", () => {
+    expect(zoneTag(at, "Australia/Brisbane", "Australia/Brisbane")).toBe("");
+    // Same offset, different name: still the same clock.
+    expect(zoneTag(at, "Australia/Brisbane", "Australia/Lindeman")).toBe("");
+  });
+  it("names the zone when the reader's clock differs", () => {
+    expect(zoneTag(at, "UTC", "Australia/Brisbane")).toBe("UTC");
+    expect(zoneTag(at, "Australia/Brisbane", "UTC")).toBe("GMT+10");
   });
 });

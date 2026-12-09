@@ -2,7 +2,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { useState } from "react";
 import type { ScheduledPrompt } from "~/protocol";
 import { Button } from "~/components/ui/button";
-import { repeatLabel, shortTime } from "~/lib/scheduleTime";
+import { repeatLabel, shortTime, zoneTag } from "~/lib/scheduleTime";
 import { loadSchedulesOpen, saveSchedulesOpen } from "~/lib/schedulesOpen";
 import { cn } from "~/lib/utils";
 import { useNow } from "~/useNow";
@@ -27,19 +27,25 @@ function untilLabel(ms: number): string {
 
 const bad = (s?: string) => s === "missed" || s === "failed";
 
-// Whether a schedule needs looking at: it missed or failed, or its last
-// firing did. Such a line is red and opens by itself.
+// Whether a schedule needs looking at: it missed or failed, or a repeating
+// one's last firing did. A rescheduled one-off keeps its old outcome as
+// history, not as a problem. Such a line is red and opens by itself.
 function needsAttention(p: ScheduledPrompt): boolean {
-  return bad(p.status) || bad(p.lastOutcome);
+  return bad(p.status) || (!!p.cron && bad(p.lastOutcome));
 }
 
 function scheduleName(p: ScheduledPrompt): string {
   return p.title || p.prompt.split("\n", 1)[0] || "Scheduled message";
 }
 
-// Times read in the schedule's own zone, which its card names.
-const timeOf = (p: ScheduledPrompt, now: number) =>
-  shortTime(p.dueAt, now, { timeZone: p.timeZone });
+// Times read in the schedule's own zone, as on its card; named when the
+// reader's clock would say otherwise.
+function timeOf(p: ScheduledPrompt, now: number): string {
+  const zone = zoneTag(p.dueAt, p.timeZone);
+  return (
+    shortTime(p.dueAt, now, { timeZone: p.timeZone }) + (zone && ` ${zone}`)
+  );
+}
 
 // The collapsed line after the name: when, which never truncates, then how it
 // repeats or what went wrong, which may.
@@ -49,10 +55,10 @@ function lineDetail(
 ): { when: string; more?: string } {
   const at = timeOf(p, now);
   if (bad(p.status)) return { when: `${p.status} ${at}` };
-  if (p.status === "ready") return { when: `due ${at}` };
-  if (!p.cron) return { when: at };
+  const when = p.status === "ready" ? `due ${at}` : p.cron ? `next ${at}` : at;
+  if (!p.cron) return { when };
   const last = bad(p.lastOutcome) ? ` · last ${p.lastOutcome}` : "";
-  return { when: `next ${at}`, more: repeatLabel(p.cron) + last };
+  return { when, more: repeatLabel(p.cron) + last };
 }
 
 // Several schedules: when the soonest still to fire goes, and how many need
@@ -92,9 +98,9 @@ export function ScheduledPrompts({
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [open, setOpen] = useState(() => loadSchedulesOpen(threadId));
-  // The problems the line last opened for: a new one opens it again, even
-  // after the user collapsed it.
-  const [shownProblems, setShownProblems] = useState("");
+  // The problems the line has opened for: a new one opens it again, even
+  // after the user collapsed it; one clearing up does not.
+  const [shownProblems, setShownProblems] = useState<string[]>([]);
   // A limit continuation is the usage-limit card's to show and cancel.
   const visible = schedules
     .filter(
@@ -103,15 +109,15 @@ export function ScheduledPrompts({
     )
     .sort((a, b) => a.dueAt - b.dueAt);
   const problems = visible.filter(needsAttention);
-  const problemKey = problems
-    .map((p) => `${p.id}:${p.status}:${p.lastFiredAt ?? ""}`)
-    .join(",");
+  const problemKeys = problems.map(
+    (p) => `${p.id}:${p.status}:${p.lastFiredAt ?? ""}`,
+  );
   // Opened for a problem, it stays open once the problem is dealt with, so
   // the cards do not vanish under the thumb that just pressed Retry. Not
   // saved: the next visit opens for whatever is still wrong.
-  if (problemKey !== shownProblems) {
-    setShownProblems(problemKey);
-    if (problemKey) setOpen(true);
+  if (problemKeys.join() !== shownProblems.join()) {
+    setShownProblems(problemKeys);
+    if (problemKeys.some((k) => !shownProblems.includes(k))) setOpen(true);
   }
   if (!visible.length) return null;
   function toggle() {
