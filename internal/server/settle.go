@@ -182,33 +182,34 @@ func (o *orchestrator) settleRequests(ctx context.Context, list []store.ThreadMe
 			o.s.logf("settle request on %s: %v", c.id, err)
 		}
 	}
-	o.settleLater(next)
+	o.rescanLater(next)
 }
 
-// settleLater arms the one timer that rescans when a shell-only hold runs
-// out: no job event marks that moment, so nothing else would. A timer due
-// sooner is kept; one due later gives way.
-func (o *orchestrator) settleLater(until int64) {
+// rescanLater arms the one timer that rescans when a shell-only hold, on a
+// request or on a delegated thread's result, runs out: no job event marks
+// that moment, so nothing else would. A timer due sooner is kept; one due
+// later gives way.
+func (o *orchestrator) rescanLater(until int64) {
 	if until == 0 {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped() || o.settleTimer != nil && o.settleAt <= until {
+	if o.stopped() || o.rescanTimer != nil && o.rescanAt <= until {
 		return
 	}
-	if o.settleTimer != nil {
-		o.settleTimer.Stop()
+	if o.rescanTimer != nil {
+		o.rescanTimer.Stop()
 	}
-	o.settleAt = until
+	o.rescanAt = until
 	var t *time.Timer
 	t = time.AfterFunc(time.Duration(until-proto.NowMillis())*time.Millisecond, func() {
 		o.mu.Lock()
-		if o.settleTimer == t {
-			o.settleTimer, o.settleAt = nil, 0
+		if o.rescanTimer == t {
+			o.rescanTimer, o.rescanAt = nil, 0
 		}
 		o.mu.Unlock()
 		o.poke()
 	})
-	o.settleTimer = t
+	o.rescanTimer = t
 }

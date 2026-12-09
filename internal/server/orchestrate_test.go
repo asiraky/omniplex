@@ -34,6 +34,8 @@ import (
 //	ASK …   asks a question and replies with the answer
 //	PERM …  asks for a permission and replies with the outcome
 //	FAIL …  ends in error at once
+//	SHELL n starts background shell n and ends its turn; endShell finishes it
+//	SUBAGENT n is SHELL for a background subagent
 //	else    replies "done: <prompt>" at once
 type orchAdapter struct {
 	id string
@@ -41,11 +43,12 @@ type orchAdapter struct {
 	mu       sync.Mutex
 	prompts  map[string][]string // by thread
 	held     map[string]func()   // by prompt
+	shells   map[string]func()   // running, by name
 	sessions map[string]int      // harness starts, by thread
 }
 
 func newOrchAdapter(id string) *orchAdapter {
-	return &orchAdapter{id: id, prompts: map[string][]string{}, held: map[string]func(){}, sessions: map[string]int{}}
+	return &orchAdapter{id: id, prompts: map[string][]string{}, held: map[string]func(){}, shells: map[string]func(){}, sessions: map[string]int{}}
 }
 
 func (a *orchAdapter) ID() string { return a.id }
@@ -99,6 +102,20 @@ func (a *orchAdapter) release(t *testing.T, prompt string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// endShell finishes a SHELL turn's background shell, and the harness opens a
+// turn of its own on it, as Claude does on a background task's notification.
+func (a *orchAdapter) endShell(t *testing.T, name string) {
+	t.Helper()
+	a.mu.Lock()
+	f := a.shells[name]
+	delete(a.shells, name)
+	a.mu.Unlock()
+	if f == nil {
+		t.Fatalf("no shell %q running", name)
+	}
+	f()
 }
 
 type orchSession struct {
@@ -164,6 +181,29 @@ func (s *orchSession) Prompt(_ context.Context, p adapter.PromptInput) error {
 				return
 			}
 			s.finish(turn, "permission "+out.Outcome, proto.StopEndTurn)
+		}()
+	case strings.HasPrefix(p.Text, "SHELL "), strings.HasPrefix(p.Text, "SUBAGENT "):
+		word, name, _ := strings.Cut(p.Text, " ")
+		kind := proto.JobShell
+		if word == "SUBAGENT" {
+			kind = proto.JobAgent
+		}
+		job := "job-" + turn
+		s.owner.mu.Lock()
+		s.owner.shells[name] = func() {
+			s.emit(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: job, Status: proto.JobCompleted}))
+			woke := "wake-" + job
+			s.mu.Lock()
+			s.turn = woke
+			s.mu.Unlock()
+			s.emit(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: woke, Origin: proto.OriginWakeup}))
+			s.finish(woke, name+" finished", proto.StopEndTurn)
+		}
+		s.owner.mu.Unlock()
+		bg := true
+		go func() {
+			s.emit(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: job, Kind: kind, Name: name, Status: proto.JobRunning, Backgrounded: &bg}))
+			s.finish(turn, "started "+name+" in the background", proto.StopEndTurn)
 		}()
 	case strings.HasPrefix(p.Text, "FAIL"):
 		go func() {
@@ -1337,5 +1377,171 @@ func TestAWakeListsEachThreadOnceAsItStandsNow(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("wakeThreads = %+v, want %+v", got, want)
+	}
+}
+
+// holdFor sets projection.ShellHold for the test. Call it before the rig, so
+// nothing on the server reads it while it changes.
+func holdFor(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := projection.ShellHold
+	projection.ShellHold = d
+	t.Cleanup(func() { projection.ShellHold = prev })
+}
+
+// turnEnded waits for a thread's latest turn to end.
+func (r *orchRig) turnEnded(id string) {
+	r.t.Helper()
+	eventually(r.t, id+"'s turn ends", func() bool {
+		d := r.digest(id)
+		return d.Last != nil && d.Last.Done
+	})
+}
+
+// A child whose turn ends with a background shell still running is not done:
+// the parent hears nothing and sees it working until the harness comes back
+// to it, then hears both turns in one wake.
+func TestABackgroundShellHoldsAChildsResult(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	child := r.delegateTitled(parent, "SHELL build", "Builder")
+	r.turnEnded(child)
+
+	time.Sleep(5 * wakeWindow)
+	if w := r.wakes(parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q while the child's shell ran", w)
+	}
+	status := r.ok(parent, "task_status", map[string]any{"id": child})
+	list := r.ok(parent, "thread_list", nil)
+	for _, got := range []string{status, list} {
+		if !strings.Contains(got, child) || !strings.Contains(got, ": working,") {
+			t.Fatalf("%q, want %s working", got, child)
+		}
+	}
+
+	r.h.endShell(t, "build")
+	eventually(t, "the parent is woken", func() bool { return len(r.wakes(parent)) > 0 })
+	time.Sleep(3 * wakeWindow)
+	w := r.wakes(parent)
+	if len(w) != 1 {
+		t.Fatalf("parent woken %d times: %q", len(w), w)
+	}
+	for _, want := range []string{"started build in the background", "build finished"} {
+		if !strings.Contains(w[0], want) {
+			t.Fatalf("wake %q lacks %q", w[0], want)
+		}
+	}
+}
+
+// A shell that never finishes holds the result only for ShellHold after the
+// turn ended; the wake then names the shell still running.
+func TestAShellOutlastingTheBoundNoLongerHoldsTheResult(t *testing.T) {
+	holdFor(t, 300*time.Millisecond)
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	child := r.delegateTitled(parent, "SHELL dev server", "Server")
+	r.turnEnded(child)
+
+	time.Sleep(2 * wakeWindow)
+	if w := r.wakes(parent); len(w) != 0 {
+		t.Fatalf("parent woken with %q before the bound passed", w)
+	}
+	eventually(t, "the parent is woken", func() bool { return len(r.wakes(parent)) > 0 })
+	w := r.wakes(parent)
+	for _, want := range []string{"started dev server in the background", `"dev server"`} {
+		if !strings.Contains(w[0], want) {
+			t.Fatalf("wake %q lacks %q", w[0], want)
+		}
+	}
+	r.h.mu.Lock()
+	running := r.h.shells["dev server"] != nil
+	r.h.mu.Unlock()
+	if !running {
+		t.Fatal("the shell finished before the wake")
+	}
+}
+
+// A subagent left running is bounded like a shell: past ShellHold the
+// parent hears the result, with the subagent named as still running.
+func TestASubagentOutlastingTheBoundNoLongerHoldsTheResult(t *testing.T) {
+	holdFor(t, 300*time.Millisecond)
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	child := r.delegateTitled(parent, "SUBAGENT reviewer", "Review")
+	r.turnEnded(child)
+
+	eventually(t, "the parent is woken", func() bool { return len(r.wakes(parent)) > 0 })
+	if w := r.wakes(parent)[0]; !strings.Contains(w, `"reviewer"`) {
+		t.Fatalf("wake %q does not name the subagent", w)
+	}
+}
+
+// A delegation that waits gets the turn that left a shell running along
+// with the one after it, not the last turn alone.
+func TestAWaitedDelegationCarriesTheTurnThatStartedAShell(t *testing.T) {
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	res := r.start(context.Background(), parent, "delegate_task", map[string]any{"prompt": "SHELL build", "wait": true})
+	eventually(t, "the shell starts", func() bool {
+		r.h.mu.Lock()
+		defer r.h.mu.Unlock()
+		return r.h.shells["build"] != nil
+	})
+	time.Sleep(5 * wakeWindow)
+	select {
+	case got := <-res:
+		t.Fatalf("wait returned %q while the shell ran", got.text)
+	default:
+	}
+
+	r.h.endShell(t, "build")
+	got := <-res
+	for _, want := range []string{"started build in the background", "build finished"} {
+		if !strings.Contains(got.text, want) {
+			t.Fatalf("wait returned %q, lacking %q", got.text, want)
+		}
+	}
+}
+
+// A wait that takes a result once the bound runs out says what was left
+// running, as the wake would have.
+func TestAWaitPastTheBoundNamesWhatIsStillRunning(t *testing.T) {
+	holdFor(t, 300*time.Millisecond)
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	child := r.delegateTitled(parent, "SHELL dev server", "Server")
+	got := r.ok(parent, "thread_wait", map[string]any{"ids": []string{child}})
+	for _, want := range []string{"completed", "started dev server in the background", `"dev server"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("wait returned %q, lacking %q", got, want)
+		}
+	}
+}
+
+// A shell left running by an earlier request holds only that request's
+// result: a later request to the same thread is reported when its turn ends.
+func TestAShellFromAnEarlierRequestDoesNotHoldALaterOne(t *testing.T) {
+	// The bound stays long enough to tell a held result from a prompt one.
+	// It is not lengthened mid-test: server goroutines read it unlocked.
+	hold := 2 * time.Second
+	holdFor(t, hold)
+	r := newOrchRig(t)
+	parent, _ := r.parent()
+	child := r.delegateTitled(parent, "SHELL watcher", "Watch")
+	eventually(t, "the first result reaches the parent", func() bool { return len(r.wakes(parent)) == 1 })
+
+	sent := time.Now()
+	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "follow up"})
+	eventually(t, "the follow-up reaches the parent", func() bool { return len(r.wakes(parent)) == 2 })
+	if took := time.Since(sent); took >= hold {
+		t.Fatalf("follow-up reported after %s: the earlier request's shell held it", took)
+	}
+	if w := r.wakes(parent)[1]; !strings.Contains(w, "done: follow up") || strings.Contains(w, `"watcher"`) {
+		t.Fatalf("wake = %q, want the follow-up's reply with no shell in it", w)
+	}
+	// Delivered, it owes nothing: the status tools judge it by its latest
+	// request too, and the earlier shell does not make it look busy.
+	if got := r.ok(parent, "task_status", map[string]any{"id": child}); !strings.Contains(got, ": done,") {
+		t.Fatalf("task_status = %q, want it done", got)
 	}
 }

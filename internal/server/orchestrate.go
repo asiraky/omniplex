@@ -348,11 +348,11 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		fmt.Fprintf(&b, " Its prompt could not be sent: %v. Send it again with thread_send.", err)
 		return b.String(), false, nil
 	}
-	if !a.Wait {
-		// Owed before the ping, so the scan it triggers sees a child that
-		// finished at once.
-		s.orch.owe(actor.ID, parent.ID, 0)
-	}
+	// Owed before the ping, so the scan it triggers sees a child that
+	// finished at once. Owed from its first turn even when the call waits:
+	// a turn that ends with background tasks out is not its result, and the
+	// one that is must carry it.
+	s.orch.owe(actor.ID, parent.ID, 0)
 	s.mgr.NotifyThread(actor.ID)
 
 	if !a.Wait {
@@ -575,14 +575,14 @@ func (s *Server) readable(ctx context.Context, t toolThread, id string) (store.T
 // look is a thread as the tools see it.
 type look struct {
 	meta store.ThreadMeta
-	att  string // as Manager.List reports it
-	d    thread.Digest
+	att  string        // as Manager.List reports it
+	d    thread.Digest // with Hold, for a thread that is up
 }
 
 func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error) {
 	l := look{meta: meta}
 	if a, ok := s.mgr.Peek(meta.ID); ok {
-		d, err := a.Digest(ctx)
+		d, err := a.DigestOwed(ctx, s.orch.owedSince(meta.ID))
 		if err != nil && !errors.Is(err, thread.ErrClosed) {
 			return l, err
 		}
@@ -605,8 +605,11 @@ func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error
 
 // finished is what became of a thread whose work is over for now, judged
 // by its latest turn: completed, failed or stopped. ok is false while it is
-// still at work, waiting on someone, yet to start, or holding a prompt that
-// will still run. An idle thread with nothing left to run is finished
+// still at work, waiting on someone, yet to start, holding a prompt that
+// will still run, or waiting on background tasks its harness will come back
+// to it with (d.Hold). Subagents keep it in the background until that hold
+// runs out on them; they are tasks like any other, and their bound is the
+// same. An idle thread with nothing left to run is finished
 // whatever turn its result was owed from: a prompt the harness read into
 // the turn already running never gets a turn of its own.
 func finished(att string, d thread.Digest) (status string, ok bool) {
@@ -615,8 +618,13 @@ func finished(att string, d thread.Digest) (status string, ok bool) {
 		return "stopped", true
 	case projection.AttentionFailed:
 		return "failed", true
+	case projection.AttentionBackground:
+		if !d.Hold.Lapsed() {
+			return "", false
+		}
+		fallthrough
 	case projection.AttentionNeedsPrompt:
-		if d.Last == nil || !d.Last.Done || d.Queued > 0 {
+		if d.Last == nil || !d.Last.Done || d.Queued > 0 || d.Hold.Held() {
 			return "", false
 		}
 		switch {
@@ -651,8 +659,9 @@ func statusWord(att string, d thread.Digest) string {
 	case projection.AttentionWorking, projection.AttentionBackground:
 		return "working"
 	}
-	if d.Queued > 0 {
-		// Idle only until the harness runs what it was sent.
+	if d.Queued > 0 || d.Hold.Held() {
+		// Idle only until the harness runs what it was sent, or comes back
+		// with what it left running.
 		return "working"
 	}
 	if st, ok := finished(att, d); ok {
@@ -1088,9 +1097,9 @@ type waited struct {
 
 // waitOn waits until every thread has finished, one needs the user, or the
 // timeout. Finished threads' results are delivered by the reply. The others
-// are owed to the caller (those that were not yet, as a delegate_task that
-// waited, become so), so a later result still wakes it; so are all of them
-// when the caller leaves first, which gone reports.
+// are owed to the caller (those that were not yet become so), so a later
+// result still wakes it; so are all of them when the caller leaves first,
+// which gone reports.
 func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout time.Duration) (string, bool, error) {
 	s.orch.hold(t.id, ids, true)
 	defer func() {
@@ -1103,6 +1112,11 @@ func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout
 	defer s.mgr.UnsubscribeList(sub)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	// held rechecks when a hold on a result runs out: nothing on the list
+	// marks that moment.
+	held := time.NewTimer(timeout)
+	held.Stop()
+	defer held.Stop()
 
 	var (
 		got      []waited
@@ -1118,8 +1132,14 @@ func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout
 		if settled || timedOut {
 			break
 		}
+		var recheck <-chan time.Time
+		if until := heldUntil(got); until > 0 {
+			held.Reset(time.Duration(until-proto.NowMillis()) * time.Millisecond)
+			recheck = held.C
+		}
 		select {
 		case <-ping:
+		case <-recheck:
 		case <-timer.C:
 			timedOut = true
 		case <-ctx.Done():
@@ -1148,6 +1168,7 @@ func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout
 					reply = s.owedReply(ctx, w.l.meta.ID, since, *w.l.d.Last, reply)
 				}
 			}
+			reply = withLeftRunning(reply, w.l.att, w.l.d.Hold)
 			s.orch.delivered(w.l.meta.ID)
 			if w.l.d.Last != nil && w.l.d.Last.Error != "" {
 				fmt.Fprintf(&b, " (%s)", w.l.d.Last.Error)
@@ -1187,6 +1208,18 @@ func pendingTurn(d thread.Digest) int {
 		return d.Last.Index
 	}
 	return d.Turns
+}
+
+// heldUntil is when the earliest hold on a waited thread's result runs out,
+// in ms; 0 when none is held.
+func heldUntil(got []waited) int64 {
+	var until int64
+	for _, w := range got {
+		if u := w.l.d.Hold.Until; u > 0 && (until == 0 || u < until) {
+			until = u
+		}
+	}
+	return until
 }
 
 // checkWait reads each thread; settled is every one finished or one
@@ -1717,10 +1750,11 @@ type orchestrator struct {
 	// result: what its list row says (ThreadMeta.Awaiting). Kept in step by
 	// noteAwaiting.
 	awaiting map[string]int
-	// settleTimer rescans when the earliest shell-only hold on a request
-	// runs out, at settleAt (ms).
-	settleTimer *time.Timer
-	settleAt    int64
+	// rescanTimer rescans when the earliest shell-only hold on a request,
+	// or the earliest hold on a delegated thread's result, runs out, at
+	// rescanAt (ms).
+	rescanTimer *time.Timer
+	rescanAt    int64
 
 	// window is wakeWindow as it was at boot. Wake timers outlive the
 	// requests that start them, so they never read the package variable.
@@ -1881,9 +1915,9 @@ func (o *orchestrator) close() {
 		<-o.done
 	}
 	o.mu.Lock()
-	if o.settleTimer != nil {
-		o.settleTimer.Stop()
-		o.settleTimer = nil
+	if o.rescanTimer != nil {
+		o.rescanTimer.Stop()
+		o.rescanTimer = nil
 	}
 	o.mu.Unlock()
 	o.bg.Wait()
@@ -1989,6 +2023,18 @@ func (o *orchestrator) wakeDue(id string) bool {
 func (o *orchestrator) wakeDueLocked(id string) bool {
 	b := o.batches[id]
 	return b != nil && (b.restored || b.queueID == "" && len(b.entries) > b.sent)
+}
+
+// owedSince is the turn a delegated thread's result, still to reach its
+// parent, is owed from; -1, its latest request (projection.HoldResult),
+// when nothing is owed.
+func (o *orchestrator) owedSince(child string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if w, ok := o.owed[child]; ok && !o.abandoned[child] {
+		return w.since
+	}
+	return -1
 }
 
 // owedAt is when a delegated thread's result, still to reach its parent,
@@ -2188,13 +2234,19 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 		var d thread.Digest
 		att := meta.Attention
 		if a, ok := o.s.mgr.Peek(c.child); ok {
-			if got, err := a.Digest(ctx); err == nil {
+			if got, err := a.DigestOwed(ctx, c.since); err == nil {
 				d, att = got, got.Attention
 			}
 		} else if a, err := o.s.mgr.View(ctx, c.child); err == nil {
 			d, _ = a.Digest(ctx)
 		}
 		title := cmp.Or(meta.Title, "untitled")
+		if d.Hold.Held() {
+			// Its turn ended with background tasks out, which its harness
+			// will come back to it with: its result is the turn after.
+			// Nothing marks the hold running out but the clock.
+			o.rescanLater(d.Hold.Until)
+		}
 		if st, ok := finished(att, d); ok {
 			if o.busy(c.child) {
 				// It waits on what it delegated: its answer comes after.
@@ -2204,6 +2256,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			if d.Last != nil {
 				reply = o.s.owedReply(ctx, c.child, c.since, *d.Last, turnText(*d.Last))
 			}
+			reply = withLeftRunning(reply, att, d.Hold)
 			// Taken off owed and put in the parent's batch in one step, so
 			// the parent is never seen with neither.
 			o.mu.Lock()
@@ -2250,6 +2303,22 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			o.add(c.parent, wakeEntry{id: c.child, title: title, status: "needs answer", text: b.String(), since: -1})
 		}
 	}
+}
+
+// withLeftRunning is a finished thread's reply with a note on the
+// background tasks it left running, when the hold on its result ran out
+// with them still out (projection.HoldResult): the result went without them.
+func withLeftRunning(reply, att string, hold projection.ResultHold) string {
+	if !hold.Lapsed() || (att != projection.AttentionNeedsPrompt && att != projection.AttentionBackground) {
+		return reply
+	}
+	names := make([]string, len(hold.Live))
+	for i, n := range hold.Live {
+		names[i] = strconv.Quote(clip(n, 120))
+	}
+	note := fmt.Sprintf("(Still running: %s, left running by a turn that ended over %d minutes ago. This result does not wait for them.)",
+		strings.Join(names, ", "), int(projection.ShellHold.Minutes()))
+	return strings.TrimSpace(reply + "\n\n" + note)
 }
 
 // add puts news in the parent's wake: a new batch sent after wakeWindow,

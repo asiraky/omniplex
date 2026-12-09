@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asiraky/omniplex/internal/projection"
+	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
 )
 
@@ -65,11 +66,28 @@ type Digest struct {
 	// agent can answer.
 	Questions []PendingQuestion
 	Approvals []PendingApproval // pending permission requests
+	// Hold is what keeps its result from counting yet: background tasks
+	// still out after its turn ended (projection.HoldResult). Only
+	// DigestOwed reads it; with no harness process nothing can be running,
+	// whatever jobs the log left open, so nothing holds.
+	Hold projection.ResultHold
 }
 
 // Digest reads where the thread stands, on the actor loop and without
 // copying the rest of its state.
 func (a *Actor) Digest(ctx context.Context) (Digest, error) {
+	return a.digest(ctx, 0, false)
+}
+
+// DigestOwed is Digest with Hold, for a result owed from turn since on (see
+// projection.HoldResult). Both come from one read, so a turn that starts
+// between them cannot leave the digest on the turn before and the hold on
+// one that has not ended.
+func (a *Actor) DigestOwed(ctx context.Context, since int) (Digest, error) {
+	return a.digest(ctx, since, true)
+}
+
+func (a *Actor) digest(ctx context.Context, since int, hold bool) (Digest, error) {
 	v, err := a.read(ctx, func(s *projection.State) any {
 		d := Digest{Attention: a.Attention(), TurnFailed: a.TurnFailed(), Turns: len(s.Turns)}
 		if a.sess != nil || a.preparing {
@@ -78,6 +96,9 @@ func (a *Actor) Digest(ctx context.Context) (Digest, error) {
 					d.Queued++
 				}
 			}
+		}
+		if hold && a.sess != nil {
+			d.Hold = projection.HoldResult(s, since, proto.NowMillis())
 		}
 		if n := len(s.Turns); n > 0 {
 			parts := replyParts(s, n-1)
