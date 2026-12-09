@@ -57,7 +57,6 @@ import { ConnectionStrip } from "./ConnectionStrip";
 import { useComposerItems } from "./composer/useComposerItems";
 import { JobsStrip } from "./JobsStrip";
 import { PermissionPrompt } from "./PermissionPrompt";
-import { ScheduledPrompts } from "./ScheduledPrompts";
 import { SuggestionChip } from "./SuggestionChip";
 import { Transcript } from "./Transcript";
 import { ThreadWork } from "./work/ThreadWork";
@@ -80,6 +79,10 @@ const ScheduleDialog = lazy(() =>
 const ChildPrompt = lazy(() => import("./ChildPrompt"));
 // Opens on "Edit from here", which most threads never see.
 const RewindSheet = lazy(() => import("./transcript/RewindSheet"));
+// Only a thread with a schedule shows it.
+const ScheduledPrompts = lazy(() =>
+  import("./ScheduledPrompts").then((m) => ({ default: m.ScheduledPrompts })),
+);
 
 /**
  * The attached thread: its transcript, and floating over the tail of it the
@@ -677,17 +680,19 @@ function ComposerDock({
         </Suspense>
       )}
 
-      {activeId && (
-        <ScheduledPrompts
-          // Its own key: ThreadComposer is a sibling keyed by activeId too.
-          key={`schedules:${activeId}`}
-          threadId={activeId}
-          schedules={state.scheduledPrompts ?? []}
-          disabled={state.closed || workspace.busy || workspace.failed}
-          onEdit={(p) => schedule.openExisting(activeId, p)}
-          onAction={(action, p) => schedule.runAction(activeId, action, p)}
-          onOpenThread={onOpenThread}
-        />
+      {activeId && !!state.scheduledPrompts?.length && (
+        <Suspense fallback={null}>
+          <ScheduledPrompts
+            // Its own key: ThreadComposer is a sibling keyed by activeId too.
+            key={`schedules:${activeId}`}
+            threadId={activeId}
+            schedules={state.scheduledPrompts}
+            disabled={state.closed || workspace.busy || workspace.failed}
+            onEdit={(p) => schedule.openExisting(activeId, p)}
+            onAction={(action, p) => schedule.runAction(activeId, action, p)}
+            onOpenThread={onOpenThread}
+          />
+        </Suspense>
       )}
       {editing && (
         <Suspense fallback={null}>
