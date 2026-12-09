@@ -348,11 +348,11 @@ func (s *Server) delegateTask(ctx context.Context, t toolThread, body []byte) (s
 		fmt.Fprintf(&b, " Its prompt could not be sent: %v. Send it again with thread_send.", err)
 		return b.String(), false, nil
 	}
-	if !a.Wait {
-		// Owed before the ping, so the scan it triggers sees a child that
-		// finished at once.
-		s.orch.owe(actor.ID, parent.ID, 0)
-	}
+	// Owed before the ping, so the scan it triggers sees a child that
+	// finished at once. Owed from its first turn even when the call waits:
+	// a turn that ends with background tasks out is not its result, and the
+	// one that is must carry it.
+	s.orch.owe(actor.ID, parent.ID, 0)
 	s.mgr.NotifyThread(actor.ID)
 
 	if !a.Wait {
@@ -575,27 +575,20 @@ func (s *Server) readable(ctx context.Context, t toolThread, id string) (store.T
 // look is a thread as the tools see it.
 type look struct {
 	meta store.ThreadMeta
-	att  string // as Manager.List reports it
-	d    thread.Digest
-	// hold is what keeps its result from counting yet: background tasks
-	// still out after its turn ended (projection.HoldResult).
-	hold projection.ResultHold
+	att  string        // as Manager.List reports it
+	d    thread.Digest // with Hold, for a thread that is up
 }
 
 func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error) {
 	l := look{meta: meta}
 	if a, ok := s.mgr.Peek(meta.ID); ok {
-		d, err := a.Digest(ctx)
+		d, err := a.DigestOwed(ctx, s.orch.owedSince(meta.ID))
 		if err != nil && !errors.Is(err, thread.ErrClosed) {
 			return l, err
 		}
 		l.d, l.att = d, d.Attention
 		if err != nil {
 			l.att = projection.AttentionClosed
-			return l, nil
-		}
-		if l.hold, err = a.ResultHold(ctx, s.orch.owedSince(meta.ID)); err != nil && !errors.Is(err, thread.ErrClosed) {
-			return l, err
 		}
 		return l, nil
 	}
@@ -614,17 +607,24 @@ func (s *Server) lookAt(ctx context.Context, meta store.ThreadMeta) (look, error
 // by its latest turn: completed, failed or stopped. ok is false while it is
 // still at work, waiting on someone, yet to start, holding a prompt that
 // will still run, or waiting on background tasks its harness will come back
-// to it with (hold). An idle thread with nothing left to run is finished
+// to it with (d.Hold). Subagents keep it in the background until that hold
+// runs out on them; they are tasks like any other, and their bound is the
+// same. An idle thread with nothing left to run is finished
 // whatever turn its result was owed from: a prompt the harness read into
 // the turn already running never gets a turn of its own.
-func finished(att string, d thread.Digest, hold projection.ResultHold) (status string, ok bool) {
+func finished(att string, d thread.Digest) (status string, ok bool) {
 	switch att {
 	case projection.AttentionClosed:
 		return "stopped", true
 	case projection.AttentionFailed:
 		return "failed", true
+	case projection.AttentionBackground:
+		if len(d.Hold.Live) == 0 || d.Hold.Held() {
+			return "", false
+		}
+		fallthrough
 	case projection.AttentionNeedsPrompt:
-		if d.Last == nil || !d.Last.Done || d.Queued > 0 || hold.Held() {
+		if d.Last == nil || !d.Last.Done || d.Queued > 0 || d.Hold.Held() {
 			return "", false
 		}
 		switch {
@@ -641,12 +641,12 @@ func finished(att string, d thread.Digest, hold projection.ResultHold) (status s
 // result is what became of a thread whose result is in: finished, and not
 // still collecting what it delegated.
 func (s *Server) result(l look) (status string, ok bool) {
-	st, ok := finished(l.att, l.d, l.hold)
+	st, ok := finished(l.att, l.d)
 	return st, ok && !s.orch.busy(l.meta.ID)
 }
 
 // statusWord is where a thread stands, in a word or two.
-func statusWord(att string, d thread.Digest, hold projection.ResultHold) string {
+func statusWord(att string, d thread.Digest) string {
 	switch att {
 	case projection.AttentionNeedsPermission:
 		return "needs approval"
@@ -659,12 +659,12 @@ func statusWord(att string, d thread.Digest, hold projection.ResultHold) string 
 	case projection.AttentionWorking, projection.AttentionBackground:
 		return "working"
 	}
-	if d.Queued > 0 || hold.Held() {
+	if d.Queued > 0 || d.Hold.Held() {
 		// Idle only until the harness runs what it was sent, or comes back
 		// with what it left running.
 		return "working"
 	}
-	if st, ok := finished(att, d, hold); ok {
+	if st, ok := finished(att, d); ok {
 		if st == "completed" {
 			return "done"
 		}
@@ -683,7 +683,7 @@ func (l look) header() string {
 	if l.meta.Model != "" {
 		model += "/" + l.meta.Model
 	}
-	return fmt.Sprintf("%s %q (%s): %s, %d %s", l.meta.ID, l.title(), model, statusWord(l.att, l.d, l.hold), l.d.Turns, plural(l.d.Turns, "turn", "turns"))
+	return fmt.Sprintf("%s %q (%s): %s, %d %s", l.meta.ID, l.title(), model, statusWord(l.att, l.d), l.d.Turns, plural(l.d.Turns, "turn", "turns"))
 }
 
 // ---- thread_list, thread_read, task_status ----
@@ -1097,8 +1097,7 @@ type waited struct {
 
 // waitOn waits until every thread has finished, one needs the user, or the
 // timeout. Finished threads' results are delivered by the reply. The others
-// are owed to the caller (those that were not yet, as a delegate_task that
-// waited, become so), so a later result still wakes it; so are all of them
+// are owed to the caller (those that were not yet become so), so a later result still wakes it; so are all of them
 // when the caller leaves first, which gone reports.
 func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout time.Duration) (string, bool, error) {
 	s.orch.hold(t.id, ids, true)
@@ -1168,6 +1167,7 @@ func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout
 					reply = s.owedReply(ctx, w.l.meta.ID, since, *w.l.d.Last, reply)
 				}
 			}
+			reply = withLeftRunning(reply, w.l.att, w.l.d.Hold)
 			s.orch.delivered(w.l.meta.ID)
 			if w.l.d.Last != nil && w.l.d.Last.Error != "" {
 				fmt.Fprintf(&b, " (%s)", w.l.d.Last.Error)
@@ -1214,7 +1214,7 @@ func pendingTurn(d thread.Digest) int {
 func heldUntil(got []waited) int64 {
 	var until int64
 	for _, w := range got {
-		if u := w.l.hold.Until; u > 0 && (until == 0 || u < until) {
+		if u := w.l.d.Hold.Until; u > 0 && (until == 0 || u < until) {
 			until = u
 		}
 	}
@@ -2231,26 +2231,22 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			continue
 		}
 		var d thread.Digest
-		var hold projection.ResultHold
 		att := meta.Attention
 		if a, ok := o.s.mgr.Peek(c.child); ok {
-			if got, err := a.Digest(ctx); err == nil {
+			if got, err := a.DigestOwed(ctx, c.since); err == nil {
 				d, att = got, got.Attention
-			}
-			if got, err := a.ResultHold(ctx, c.since); err == nil {
-				hold = got
 			}
 		} else if a, err := o.s.mgr.View(ctx, c.child); err == nil {
 			d, _ = a.Digest(ctx)
 		}
 		title := cmp.Or(meta.Title, "untitled")
-		if hold.Held() {
+		if d.Hold.Held() {
 			// Its turn ended with background tasks out, which its harness
 			// will come back to it with: its result is the turn after.
 			// Nothing marks the hold running out but the clock.
-			o.rescanLater(hold.Until)
+			o.rescanLater(d.Hold.Until)
 		}
-		if st, ok := finished(att, d, hold); ok {
+		if st, ok := finished(att, d); ok {
 			if o.busy(c.child) {
 				// It waits on what it delegated: its answer comes after.
 				continue
@@ -2259,9 +2255,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 			if d.Last != nil {
 				reply = o.s.owedReply(ctx, c.child, c.since, *d.Last, turnText(*d.Last))
 			}
-			if att == projection.AttentionNeedsPrompt && len(hold.Live) > 0 {
-				reply = strings.TrimSpace(reply + "\n\n" + stillRunning(hold.Live))
-			}
+			reply = withLeftRunning(reply, att, d.Hold)
 			// Taken off owed and put in the parent's batch in one step, so
 			// the parent is never seen with neither.
 			o.mu.Lock()
@@ -2310,16 +2304,20 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 	}
 }
 
-// stillRunning is the note on a result sent while background tasks the
-// thread left running are still out: none finished within
-// projection.ShellHold of its last turn, so the result went without them.
-func stillRunning(live []string) string {
-	names := make([]string, len(live))
-	for i, n := range live {
+// withLeftRunning is a finished thread's reply with a note on the
+// background tasks it left running, when the hold on its result ran out
+// with them still out (projection.HoldResult): the result went without them.
+func withLeftRunning(reply, att string, hold projection.ResultHold) string {
+	if len(hold.Live) == 0 || (att != projection.AttentionNeedsPrompt && att != projection.AttentionBackground) {
+		return reply
+	}
+	names := make([]string, len(hold.Live))
+	for i, n := range hold.Live {
 		names[i] = strconv.Quote(clip(n, 120))
 	}
-	return fmt.Sprintf("(Still running: %s. Its last turn ended over %d minutes ago with these running and none has finished since, so this result does not wait for them.)",
+	note := fmt.Sprintf("(Still running: %s, left running by a turn that ended over %d minutes ago. This result does not wait for them.)",
 		strings.Join(names, ", "), int(projection.ShellHold.Minutes()))
+	return strings.TrimSpace(reply + "\n\n" + note)
 }
 
 // add puts news in the parent's wake: a new batch sent after wakeWindow,

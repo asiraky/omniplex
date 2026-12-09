@@ -358,7 +358,7 @@ func (r scheduleRunner) Working(ctx context.Context, runID string) bool {
 	if err != nil {
 		return true // cannot tell: the doubt goes to the run in hand
 	}
-	_, done := finished(l.att, l.d, l.hold)
+	_, done := finished(l.att, l.d)
 	return !done || r.s.orch.busy(runID)
 }
 

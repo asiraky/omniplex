@@ -197,6 +197,18 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 	return until > 0, until
 }
 
+// outlived is when the first of turns to end after a job started ended:
+// the turn the job outlived. ended when none did, as for a job started
+// between turns.
+func outlived(turns []Turn, started, ended int64) int64 {
+	for _, t := range turns {
+		if t.Done && t.FinishedAt >= started {
+			return t.FinishedAt
+		}
+	}
+	return ended
+}
+
 // lastAsked is the index of the latest turn someone asked for: a person, a
 // parent or a schedule. A turn the harness or Omniplex started to carry on
 // (a background task's result, a wakeup, a recovery, a child's news) is
@@ -236,9 +248,10 @@ func (h ResultHold) Held() bool { return h.Until > 0 }
 // after its latest turn ended. A since below 0 is the latest request: the
 // last turn someone asked for, with the turns the thread went on with by
 // itself after it. A shell, monitor or subagent started since
-// that turn and still running holds it until ShellHold after the latest turn
-// ended: each turn that ends with tasks still out starts the bound again,
-// and one that ends with none lets the result go. One that finished after
+// that turn and still running holds it until ShellHold after the first turn
+// it outlived ended: turns that come and go while it runs, a wakeup or a
+// scheduled prompt, do not start the bound again. A turn that ends with none
+// out lets the result go. One that finished after
 // the turn ended holds it WakeGrace more, for the turn the harness opens on
 // it to start. now is passed in so the fold stays free of the wall clock.
 // Nothing holds while a turn runs or before the first: the turn is the
@@ -251,7 +264,8 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 	if since < 0 {
 		since = lastAsked(s.Turns)
 	}
-	from := s.Turns[min(since, n-1)].StartedAt
+	since = min(since, n-1)
+	from := s.Turns[since].StartedAt
 	ended := s.Turns[n-1].FinishedAt
 	var h ResultHold
 	for _, j := range s.Jobs {
@@ -266,7 +280,7 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 			d = j.FinishedAt + WakeGrace.Milliseconds()
 		} else {
 			h.Live = append(h.Live, cmp.Or(j.Name, j.Kind))
-			d = ended + ShellHold.Milliseconds()
+			d = outlived(s.Turns[since:], j.StartedAt, ended) + ShellHold.Milliseconds()
 		}
 		if d > now && d > h.Until {
 			h.Until = d
