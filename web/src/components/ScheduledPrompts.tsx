@@ -25,13 +25,18 @@ function untilLabel(ms: number): string {
   return `in ${Math.round(hours / 24)} days`;
 }
 
-const bad = (s?: string) => s === "missed" || s === "failed";
+const missedOrFailed = (s?: string) => s === "missed" || s === "failed";
+
+// What the line says after the name: the time, then the rule or a warning.
+type LineParts = { when: string; more?: string };
 
 // Whether a schedule needs looking at: it missed or failed, or a repeating
 // one's last firing did. A rescheduled one-off keeps its old outcome as
 // history, not as a problem. Such a line is red and opens by itself.
 function needsAttention(p: ScheduledPrompt): boolean {
-  return bad(p.status) || (!!p.cron && bad(p.lastOutcome));
+  return (
+    missedOrFailed(p.status) || (!!p.cron && missedOrFailed(p.lastOutcome))
+  );
 }
 
 function scheduleName(p: ScheduledPrompt): string {
@@ -49,15 +54,12 @@ function timeOf(p: ScheduledPrompt, now: number): string {
 
 // The collapsed line after the name: when, which never truncates, then how it
 // repeats or what went wrong, which may.
-function lineDetail(
-  p: ScheduledPrompt,
-  now: number,
-): { when: string; more?: string } {
+function lineDetail(p: ScheduledPrompt, now: number): LineParts {
   const at = timeOf(p, now);
-  if (bad(p.status)) return { when: `${p.status} ${at}` };
+  if (missedOrFailed(p.status)) return { when: `${p.status} ${at}` };
   const when = p.status === "ready" ? `due ${at}` : p.cron ? `next ${at}` : at;
   if (!p.cron) return { when };
-  const last = bad(p.lastOutcome) ? ` · last ${p.lastOutcome}` : "";
+  const last = missedOrFailed(p.lastOutcome) ? ` · last ${p.lastOutcome}` : "";
   return { when, more: repeatLabel(p.cron) + last };
 }
 
@@ -67,13 +69,16 @@ function summary(
   visible: ScheduledPrompt[],
   attention: number,
   now: number,
-): { when: string; more?: string } {
+): LineParts {
   const soonest = visible.find(
     (p) => p.status === "pending" || p.status === "ready",
   );
   const more = attention ? `${attention} need attention` : undefined;
   return soonest
-    ? { when: `next ${timeOf(soonest, now)}`, more }
+    ? {
+        when: `${soonest.status === "ready" ? "due" : "next"} ${timeOf(soonest, now)}`,
+        more,
+      }
     : { when: more ?? "" };
 }
 
@@ -109,15 +114,19 @@ export function ScheduledPrompts({
     )
     .sort((a, b) => a.dueAt - b.dueAt);
   const problems = visible.filter(needsAttention);
+  // Keyed by what went wrong and when, not the status, which moves on to
+  // "ready" at a repeating schedule's next firing without anything new wrong.
   const problemKeys = problems.map(
-    (p) => `${p.id}:${p.status}:${p.lastFiredAt ?? ""}`,
+    (p) =>
+      `${p.id}:${missedOrFailed(p.status) ? p.status : p.lastOutcome}:${p.lastFiredAt ?? ""}`,
   );
   // Opened for a problem, it stays open once the problem is dealt with, so
   // the cards do not vanish under the thumb that just pressed Retry. Not
   // saved: the next visit opens for whatever is still wrong.
   if (problemKeys.join() !== shownProblems.join()) {
+    const shown = new Set(shownProblems);
     setShownProblems(problemKeys);
-    if (problemKeys.some((k) => !shownProblems.includes(k))) setOpen(true);
+    if (problemKeys.some((k) => !shown.has(k))) setOpen(true);
   }
   if (!visible.length) return null;
   function toggle() {
@@ -197,7 +206,7 @@ export function ScheduledPrompts({
                     : p.cron
                       ? "Next"
                       : "Scheduled";
-            // Times read in the schedule's own zone, named on the line below.
+            // Times read in the schedule's own zone, named on the card's line below.
             const at = (t: number) =>
               shortTime(t, now, { timeZone: p.timeZone });
             return (
@@ -240,7 +249,9 @@ export function ScheduledPrompts({
                     Last {at(p.lastFiredAt)} ·{" "}
                     <span
                       className={
-                        bad(p.lastOutcome) ? "text-destructive" : undefined
+                        missedOrFailed(p.lastOutcome)
+                          ? "text-destructive"
+                          : undefined
                       }
                     >
                       {outcomes[p.lastOutcome] ?? p.lastOutcome}
@@ -274,7 +285,7 @@ export function ScheduledPrompts({
                     disabled={disabled || !!pending}
                     onClick={() => onEdit(p)}
                   >
-                    {bad(p.status) ? "Reschedule" : "Edit"}
+                    {missedOrFailed(p.status) ? "Reschedule" : "Edit"}
                   </Button>
                   <Button
                     variant="ghost"

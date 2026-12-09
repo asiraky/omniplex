@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScheduledPrompts } from "./ScheduledPrompts";
 import { zoneTag } from "~/lib/scheduleTime";
-import { saveSchedulesOpen } from "~/lib/schedulesOpen";
+import { loadSchedulesOpen, saveSchedulesOpen } from "~/lib/schedulesOpen";
 import { render, wrap } from "~/test/harness";
 import type { ScheduledPrompt } from "~/protocol";
 
 const reader = Intl.DateTimeFormat().resolvedOptions().timeZone;
-// A wall-clock time on the reader's clock, 4 Dec 2026.
 // Zone tags like "GMT+10" go into patterns.
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// A wall-clock time on the reader's clock, 4 Dec 2026.
 const at = (h: number, m: number) => new Date(2026, 11, 4, h, m).getTime();
 
 const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
@@ -112,7 +112,7 @@ describe("scheduled prompts", () => {
     fireEvent.click(line());
     expect(cards()).toHaveLength(1);
     unmount();
-    // Opened, it opens again next time; another thread keeps its own state.
+    // Opened, it opens again next time.
     const again = render(<ScheduledPrompts {...baseProps} schedules={[p]} />);
     expect(cards()).toHaveLength(1);
     fireEvent.click(openLine());
@@ -178,7 +178,7 @@ describe("scheduled prompts", () => {
     fireEvent.click(openLine());
     expect(cards()).toHaveLength(0);
     // Collapsing a problem is not remembered as the thread's choice to open.
-    expect(localStorage.getItem("omniplex.schedules.open.t1")).toBeNull();
+    expect(loadSchedulesOpen("t1")).toBe(false);
 
     rerender(
       wrap(
@@ -236,6 +236,39 @@ describe("scheduled prompts", () => {
       ),
     );
     expect(cards()).toHaveLength(2);
+  });
+
+  it("stays collapsed when a repeating schedule with an old miss comes due", () => {
+    const watch = (status: ScheduledPrompt["status"]) =>
+      schedule({
+        cron: "*/30 * * * *",
+        status,
+        lastFiredAt: 1,
+        lastOutcome: "missed",
+      });
+    const { rerender } = render(
+      <ScheduledPrompts {...baseProps} schedules={[watch("pending")]} />,
+    );
+    fireEvent.click(openLine());
+    rerender(
+      wrap(<ScheduledPrompts {...baseProps} schedules={[watch("ready")]} />),
+    );
+    expect(cards()).toHaveLength(0);
+  });
+
+  it("says a due schedule is due when summing several up", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(at(3, 0));
+    render(
+      <ScheduledPrompts
+        {...baseProps}
+        schedules={[
+          schedule({ id: "a", dueAt: at(2, 45), status: "ready" }),
+          schedule({ id: "b", dueAt: at(4, 15) }),
+        ]}
+      />,
+    );
+    expect(line().textContent).toMatch(/^◷2 schedules· due (2:45am|02:45)$/);
   });
 
   it("does not hold a rescheduled one-off's old miss against it", () => {
