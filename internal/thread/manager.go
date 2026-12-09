@@ -1822,6 +1822,13 @@ func (m *Manager) closeLocked(ctx context.Context, id, reason string) error {
 				return err
 			}
 		}
+		// No actor means none to clear the rollup either: nothing runs in a
+		// closed thread, so only its failures stay.
+		if w := meta.Work; w != nil && *w != w.Settled() {
+			if err := m.store.SetThreadWork(ctx, id, w.Settled()); err != nil {
+				return err
+			}
+		}
 		// No actor means no checkpointer to drop this thread's snapshots.
 		purgeCheckpoints(ctx, meta.Cwd, id, m.logf)
 	}

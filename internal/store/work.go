@@ -19,6 +19,10 @@ type Work struct {
 // Zero reports whether there is nothing to show.
 func (w Work) Zero() bool { return w == Work{} }
 
+// Settled is what is left of w once nothing runs and nothing waits: the
+// failures, which stay until someone dismisses them.
+func (w Work) Settled() Work { return Work{F: w.F} }
+
 // Ptr is w for a row: nil when there is nothing to show.
 func (w Work) Ptr() *Work {
 	if w.Zero() {
@@ -115,7 +119,7 @@ func (s *Store) ZeroLiveWork(ctx context.Context) error {
 		}
 		var w Work
 		if json.Unmarshal([]byte(raw), &w) == nil {
-			w = Work{F: w.F}
+			w = w.Settled()
 		}
 		kept[id] = formatWork(w)
 	}
