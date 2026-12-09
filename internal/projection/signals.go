@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -151,8 +152,9 @@ func normalise(text string) string {
 // ShellHold is how long a background shell or monitor started for a request
 // holds off its done signal. One the harness will wake on settles well inside
 // it; a dev server or a log watcher never ends, and must not keep the request
-// open forever.
-const ShellHold = 30 * time.Minute
+// open forever. The same bound holds a delegated thread's result
+// (HoldResult). A var only so tests can shorten it.
+var ShellHold = 30 * time.Minute
 
 // WakeGrace is how long a job started for a request holds off its done
 // after it finishes. The harness wakes the agent on a finished job, but the
@@ -176,7 +178,7 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 		}
 		var d int64
 		switch {
-		case j.Kind != proto.JobAgent && j.Kind != proto.JobShell && j.Kind != proto.JobMonitor:
+		case !holds(j.Kind):
 			continue
 		case proto.JobDone(j.Status):
 			if j.FinishedAt == 0 {
@@ -193,4 +195,99 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 		}
 	}
 	return until > 0, until
+}
+
+// outlivedAt is the end of the first of turns to end after a job started,
+// the turn the job outlived; ended when none did, as for a job started
+// between turns.
+func outlivedAt(turns []Turn, started, ended int64) int64 {
+	for _, t := range turns {
+		if t.Done && t.FinishedAt >= started {
+			return t.FinishedAt
+		}
+	}
+	return ended
+}
+
+// lastAsked is the index of the latest turn someone asked for: a person, a
+// parent or a schedule. A turn the harness or Omniplex started to carry on
+// (a background task's result, a wakeup, a recovery, a child's news) is
+// still the request before it. 0 when every turn carried on.
+func lastAsked(turns []Turn) int {
+	for i := len(turns) - 1; i >= 0; i-- {
+		switch turns[i].Origin {
+		case proto.OriginWakeup, proto.OriginTask, proto.OriginChildResult, proto.OriginRecovery:
+		default:
+			return i
+		}
+	}
+	return 0
+}
+
+// holds reports a kind of job that holds a request's done or a delegated
+// thread's result: one the agent set going and may come back to.
+func holds(kind string) bool {
+	return kind == proto.JobAgent || kind == proto.JobShell || kind == proto.JobMonitor
+}
+
+// ResultHold is what keeps a thread whose turn has ended from having its
+// result reported: background tasks the agent set going, which the harness
+// will come back to it with. Live names the tasks still running, oldest
+// first, whether or not they still hold: once the hold runs out the result
+// goes without them, and says what was left running.
+type ResultHold struct {
+	Live []string
+	// Until is when the hold runs out, in ms; 0 when nothing holds.
+	Until int64
+}
+
+// Held reports whether the result is still held.
+func (h ResultHold) Held() bool { return h.Until > 0 }
+
+// Lapsed reports a hold that ran out with tasks still live: the result goes
+// without them.
+func (h ResultHold) Lapsed() bool { return len(h.Live) > 0 && !h.Held() }
+
+// HoldResult reports what holds a thread's result, owed from turn since on,
+// after its latest turn ended. A since below 0 is the latest request: the
+// last turn someone asked for, with the turns the thread went on with by
+// itself after it. A shell, monitor or subagent started since that turn
+// and still running holds it until ShellHold after the first turn it
+// outlived ended: turns that come and go while it runs, a wakeup or a
+// scheduled prompt, do not start the bound again. A job that finished after
+// the latest turn ended holds it WakeGrace more, for the turn the harness
+// opens on it to start. A turn that ends with nothing out lets it go. now is passed in so the fold stays free of the wall clock.
+// Nothing holds while a turn runs or before the first: the turn is the
+// caller's to judge.
+func HoldResult(s *State, since int, now int64) ResultHold {
+	n := len(s.Turns)
+	if n == 0 || !s.Turns[n-1].Done {
+		return ResultHold{}
+	}
+	if since < 0 {
+		since = lastAsked(s.Turns)
+	}
+	since = min(since, n-1)
+	from := s.Turns[since].StartedAt
+	ended := s.Turns[n-1].FinishedAt
+	var h ResultHold
+	for _, j := range s.Jobs {
+		if j.StartedAt < from || j.Hidden || !holds(j.Kind) {
+			continue
+		}
+		var d int64
+		if proto.JobDone(j.Status) {
+			if j.FinishedAt < ended {
+				continue
+			}
+			d = j.FinishedAt + WakeGrace.Milliseconds()
+		} else {
+			h.Live = append(h.Live, cmp.Or(j.Name, j.Kind))
+			d = outlivedAt(s.Turns[since:], j.StartedAt, ended) + ShellHold.Milliseconds()
+		}
+		if d > now && d > h.Until {
+			h.Until = d
+		}
+	}
+	return h
 }

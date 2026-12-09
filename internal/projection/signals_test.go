@@ -3,6 +3,7 @@ package projection
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -426,4 +427,65 @@ func TestTheSameQuestionAfterAnAnswerAsksAgain(t *testing.T) {
 	h.add(proto.MessageChunk, proto.MessageChunkPayload{TurnID: "t4", Role: "agent", Kind: "text", BlockID: "m-t4", Delta: "Rebuilt once more.\n\nShall I deploy?"})
 	h.add(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t4", StopReason: proto.StopEndTurn})
 	wantKinds(t, "same question after an answer read mid-turn", h.signals("t4", false), proto.SignalAsk, proto.SignalUpdate)
+}
+
+func TestHoldResult(t *testing.T) {
+	const start, ended, minute = int64(100_000), int64(200_000), int64(60_000)
+	shellCap, grace := ShellHold.Milliseconds(), WakeGrace.Milliseconds()
+	turns := []Turn{
+		{ID: "t0", Done: true, StartedAt: start - 10*minute, FinishedAt: start - 9*minute},
+		{ID: "t1", Done: true, StartedAt: start, FinishedAt: ended},
+	}
+	running := func(name, kind string, startedAt int64) Job {
+		return Job{ID: name, Name: name, Kind: kind, Status: proto.JobRunning, StartedAt: startedAt}
+	}
+	finished := func(name, kind string, startedAt, finishedAt int64) Job {
+		return Job{ID: name, Name: name, Kind: kind, Status: proto.JobCompleted, StartedAt: startedAt, FinishedAt: finishedAt}
+	}
+	for _, c := range []struct {
+		name      string
+		turns     []Turn
+		jobs      []Job
+		since     int
+		now       int64
+		wantLive  []string
+		wantUntil int64
+	}{
+		{name: "nothing", now: ended},
+		{name: "no turns", turns: []Turn{}, jobs: []Job{running("tests", proto.JobShell, start)}, now: ended},
+		{name: "turn still running", turns: []Turn{{ID: "t1", StartedAt: start}}, jobs: []Job{running("tests", proto.JobShell, start)}, now: ended},
+		{name: "shell within the bound", jobs: []Job{running("tests", proto.JobShell, start+1)}, since: 1, now: ended + minute, wantLive: []string{"tests"}, wantUntil: ended + shellCap},
+		{name: "monitor holds like a shell", jobs: []Job{running("ci", proto.JobMonitor, start+1)}, since: 1, now: ended, wantLive: []string{"ci"}, wantUntil: ended + shellCap},
+		{name: "shell past the bound is named but holds no more", jobs: []Job{running("tests", proto.JobShell, start)}, since: 1, now: ended + shellCap, wantLive: []string{"tests"}},
+		{name: "unnamed job goes by its kind", jobs: []Job{{ID: "x", Kind: proto.JobShell, Status: proto.JobRunning, StartedAt: start}}, since: 1, now: ended, wantLive: []string{proto.JobShell}, wantUntil: ended + shellCap},
+		{name: "shell from before the owed turn", jobs: []Job{running("dev server", proto.JobShell, start-10*minute)}, since: 1, now: ended},
+		{name: "owed from an earlier turn reaches its shells, bound from the turn they outlived", jobs: []Job{running("dev server", proto.JobShell, start-10*minute)}, since: 0, now: ended, wantLive: []string{"dev server"}, wantUntil: start - 9*minute + shellCap},
+		{name: "a later turn does not start the bound again", jobs: []Job{running("dev server", proto.JobShell, start-10*minute)}, since: 0, now: start - 9*minute + shellCap, wantLive: []string{"dev server"}},
+		{name: "owed from a turn not yet started counts from the latest", jobs: []Job{running("tests", proto.JobShell, start)}, since: 5, now: ended, wantLive: []string{"tests"}, wantUntil: ended + shellCap},
+		{name: "nothing owed: a shell from an earlier request", turns: []Turn{
+			{ID: "t0", Origin: proto.OriginKickoff, Done: true, StartedAt: start - 10*minute, FinishedAt: start - 9*minute},
+			{ID: "t1", Origin: proto.OriginKickoff, Done: true, StartedAt: start, FinishedAt: ended},
+		}, jobs: []Job{running("dev server", proto.JobShell, start-10*minute)}, since: -1, now: ended},
+		{name: "nothing owed: the request spans the turns the harness carried on with", turns: []Turn{
+			{ID: "t0", Origin: proto.OriginKickoff, Done: true, StartedAt: start - 10*minute, FinishedAt: start - 9*minute},
+			{ID: "t1", Origin: proto.OriginTask, Done: true, StartedAt: start, FinishedAt: ended},
+		}, jobs: []Job{running("tests", proto.JobShell, start-10*minute)}, since: -1, now: ended, wantLive: []string{"tests"}, wantUntil: start - 9*minute + shellCap},
+		{name: "hidden", jobs: []Job{{ID: "h", Name: "h", Kind: proto.JobShell, Status: proto.JobRunning, StartedAt: start, Hidden: true}}, since: 1, now: ended},
+		{name: "inert", jobs: []Job{running("plan", proto.JobInert, start)}, since: 1, now: ended},
+		{name: "finished during the turn", jobs: []Job{finished("build", proto.JobShell, start, ended-1)}, since: 1, now: ended},
+		{name: "finished after the turn, its turn not yet open", jobs: []Job{finished("tests", proto.JobShell, start, ended+minute)}, since: 1, now: ended + minute + 1, wantUntil: ended + minute + grace},
+		{name: "finished after the turn, past the grace", jobs: []Job{finished("tests", proto.JobShell, start, ended+minute)}, since: 1, now: ended + minute + grace},
+		{name: "one finished, one still out", jobs: []Job{finished("lint", proto.JobShell, start, ended+minute), running("tests", proto.JobShell, start)}, since: 1, now: ended + minute, wantLive: []string{"tests"}, wantUntil: ended + shellCap},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &State{Turns: turns, Jobs: c.jobs}
+			if c.turns != nil {
+				s.Turns = c.turns
+			}
+			h := HoldResult(s, c.since, c.now)
+			if !slices.Equal(h.Live, c.wantLive) || h.Until != c.wantUntil || h.Held() != (c.wantUntil > 0) {
+				t.Fatalf("HoldResult = %+v; want live %q until %d", h, c.wantLive, c.wantUntil)
+			}
+		})
+	}
 }
