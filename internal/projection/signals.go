@@ -197,10 +197,10 @@ func JobHold(s *State, since, now int64) (hold bool, until int64) {
 	return until > 0, until
 }
 
-// outlived is when the first of turns to end after a job started ended:
-// the turn the job outlived. ended when none did, as for a job started
+// outlivedAt is the end of the first of turns to end after a job started,
+// the turn the job outlived; ended when none did, as for a job started
 // between turns.
-func outlived(turns []Turn, started, ended int64) int64 {
+func outlivedAt(turns []Turn, started, ended int64) int64 {
 	for _, t := range turns {
 		if t.Done && t.FinishedAt >= started {
 			return t.FinishedAt
@@ -244,16 +244,19 @@ type ResultHold struct {
 // Held reports whether the result is still held.
 func (h ResultHold) Held() bool { return h.Until > 0 }
 
+// Lapsed reports a hold that ran out with tasks still live: the result goes
+// without them.
+func (h ResultHold) Lapsed() bool { return len(h.Live) > 0 && !h.Held() }
+
 // HoldResult reports what holds a thread's result, owed from turn since on,
 // after its latest turn ended. A since below 0 is the latest request: the
 // last turn someone asked for, with the turns the thread went on with by
-// itself after it. A shell, monitor or subagent started since
-// that turn and still running holds it until ShellHold after the first turn
-// it outlived ended: turns that come and go while it runs, a wakeup or a
-// scheduled prompt, do not start the bound again. A turn that ends with none
-// out lets the result go. One that finished after
-// the turn ended holds it WakeGrace more, for the turn the harness opens on
-// it to start. now is passed in so the fold stays free of the wall clock.
+// itself after it. A shell, monitor or subagent started since that turn
+// and still running holds it until ShellHold after the first turn it
+// outlived ended: turns that come and go while it runs, a wakeup or a
+// scheduled prompt, do not start the bound again. A job that finished after
+// the latest turn ended holds it WakeGrace more, for the turn the harness
+// opens on it to start. A turn that ends with nothing out lets it go. now is passed in so the fold stays free of the wall clock.
 // Nothing holds while a turn runs or before the first: the turn is the
 // caller's to judge.
 func HoldResult(s *State, since int, now int64) ResultHold {
@@ -280,7 +283,7 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 			d = j.FinishedAt + WakeGrace.Milliseconds()
 		} else {
 			h.Live = append(h.Live, cmp.Or(j.Name, j.Kind))
-			d = outlived(s.Turns[since:], j.StartedAt, ended) + ShellHold.Milliseconds()
+			d = outlivedAt(s.Turns[since:], j.StartedAt, ended) + ShellHold.Milliseconds()
 		}
 		if d > now && d > h.Until {
 			h.Until = d

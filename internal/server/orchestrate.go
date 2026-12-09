@@ -619,7 +619,7 @@ func finished(att string, d thread.Digest) (status string, ok bool) {
 	case projection.AttentionFailed:
 		return "failed", true
 	case projection.AttentionBackground:
-		if len(d.Hold.Live) == 0 || d.Hold.Held() {
+		if !d.Hold.Lapsed() {
 			return "", false
 		}
 		fallthrough
@@ -1097,8 +1097,9 @@ type waited struct {
 
 // waitOn waits until every thread has finished, one needs the user, or the
 // timeout. Finished threads' results are delivered by the reply. The others
-// are owed to the caller (those that were not yet become so), so a later result still wakes it; so are all of them
-// when the caller leaves first, which gone reports.
+// are owed to the caller (those that were not yet become so), so a later
+// result still wakes it; so are all of them when the caller leaves first,
+// which gone reports.
 func (s *Server) waitOn(ctx context.Context, t toolThread, ids []string, timeout time.Duration) (string, bool, error) {
 	s.orch.hold(t.id, ids, true)
 	defer func() {
@@ -2308,7 +2309,7 @@ func (o *orchestrator) wakes(ctx context.Context, byID map[string]store.ThreadMe
 // background tasks it left running, when the hold on its result ran out
 // with them still out (projection.HoldResult): the result went without them.
 func withLeftRunning(reply, att string, hold projection.ResultHold) string {
-	if len(hold.Live) == 0 || (att != projection.AttentionNeedsPrompt && att != projection.AttentionBackground) {
+	if !hold.Lapsed() || (att != projection.AttentionNeedsPrompt && att != projection.AttentionBackground) {
 		return reply
 	}
 	names := make([]string, len(hold.Live))
