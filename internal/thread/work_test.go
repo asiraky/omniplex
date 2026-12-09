@@ -194,8 +194,8 @@ func jobStatus(t *testing.T, a *Actor, id string) string {
 	return ""
 }
 
-// A thread closed with a shell still running ends the shell in its log, so
-// opening the transcript afterwards does not count it running again.
+// A thread closed with a shell running and an approval open ends both in its
+// log, so opening the transcript afterwards counts neither again.
 func TestClosingAThreadWithALiveShellLeavesNothingRunning(t *testing.T) {
 	st := openRecoveryStore(t)
 	fa := &fakeAdapter{}
@@ -205,7 +205,10 @@ func TestClosingAThreadWithALiveShellLeavesNothingRunning(t *testing.T) {
 	ctx := context.Background()
 
 	startJob(fa, "s1", proto.JobShell, "npm run dev")
-	waitFor(t, func() bool { return storedWork(t, st, id) == store.Work{S: 1} })
+	fa.thread().emit(proto.Emit(proto.PermissionRequested, proto.PermissionRequestedPayload{
+		RequestID: "r1", TurnID: "t0", ToolCallID: "c1", ToolName: "Bash", Title: "run",
+	}))
+	waitFor(t, func() bool { return storedWork(t, st, id) == store.Work{S: 1, W: 1} })
 	if err := mgr.Close(ctx, id, "closed"); err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +222,9 @@ func TestClosingAThreadWithALiveShellLeavesNothingRunning(t *testing.T) {
 	}
 	if s := jobStatus(t, view, "s1"); s != proto.JobStopped {
 		t.Fatalf("closed thread's shell is %q, want stopped", s)
+	}
+	if s, err := view.State(ctx); err != nil || len(s.Pending) != 0 {
+		t.Fatalf("closed thread still asks %+v (%v), want its approval cancelled", s.Pending, err)
 	}
 	if w, sw := view.Work(), storedWork(t, st, id); w != (store.Work{}) || sw != (store.Work{}) {
 		t.Fatalf("reopened closed thread counts %+v (row %+v), want nothing", w, sw)

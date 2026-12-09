@@ -2132,7 +2132,9 @@ func (a *Actor) handle(c command) (stop bool) {
 	case cmdClose:
 		if c.hard {
 			// Nothing runs in a closed thread again, and no resume will come
-			// to finish what the process was running: the log says so now.
+			// to finish what the process was running or answer what it asked:
+			// the log says so now.
+			a.cancelProcessAsks()
 			for _, em := range endJobs(a.state, proto.JobStopped) {
 				a.append(em)
 			}
