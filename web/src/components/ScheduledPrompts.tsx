@@ -157,13 +157,13 @@ export function ScheduledPrompts({
         <span aria-hidden className="shrink-0">
           ◷
         </span>
-        {/* The name gives way first, down to a few letters; then the repeat
-            rule; the time never does. */}
-        <span className="min-w-[6ch] shrink-[1000] truncate font-medium">
-          {name}
-        </span>
+        {/* The name gives way; the repeat rule only past its share of the
+            row; the time never does. */}
+        <span className="min-w-0 truncate font-medium">{name}</span>
         {when && <span className="shrink-0 whitespace-nowrap">· {when}</span>}
-        {more && <span className="min-w-0 truncate">· {more}</span>}
+        {more && (
+          <span className="max-w-[45%] shrink-0 truncate">· {more}</span>
+        )}
         <ChevronDownIcon
           aria-hidden
           className={cn(
