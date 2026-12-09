@@ -604,10 +604,10 @@ func RestoreClosed(ctx context.Context, st *store.Store, meta store.ThreadMeta, 
 	if err != nil {
 		return nil, err
 	}
-	// A thread closed with no actor to finish its jobs, or before a close
-	// finished them, still lists them as running. Its process is long gone,
-	// so they end here, once, as the close would have ended them.
-	closing := endJobs(state, proto.JobStopped)
+	// A thread closed with no actor to finish its jobs and answer its asks,
+	// or before a close did, still lists them as open. Its process is long
+	// gone, so they end here, once, as the close would have ended them.
+	closing := append(cancelledAsks(state), endJobs(state, proto.JobStopped)...)
 	if !state.Closed {
 		closing = append(closing, proto.Emit(proto.ThreadClosed, proto.ThreadClosedPayload{Reason: "closed"}))
 	}
@@ -1303,6 +1303,22 @@ func (a *Actor) JobOutput(ctx context.Context, jobID string, offset int64) (JobO
 // gone. Nobody chose this, so the status is interrupted rather than stopped.
 func interruptedJobs(state *projection.State) []proto.Emission {
 	return endJobs(state, proto.JobInterrupted)
+}
+
+// cancelledAsks answers cancelled every approval and question a state whose
+// process is gone still holds open. Cards are omniplex's own, not the
+// process's, and are left to whoever holds them.
+func cancelledAsks(state *projection.State) []proto.Emission {
+	var out []proto.Emission
+	for _, p := range state.Pending {
+		out = append(out, proto.Emit(proto.PermissionResolved, proto.PermissionResolvedPayload{RequestID: p.RequestID, Outcome: proto.OutcomeCancelled}))
+	}
+	for _, e := range state.Elicitations {
+		if !e.IsCard() {
+			out = append(out, proto.Emit(proto.ElicitationResolved, proto.ElicitationResolvedPayload{RequestID: e.RequestID, Action: "cancel"}))
+		}
+	}
+	return out
 }
 
 // endJobs finishes every job still live in state with status.
@@ -2592,19 +2608,16 @@ func (a *Actor) noteAttention() {
 // is a proposal, not something the harness is blocked on. Cheap enough for
 // every event: the projection keeps the live jobs and failures indexed.
 //
-// With no harness process nothing runs, whatever the log last said: a thread
-// restored to be read holds the jobs of a process that died with the server
-// until a resume finishes them, and counting those would undo the start's
-// ZeroLiveWork. A closed thread waits on no one either: a request its log
-// left open will never be answered.
+// With no harness process nothing runs and nothing waits, whatever the log
+// last said: a thread restored to be read holds the jobs and requests of a
+// process that died with the server until a resume settles them, and
+// counting those would undo the start's ZeroLiveWork. A closed thread has no
+// process for good.
 func (a *Actor) ownWork() store.Work {
 	var w store.Work
 	w.A, w.S, w.M, w.F = a.state.OwnWork(a.workAck)
-	if a.state.Closed {
+	if a.state.Closed || a.sess == nil {
 		return w.Settled()
-	}
-	if a.sess == nil {
-		w.A, w.S, w.M = 0, 0, 0
 	}
 	w.W = len(a.state.Pending)
 	for _, e := range a.state.Elicitations {
