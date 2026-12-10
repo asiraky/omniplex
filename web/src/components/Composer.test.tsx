@@ -1412,3 +1412,102 @@ describe("⇧⌘↵ from an open thread's composer", () => {
     expect(onSendAndNewThread).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a suggested next prompt", () => {
+  const exec = stubExecCommand();
+  const suggestion = "run the tests";
+
+  function Host(props: Partial<React.ComponentProps<typeof Composer>> & { initial?: string }) {
+    const { initial = "", ...over } = props;
+    const [draft, setDraft] = useState(initial);
+    return (
+      <Composer
+        draft={draft}
+        onDraftChange={setDraft}
+        disabled={false}
+        busy={false}
+        onSend={vi.fn()}
+        onCancel={vi.fn()}
+        suggestion={suggestion}
+        {...over}
+      />
+    );
+  }
+  const accept = () => screen.queryByRole("button", { name: "Use suggestion" });
+
+  it("stands in for the placeholder until something is typed, and comes back when it is cleared", () => {
+    render(<Host />);
+    expect(screen.getByText(suggestion)).toBeTruthy();
+    fireEvent.change(box(), { target: { value: "x" } });
+    expect(screen.queryByText(suggestion)).toBeNull();
+    expect(accept()).toBeNull();
+    fireEvent.change(box(), { target: { value: "" } });
+    expect(screen.getByText(suggestion)).toBeTruthy();
+  });
+
+  it("is not offered in a composer that cannot send", () => {
+    render(<Host disabled disabledPlaceholder="Thread closed" />);
+    expect(screen.queryByText(suggestion)).toBeNull();
+    expect(box()).toHaveProperty("placeholder", "Thread closed");
+  });
+
+  it("types it in on Tab, where undo can take it back, caret at the end", () => {
+    const edit = exec.editing();
+    render(<Host />);
+    box().focus();
+    const went = fireEvent.keyDown(box(), { key: "Tab" });
+    expect(went).toBe(false);
+    expect(edit).toHaveBeenCalledWith("insertText", false, suggestion);
+    const el = box() as HTMLTextAreaElement;
+    expect(el.value).toBe(suggestion);
+    expect(el.selectionStart).toBe(suggestion.length);
+    expect(accept()).toBeNull();
+  });
+
+  it("types it in from its button", () => {
+    exec.absent();
+    render(<Host />);
+    fireEvent.click(accept()!);
+    const el = box() as HTMLTextAreaElement;
+    expect(el.value).toBe(suggestion);
+    expect(document.activeElement).toBe(el);
+  });
+
+  it("leaves Tab alone with no suggestion, or with something typed", () => {
+    exec.editing();
+    const { unmount } = render(<Host suggestion={undefined} />);
+    expect(fireEvent.keyDown(box(), { key: "Tab" })).toBe(true);
+    unmount();
+    render(<Host initial="fix it" />);
+    expect(fireEvent.keyDown(box(), { key: "Tab" })).toBe(true);
+    expect(box()).toHaveProperty("value", "fix it");
+  });
+
+  it("leaves shift+Tab to move focus", () => {
+    render(<Host />);
+    expect(fireEvent.keyDown(box(), { key: "Tab", shiftKey: true })).toBe(true);
+    expect(box()).toHaveProperty("value", "");
+  });
+
+  it("sends it as it stands from Send", () => {
+    const onSend = vi.fn();
+    render(<Host onSend={onSend} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send suggestion" }));
+    expect(onSend).toHaveBeenCalledWith(suggestion, { imageIds: [], files: [] }, undefined);
+  });
+
+  it("sends what was typed, not the suggestion, once there is a draft", () => {
+    const onSend = vi.fn();
+    render(<Host onSend={onSend} initial="something else" />);
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledWith("something else", { imageIds: [], files: [] }, undefined);
+  });
+
+  it("is not sent by Enter in an empty composer", () => {
+    const onSend = vi.fn();
+    render(<Host onSend={onSend} />);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByText(suggestion)).toBeTruthy();
+  });
+});

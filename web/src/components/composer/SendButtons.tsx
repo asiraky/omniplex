@@ -172,6 +172,7 @@ export function SendButtons({
   steers,
   hasContent,
   cannotSend,
+  sendLabel,
   scheduleBlock,
   onSend,
   onSendAndNew,
@@ -184,6 +185,8 @@ export function SendButtons({
   /** Text or a sendable attachment is waiting. */
   hasContent: boolean;
   cannotSend: boolean;
+  /** What Send sends, when it is not the draft, such as a suggestion. */
+  sendLabel?: string;
   /** Why scheduling is not on offer right now, shown under it. */
   scheduleBlock?: string;
   /** Undefined sends the server's default way. */
@@ -227,6 +230,7 @@ export function SendButtons({
             busy={busy}
             steers={steers}
             cannotSend={cannotSend}
+            label={sendLabel}
             edged={more}
             onSend={onSend}
             onSendAndNew={onSendAndNew}
@@ -253,6 +257,7 @@ function SendButton({
   busy,
   steers,
   cannotSend,
+  label = "Send",
   edged,
   onSend,
   onSendAndNew,
@@ -260,6 +265,7 @@ function SendButton({
   busy: boolean;
   steers: boolean;
   cannotSend: boolean;
+  label?: string;
   /** The options chevron sits against its right edge. */
   edged: boolean;
   onSend: (delivery?: Delivery) => void;
@@ -285,7 +291,7 @@ function SendButton({
         disabled={cannotSend}
         {...hold.handlers}
         onClick={hold.click(() => onSend())}
-        aria-label={busy ? fallback.label : "Send"}
+        aria-label={busy ? fallback.label : label}
         title={busy ? fallback.title : undefined}
         className={cn(
           "size-11 shrink-0 rounded-full md:size-8",

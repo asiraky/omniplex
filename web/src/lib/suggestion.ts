@@ -1,6 +1,6 @@
 import type { ThreadState } from "~/protocol";
 
-/** What the composer holds, as far as the chip cares. */
+/** What the composer holds, as far as the suggestion cares. */
 export interface ComposerEmptiness {
   /** The draft is the empty string: whitespace is something typed. */
   empty: boolean;
@@ -30,10 +30,10 @@ export function threadSuggestion(state: ThreadState | null): string | null {
 }
 
 /**
- * The text the chip shows, or null for no chip: the thread's suggestion
+ * The suggestion the composer offers, or null for none: the thread's suggestion
  * (threadSuggestion), while the composer is empty. Typing anything hides it;
  * emptying the composer brings it back. A send in flight counts as not empty:
- * the draft clears the moment it goes, and until its turn starts the chip
+ * the draft clears the moment it goes, and until its turn starts the composer
  * would offer a next prompt for a turn that has already been answered.
  */
 export function suggestionShown(suggestion: string | null, composer: ComposerEmptiness): string | null {

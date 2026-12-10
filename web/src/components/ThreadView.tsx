@@ -55,9 +55,9 @@ import type { AuthWires } from "./AuthFlowDialog";
 import { Composer } from "./Composer";
 import { ConnectionStrip } from "./ConnectionStrip";
 import { useComposerItems } from "./composer/useComposerItems";
+import { useComposerSuggestion } from "./composer/useComposerSuggestion";
 import { JobsStrip } from "./JobsStrip";
 import { PermissionPrompt } from "./PermissionPrompt";
-import { SuggestionChip } from "./SuggestionChip";
 import { Transcript } from "./Transcript";
 import { ThreadWork } from "./work/ThreadWork";
 
@@ -706,24 +706,6 @@ function ComposerDock({
           />
         </Suspense>
       )}
-      {/* Directly above the composer, one line: the keyboard opening
-          moves the whole overlay, never this alone. Tapping the text hands
-          it to the composer the way a reply's quote does. */}
-      <SuggestionChip
-        threadId={activeId}
-        draftStore={store.draftStore}
-        outbox={store.outbox}
-        staged={
-          !!activeId &&
-          ((store.attachments[activeId]?.length ?? 0) > 0 || (store.mentions[activeId]?.length ?? 0) > 0)
-        }
-        onEdit={(text) => {
-          if (!activeId) return;
-          store.setDraft(activeId, text);
-          recents.composerRef.current?.focusEnd(text.length);
-        }}
-        onSend={(text) => recents.composerRef.current?.send(text)}
-      />
       <ThreadComposer
         key={activeId}
         activeId={activeId}
@@ -780,6 +762,14 @@ function ThreadComposer({
   const draft = useDraft(store.draftStore, activeId);
   const failed = useFailedSend(store.outbox, activeId);
   const waiting = useWaitingSend(store.outbox, activeId);
+  const attachments = activeId ? store.attachments[activeId] : undefined;
+  const mentions = activeId ? store.mentions[activeId] : undefined;
+  const suggestion = useComposerSuggestion({
+    threadId: activeId,
+    empty: draft === "",
+    staged: !!attachments?.length || !!mentions?.length,
+    outbox: store.outbox,
+  });
   // The one part of the thread view that draws usage (the context meter), so
   // the one that rerenders on a usage tick.
   const state = useThread(useThreadStore(), composerFields, shallow);
@@ -831,16 +821,17 @@ function ThreadComposer({
       }
       onSchedule={() => activeId && schedule.openFromComposer(activeId)}
       onCancel={commands.cancel}
-      attachments={activeId ? (store.attachments[activeId] ?? []) : []}
+      attachments={attachments ?? []}
       onAttachFiles={(files) => activeId && store.attachFiles(activeId, files)}
       onRemoveAttachment={(key) => activeId && store.removeAttachment(activeId, key)}
       onRetryAttachment={(key) => activeId && store.retryUpload(activeId, key)}
       mentionable={mentionable}
-      mentions={activeId ? store.mentions[activeId] : undefined}
+      mentions={mentions}
       onAddMention={(m) => activeId && store.addMention(activeId, m)}
       onRemoveMention={(id) => activeId && store.removeMention(activeId, id)}
       onMentionsSent={() => activeId && store.clearMentions(activeId)}
       waiting={waiting}
+      suggestion={suggestion ?? undefined}
       harnesses={harnesses}
       harness={state.harness}
       instance={meta?.providerInstance ?? ""}
