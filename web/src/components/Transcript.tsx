@@ -208,13 +208,13 @@ type TranscriptProps = {
 //
 // It clears the 2rem fade band that sits on top of the composer and
 // stacks above it, so the gradient washes over scrolling content but
-// never across the button's face. It clears the strip's list too, while that
-// is open (`--strip-list`, its height).
+// never across the button's face. It clears the status panel too, while that
+// is open (`--status-panel`, its height).
 function ScrollToBottom({ onClick }: { onClick: () => void }) {
   return (
     <div
       className="pointer-events-none absolute inset-x-0 z-20 flex justify-center"
-      style={{ bottom: "calc(var(--composer-h, 9rem) + max(2rem, var(--strip-list, 0px) + 0.75rem))" }}
+      style={{ bottom: "calc(var(--composer-h, 9rem) + max(2rem, var(--status-panel, 0px) + 0.75rem))" }}
     >
       <IconButton
         label="Scroll to bottom"
