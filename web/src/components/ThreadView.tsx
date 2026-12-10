@@ -808,7 +808,7 @@ function ThreadComposer({
             },
           }))
       }
-      onSchedule={() => activeId && schedule.openFromComposer(activeId)}
+      onSchedule={(text) => activeId && schedule.openFromComposer(activeId, text)}
       onCancel={commands.cancel}
       attachments={attachments ?? []}
       onAttachFiles={(files) => activeId && store.attachFiles(activeId, files)}

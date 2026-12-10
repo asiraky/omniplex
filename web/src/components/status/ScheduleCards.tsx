@@ -1,5 +1,3 @@
-import { useState } from "react";
-
 import { Button } from "~/components/ui/button";
 import { shortTime } from "~/lib/scheduleTime";
 import { missedOrFailed } from "~/lib/statusBar";
@@ -32,6 +30,8 @@ export function ScheduleCards({
   schedules: visible,
   now,
   disabled,
+  busy,
+  error,
   onEdit,
   onAction,
   onOpenThread,
@@ -40,24 +40,15 @@ export function ScheduleCards({
   schedules: ScheduledPrompt[];
   now: number;
   disabled?: boolean;
+  /** An action is on its way. */
+  busy: boolean;
+  /** Why the last action failed, or "". */
+  error: string;
   onEdit: (p: ScheduledPrompt) => void;
-  onAction: (action: string, p: ScheduledPrompt) => Promise<void>;
+  onAction: (action: string, p: ScheduledPrompt) => void;
   /** Opens a new-thread schedule's last run. */
   onOpenThread?: (id: string) => void;
 }) {
-  const [pending, setPending] = useState("");
-  const [error, setError] = useState("");
-  async function action(name: string, p: ScheduledPrompt) {
-    setPending(p.id);
-    setError("");
-    try {
-      await onAction(name, p);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setPending("");
-    }
-  }
   return (
     <section aria-label="Scheduled messages" className="space-y-1.5 p-1.5">
       {visible.map((p) => {
@@ -150,15 +141,15 @@ export function ScheduleCards({
             <div className="mt-0.5 flex flex-wrap gap-1 sm:mt-1">
               <Button
                 variant="ghost"
-                disabled={disabled || !!pending}
+                disabled={disabled || busy}
                 onClick={() => onEdit(p)}
               >
                 {missedOrFailed(p.status) ? "Reschedule" : "Edit"}
               </Button>
               <Button
                 variant="ghost"
-                disabled={disabled || !!pending}
-                onClick={() => void action("send_schedule", p)}
+                disabled={disabled || busy}
+                onClick={() => onAction("send_schedule", p)}
               >
                 {p.status === "failed"
                   ? "Retry now"
@@ -168,8 +159,8 @@ export function ScheduleCards({
               </Button>
               <Button
                 variant="ghost"
-                disabled={disabled || !!pending}
-                onClick={() => void action("cancel_schedule", p)}
+                disabled={disabled || busy}
+                onClick={() => onAction("cancel_schedule", p)}
               >
                 Cancel
               </Button>

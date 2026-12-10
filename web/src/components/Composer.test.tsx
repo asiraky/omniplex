@@ -364,10 +364,10 @@ describe("a message that came back unsent", () => {
   });
 });
 
-describe("the send button's options", () => {
-  const openOptions = () =>
-    fireEvent.pointerDown(screen.getByRole("button", { name: "More send options" }), { button: 0, ctrlKey: false });
+const openOptions = () =>
+  fireEvent.pointerDown(screen.getByRole("button", { name: "More send options" }), { button: 0, ctrlKey: false });
 
+describe("the send button's options", () => {
   it("sends now from the menu", async () => {
     const { onSend } = mount({ draft: "ship it", onSchedule: vi.fn() });
     openOptions();
@@ -1494,6 +1494,19 @@ describe("a suggested next prompt", () => {
     render(<Host onSend={onSend} />);
     fireEvent.click(screen.getByRole("button", { name: "Send suggestion" }));
     expect(onSend).toHaveBeenCalledWith(suggestion, { imageIds: [], files: [] }, undefined);
+  });
+
+  it("schedules it as it stands, and the draft once there is one", async () => {
+    const onSchedule = vi.fn();
+    const { rerender } = render(<Host onSchedule={onSchedule} />);
+    openOptions();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Schedule send…" }));
+    expect(onSchedule).toHaveBeenLastCalledWith(suggestion);
+
+    rerender(<Host onSchedule={onSchedule} initial="later" key="typed" />);
+    openOptions();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Schedule send…" }));
+    expect(onSchedule).toHaveBeenLastCalledWith(undefined);
   });
 
   it("sends what was typed, not the suggestion, once there is a draft", () => {

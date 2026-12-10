@@ -117,7 +117,9 @@ interface ComposerProps {
       thread" under Send: held on a phone, ⇧⌘↵ on a keyboard. Never called for
       a send that was held back. */
   onSendAndNewThread?: () => void;
-  onSchedule?: () => void;
+  /** Opens the schedule editor on the draft, or on text when given: the
+      suggestion an empty composer offers. */
+  onSchedule?: (text?: string) => void;
   /** Why the caller can't schedule right now, ahead of the composer's own reasons. */
   scheduleBlocked?: string;
   onCancel: () => void;
@@ -661,7 +663,7 @@ export function Composer({
             scheduleBlock={scheduleBlocked || scheduleBlock}
             onSend={(delivery) => void send(delivery, undefined, offered)}
             onSendAndNew={sendAndNew && (() => sendAndNew(offered))}
-            onSchedule={onSchedule}
+            onSchedule={onSchedule && (() => onSchedule(offered || undefined))}
             onCancel={onCancel}
           />
         </div>

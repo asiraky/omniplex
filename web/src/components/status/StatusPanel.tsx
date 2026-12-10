@@ -25,7 +25,11 @@ export interface StatusPanelProps {
   onShowInChat: (node: WorkNode) => void;
   onOpenAll: () => void;
   onEditSchedule: (p: ScheduledPrompt) => void;
-  onScheduleAction: (action: string, p: ScheduledPrompt) => Promise<void>;
+  /** A schedule action is on its way: no other can start. */
+  scheduleBusy: boolean;
+  /** Why the last schedule action failed, or "". */
+  scheduleError: string;
+  onScheduleAction: (action: string, p: ScheduledPrompt) => void;
   /** Opens a new-thread schedule's last run. */
   onOpenRun: (id: string) => void;
 }
@@ -43,6 +47,8 @@ export function StatusPanel({
   rootId,
   phone,
   disabled,
+  scheduleBusy,
+  scheduleError,
   onOpenRow,
   onShowInChat,
   onOpenAll,
@@ -52,16 +58,24 @@ export function StatusPanel({
 }: StatusPanelProps) {
   const shown = rows.slice(0, ROWS);
   const more = rows.length - shown.length;
-  // Its height, for what floats over the transcript to stand clear of.
+  // Its height, for what floats over the transcript to stand clear of. And
+  // no taller than the room above the bar: a tall card or draft under it
+  // would otherwise push the panel's top off the screen, out of reach of its
+  // own scrolling. Whatever in the layout grows moves the bar.
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current!;
     const layout = el.closest<HTMLElement>("[data-thread-layout]");
     if (!layout) return;
-    const set = () => layout.style.setProperty("--status-panel", `${el.offsetHeight}px`);
+    const set = () => {
+      const room = el.parentElement!.getBoundingClientRect().top - layout.getBoundingClientRect().top - 8;
+      el.style.maxHeight = room > 0 ? `min(60dvh, ${room}px)` : "";
+      layout.style.setProperty("--status-panel", `${el.offsetHeight}px`);
+    };
     set();
     const ro = new ResizeObserver(set);
     ro.observe(el);
+    for (const c of layout.children) ro.observe(c);
     return () => {
       ro.disconnect();
       layout.style.removeProperty("--status-panel");
@@ -91,6 +105,8 @@ export function StatusPanel({
             schedules={schedules}
             now={now}
             disabled={disabled}
+            busy={scheduleBusy}
+            error={scheduleError}
             onEdit={onEditSchedule}
             onAction={onScheduleAction}
             onOpenThread={onOpenRun}

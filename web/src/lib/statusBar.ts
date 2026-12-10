@@ -3,6 +3,7 @@
 // problem.
 
 import type { ScheduledPrompt } from "~/protocol";
+import type { ThreadTree } from "~/threadTree";
 
 import { stripSegments, type LiveRow, type StripState, type WorkRollup } from "./work";
 
@@ -49,6 +50,22 @@ export function workProblemKeys(rows: readonly LiveRow[], waiting: readonly { id
   }
   for (const t of waiting) keys.add(`thread:${t.id}:${t.attention ?? ""}`);
   return [...keys];
+}
+
+/**
+ * Where a waiting row goes: the thread actually asking, which can sit under the
+ * row's delegated thread rather than be it. `needsYou` is needsYouUnder's list,
+ * parents first, so a row that asks itself goes to itself.
+ */
+export function askingUnder(tree: ThreadTree, needsYou: readonly { id: string }[], id: string): string {
+  for (const t of needsYou) {
+    const seen = new Set<string>();
+    for (let at = tree.byId.get(t.id); at && !seen.has(at.id); at = at.parentId ? tree.byId.get(at.parentId) : undefined) {
+      if (at.id === id) return t.id;
+      seen.add(at.id);
+    }
+  }
+  return id;
 }
 
 // The problems each thread's bar has opened for, for as long as the page

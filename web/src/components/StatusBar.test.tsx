@@ -60,7 +60,7 @@ function mount(props: Partial<StatusBarProps> = {}, work: Work = {}) {
   const ui = (p: Partial<StatusBarProps>, w: Work) => {
     const tree = threadTree([
       thread("s1", { workAckSeq: w.ackSeq ?? 0 }),
-      ...(w.children ?? []).map((c) => ({ ...c, parentId: "s1" })),
+      ...(w.children ?? []).map((c) => ({ parentId: "s1", ...c })),
     ]);
     return (
       <ThreadStoreContext.Provider value={store}>
@@ -207,6 +207,16 @@ describe("StatusBar's panel", () => {
     expect(rowNames()).toEqual(["Broke, no network", "B, Writing", "A, working…", expect.stringMatching(/^sh1,/)]);
   });
 
+  it("goes from a delegated thread to the one under it that is asking", async () => {
+    const deep = thread("deep", { title: "Deep", parentId: "mid", attention: "needs_permission" });
+    const on = await open(
+      { rollup: roll({ needsYou: 1 }), needsYou: [deep] },
+      { children: [thread("mid", { title: "Mid", attention: "working" }), deep] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Mid,/ }));
+    expect(on.onOpenWaiting).toHaveBeenCalledWith("deep");
+  });
+
   it("opens a job, a thread, a waiting thread and everything, closing as it goes", async () => {
     const on = await open(
       { rollup: roll({ running: 2, needsYou: 1 }), needsYou: [thread("ask", { attention: "needs_permission" })] },
@@ -275,6 +285,23 @@ describe("StatusBar's panel", () => {
     on.onScheduleAction.mockRejectedValueOnce(new Error("provider is out of tokens"));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send now" })));
     expect(screen.getByRole("alert").textContent).toBe("provider is out of tokens");
+  });
+
+  it("keeps an action in flight, and its failure, across closing the panel", async () => {
+    const on = await open({ schedules: [schedule({ prompt: "deploy" })] });
+    let fail!: (e: Error) => void;
+    on.onScheduleAction.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)));
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+    fireEvent.click(openBar());
+    expect(panel()).toBeNull();
+    fireEvent.click(bar());
+    await screen.findByRole("region", { name: "Work and schedules" });
+    expect(screen.getByRole("button", { name: "Send now" })).toHaveProperty("disabled", true);
+
+    fireEvent.click(openBar());
+    await act(async () => fail(new Error("provider is out of tokens")));
+    expect(screen.getByRole("alert").textContent).toBe("provider is out of tokens");
+    expect(screen.getByRole("button", { name: "Send now" })).toHaveProperty("disabled", false);
   });
 
   it("counts down from the time of the render, not the last minute tick", async () => {

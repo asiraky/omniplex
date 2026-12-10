@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
 import { chunk } from "~/lib/chunk";
 import {
+  askingUnder,
   barSegments,
   fitSegments,
   hasNewProblem,
@@ -157,6 +158,22 @@ function Bar({
 
   const { loaded: Panel } = useChunk(panelChunk, open);
   const close = useCallback(() => setOpen(false), []);
+  // Held here, not in the panel: closing it mid-action must neither free the
+  // buttons for a second press nor lose what went wrong. An error opens it.
+  const [acting, setActing] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const runScheduleAction = async (action: string, p: ScheduledPrompt) => {
+    setActing(true);
+    setActionError("");
+    try {
+      await onScheduleAction(action, p);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+      setOpen(true);
+    } finally {
+      setActing(false);
+    }
+  };
   useEffect(() => {
     if (!open) return;
     // Bubbling, after a menu or dialog has had the key: those claim it with
@@ -188,8 +205,9 @@ function Bar({
     };
   const openRow = (row: LiveRow) => {
     const { node } = row;
-    if (node.kind === "thread") (row.state === "waiting" ? onOpenWaiting : onOpenThread)(node.id);
-    else onOpenJob(node.id);
+    if (node.kind !== "thread") onOpenJob(node.id);
+    else if (row.state === "waiting") onOpenWaiting(askingUnder(tree, needsYou, node.id));
+    else onOpenThread(node.id);
   };
 
   return (
@@ -208,7 +226,9 @@ function Bar({
             onShowInChat={going(onShowInChat)}
             onOpenAll={going(onOpenWork)}
             onEditSchedule={onEditSchedule}
-            onScheduleAction={onScheduleAction}
+            scheduleBusy={acting}
+            scheduleError={actionError}
+            onScheduleAction={(action, p) => void runScheduleAction(action, p)}
             onOpenRun={going(onOpenThread)}
           />
         )}
