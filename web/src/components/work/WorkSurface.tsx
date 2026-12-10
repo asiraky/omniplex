@@ -2,7 +2,7 @@ import { ArrowLeftIcon, ChevronRightIcon, HistoryIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
-import type { WorkFocus, WorkSection } from "~/app/usePanel";
+import type { WorkFocus } from "~/app/usePanel";
 import { RetryRow } from "~/components/RetryRow";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -66,6 +66,9 @@ export interface WorkSurfaceProps {
 }
 
 /** One step into the tree: a job, or a delegated thread's own work. */
+/** A section of the Work view, as its pills name them. */
+type WorkSection = "needsYou" | "failed" | "running" | "watching";
+
 type View =
   | { kind: "job"; threadId: string; jobId: string; job?: Job }
   | { kind: "thread"; threadId: string };

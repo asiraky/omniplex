@@ -4,7 +4,6 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
 import { chunk } from "~/lib/chunk";
 import {
-  askingUnder,
   barSegments,
   fitSegments,
   hasNewProblem,
@@ -19,7 +18,7 @@ import {
 import { cn } from "~/lib/utils";
 import { liveRows, stripSegments, workSections, type LiveRow, type StripState, type WorkNode, type WorkRollup } from "~/lib/work";
 import type { ScheduledPrompt, ThreadMeta, ThreadState } from "~/protocol";
-import type { ThreadTree } from "~/threadTree";
+import { askingUnder, type ThreadTree } from "~/threadTree";
 import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
 import { useNow } from "~/useNow";
@@ -188,7 +187,7 @@ function Bar({
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);
 
-  const segments = barSegments({ rollup, rows, schedules: visible, desktop, now, timeOf });
+  const segments = barSegments({ rollup, rows, schedules: visible, now, timeOf });
   const shown = useFit(segments);
   const firstShown = segments.find((s) => shown.keys.has(s.key));
   const worst = segments.find((s) => s.urgent);

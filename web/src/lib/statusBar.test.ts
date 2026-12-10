@@ -82,7 +82,7 @@ describe("fitSegments", () => {
 });
 
 describe("barSegments", () => {
-  const base = { rollup: NONE, rows: [] as LiveRow[], schedules: [] as ScheduledPrompt[], desktop: true, now: Date.now() };
+  const base = { rollup: NONE, rows: [] as LiveRow[], schedules: [] as ScheduledPrompt[], now: Date.now() };
 
   it("puts what needs the user, what failed and a broken schedule first, then the work, then the next schedule", () => {
     expect(
@@ -117,18 +117,15 @@ describe("barSegments", () => {
     expect(keys({ ...base, rollup: roll({ running: 2, watching: 1 }) })).toEqual(["running", "watching"]);
   });
 
-  it("leaves shells out on a phone when there is anything else to say", () => {
-    expect(
-      keys({
-        ...base,
-        desktop: false,
-        rollup: roll({ failed: 1, watching: 1 }),
-        rows: [row("sh", { kind: "shell", muted: true })],
-      }),
-    ).toEqual(["failed"]);
-    expect(
-      keys({ ...base, desktop: false, rollup: roll({ watching: 1 }), rows: [row("sh", { kind: "shell", muted: true })] }),
-    ).toEqual(["named"]);
+  it("counts a shell beside what it names, and names it when it is all there is", () => {
+    const rollup = roll({ running: 1, watching: 1 });
+    const rows = [row("deploy", { kind: "thread" }), row("sh", { kind: "shell", muted: true })];
+    const segs = barSegments({ ...base, rollup, rows });
+    expect(segs.map((s) => s.key)).toEqual(["named", "more"]);
+    expect(segs[1]).toMatchObject({ count: 1 });
+    expect(keys({ ...base, rollup: roll({ watching: 1 }), rows: [row("sh", { kind: "shell", muted: true })] })).toEqual([
+      "named",
+    ]);
   });
 
   it("shows the soonest schedule still to fire as its time alone", () => {

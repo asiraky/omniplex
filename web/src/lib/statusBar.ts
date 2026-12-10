@@ -3,7 +3,6 @@
 // problem.
 
 import type { ScheduledPrompt } from "~/protocol";
-import type { ThreadTree } from "~/threadTree";
 
 import { stripSegments, type LiveRow, type StripState, type WorkRollup } from "./work";
 
@@ -52,22 +51,6 @@ export function workProblemKeys(rows: readonly LiveRow[], waiting: readonly { id
   return [...keys];
 }
 
-/**
- * Where a waiting row goes: the thread actually asking, which can sit under the
- * row's delegated thread rather than be it. `needsYou` is needsYouUnder's list,
- * parents first, so a row that asks itself goes to itself.
- */
-export function askingUnder(tree: ThreadTree, needsYou: readonly { id: string }[], id: string): string {
-  for (const t of needsYou) {
-    const seen = new Set<string>();
-    for (let at = tree.byId.get(t.id); at && !seen.has(at.id); at = at.parentId ? tree.byId.get(at.parentId) : undefined) {
-      if (at.id === id) return t.id;
-      seen.add(at.id);
-    }
-  }
-  return id;
-}
-
 // The problems each thread's bar has opened for, for as long as the page
 // lives: leaving a thread and coming back is not a new problem.
 const shown = new Map<string, readonly string[]>();
@@ -108,15 +91,13 @@ export type BarSegment =
 /**
  * The closed bar, most urgent first: what needs the user, what failed, a
  * schedule that went wrong; then the one thing most worth watching and how
- * many more; then when the next schedule goes. A phone leaves out shells and
- * monitors when there is anything else to say: they are never a reason to
- * look.
+ * many more; then when the next schedule goes. What does not fit drops
+ * from the end: fitSegments.
  */
 export function barSegments({
   rollup,
   rows,
   schedules,
-  desktop,
   now,
   timeOf,
 }: {
@@ -125,13 +106,11 @@ export function barSegments({
   rows: readonly LiveRow[];
   /** visibleSchedules. */
   schedules: readonly ScheduledPrompt[];
-  desktop: boolean;
   now: number;
   /** shortTime, once its code is in: without it a schedule is its mark alone. */
   timeOf?: (at: number, now: number) => string;
 }): BarSegment[] {
-  const all = stripSegments(rollup);
-  const work = desktop || all.length === 1 ? all : all.filter((s) => s.state !== "watching");
+  const work = stripSegments(rollup);
   const out: BarSegment[] = [];
   for (const s of work) {
     if (s.state === "needsYou" || s.state === "failed") out.push({ key: s.state, kind: "count", ...s, urgent: true });

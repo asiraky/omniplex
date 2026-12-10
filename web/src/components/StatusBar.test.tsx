@@ -122,13 +122,10 @@ describe("StatusBar", () => {
     expect(label()).toBe("1 needs you, 3 failed, 4 running, 2 watching");
   });
 
-  it("drops watching on a phone when there is anything else to say, and keeps it when it is all", () => {
+  it("counts shells and monitors on a phone too, leaving the fit to drop them", () => {
     viewport("phone");
     mount({ rollup: roll({ running: 1, watching: 2 }) });
-    expect(label()).toBe("1 running");
-    cleanup();
-    mount({ rollup: roll({ watching: 2 }) });
-    expect(label()).toBe("2 watching");
+    expect(label()).toBe("1 running, 2 watching");
   });
 
   it("names the one thing live and how many more, counting what the badge counts", () => {

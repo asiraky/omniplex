@@ -8,9 +8,6 @@ import type { ThreadStore } from "./threadStore";
 
 export type PanelControls = ReturnType<typeof usePanel>;
 
-/** A section of the Work view, as its pills name them. */
-export type WorkSection = "needsYou" | "failed" | "running" | "watching";
-
 /** What the Work view was asked to show: a job, or the list.
     Each new nonce applies it again, whatever is on screen. */
 export interface WorkFocus {
