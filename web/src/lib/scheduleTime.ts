@@ -122,18 +122,3 @@ export function repeatLabel(cron: string): string {
   }
   return cron;
 }
-// The zone to name beside a time shown in timeZone, or "" when the reader's
-// clock reads the same there. reader is for tests; the app passes none and
-// gets the browser's.
-export function zoneTag(
-  at: number,
-  timeZone: string,
-  reader = Intl.DateTimeFormat().resolvedOptions().timeZone,
-): string {
-  if (localDateTime(at, timeZone) === localDateTime(at, reader)) return "";
-  return (
-    new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" })
-      .formatToParts(at)
-      .find((p) => p.type === "timeZoneName")?.value ?? timeZone
-  );
-}

@@ -55,9 +55,9 @@ import type { AuthWires } from "./AuthFlowDialog";
 import { Composer } from "./Composer";
 import { ConnectionStrip } from "./ConnectionStrip";
 import { useComposerItems } from "./composer/useComposerItems";
-import { JobsStrip } from "./JobsStrip";
+import { useComposerSuggestion } from "./composer/useComposerSuggestion";
 import { PermissionPrompt } from "./PermissionPrompt";
-import { SuggestionChip } from "./SuggestionChip";
+import { StatusBar } from "./StatusBar";
 import { Transcript } from "./Transcript";
 import { ThreadWork } from "./work/ThreadWork";
 
@@ -79,10 +79,6 @@ const ScheduleDialog = lazy(() =>
 const ChildPrompt = lazy(() => import("./ChildPrompt"));
 // Opens on "Edit from here", which most threads never see.
 const RewindSheet = lazy(() => import("./transcript/RewindSheet"));
-// Only a thread with a schedule shows it.
-const ScheduledPrompts = lazy(() =>
-  import("./ScheduledPrompts").then((m) => ({ default: m.ScheduledPrompts })),
-);
 
 /**
  * The attached thread: its transcript, and floating over the tail of it the
@@ -598,7 +594,7 @@ function ComposerDock({
   // A child's request waits behind this thread's own, which holds this turn:
   // one card at a time, so a question's digit keys answer one question.
   const childPrompt = !pending && !elicitation ? childPrompts.prompts[0] : undefined;
-  // The jobs strip goes to a waiting child: to its card, when that is the one
+  // The status bar goes to a waiting child: to its card, when that is the one
   // above the composer, where it is answered without leaving; else into the
   // child, whose own card is above its composer.
   const openWaiting = (id: string) => {
@@ -609,19 +605,26 @@ function ComposerDock({
   const editing = schedule.editing;
   return (
     <>
-      {/* Above anything waiting for an answer, so its list never opens over
-          one, and it is in the same place whatever else is stacked here. */}
+      {/* Above anything waiting for an answer, so its panel never opens
+          over one, and it is in the same place whatever else is stacked here. */}
       {activeId && (
-        <JobsStrip
+        <StatusBar
+          // Per thread: what it opened for, and whether it is open, are this
+          // thread's alone.
+          key={`status:${activeId}`}
           threadId={activeId}
           tree={tree}
           rollup={rollup}
           needsYou={delegatedNeedsYou}
-          onOpen={(section) => panel.openJobs(undefined, section)}
+          schedules={state.scheduledPrompts}
+          schedulesDisabled={state.closed || workspace.busy || workspace.failed}
+          onOpenWork={() => panel.openJobs()}
           onOpenJob={(id) => panel.openJobs(id)}
           onOpenThread={onOpenThread}
           onOpenWaiting={openWaiting}
           onShowInChat={onShowInChat}
+          onEditSchedule={(p) => schedule.openExisting(activeId, p)}
+          onScheduleAction={(action, p) => schedule.runAction(activeId, action, p)}
         />
       )}
 
@@ -680,20 +683,6 @@ function ComposerDock({
         </Suspense>
       )}
 
-      {activeId && !!state.scheduledPrompts?.length && (
-        <Suspense fallback={null}>
-          <ScheduledPrompts
-            // Its own key: ThreadComposer is a sibling keyed by activeId too.
-            key={`schedules:${activeId}`}
-            threadId={activeId}
-            schedules={state.scheduledPrompts}
-            disabled={state.closed || workspace.busy || workspace.failed}
-            onEdit={(p) => schedule.openExisting(activeId, p)}
-            onAction={(action, p) => schedule.runAction(activeId, action, p)}
-            onOpenThread={onOpenThread}
-          />
-        </Suspense>
-      )}
       {editing && (
         <Suspense fallback={null}>
           <ScheduleDialog
@@ -706,24 +695,6 @@ function ComposerDock({
           />
         </Suspense>
       )}
-      {/* Directly above the composer, one line: the keyboard opening
-          moves the whole overlay, never this alone. Tapping the text hands
-          it to the composer the way a reply's quote does. */}
-      <SuggestionChip
-        threadId={activeId}
-        draftStore={store.draftStore}
-        outbox={store.outbox}
-        staged={
-          !!activeId &&
-          ((store.attachments[activeId]?.length ?? 0) > 0 || (store.mentions[activeId]?.length ?? 0) > 0)
-        }
-        onEdit={(text) => {
-          if (!activeId) return;
-          store.setDraft(activeId, text);
-          recents.composerRef.current?.focusEnd(text.length);
-        }}
-        onSend={(text) => recents.composerRef.current?.send(text)}
-      />
       <ThreadComposer
         key={activeId}
         activeId={activeId}
@@ -780,6 +751,14 @@ function ThreadComposer({
   const draft = useDraft(store.draftStore, activeId);
   const failed = useFailedSend(store.outbox, activeId);
   const waiting = useWaitingSend(store.outbox, activeId);
+  const attachments = activeId ? store.attachments[activeId] : undefined;
+  const mentions = activeId ? store.mentions[activeId] : undefined;
+  const suggestion = useComposerSuggestion({
+    threadId: activeId,
+    empty: draft === "",
+    staged: !!attachments?.length || !!mentions?.length,
+    outbox: store.outbox,
+  });
   // The one part of the thread view that draws usage (the context meter), so
   // the one that rerenders on a usage tick.
   const state = useThread(useThreadStore(), composerFields, shallow);
@@ -829,18 +808,19 @@ function ThreadComposer({
             },
           }))
       }
-      onSchedule={() => activeId && schedule.openFromComposer(activeId)}
+      onSchedule={(text) => activeId && schedule.openFromComposer(activeId, text)}
       onCancel={commands.cancel}
-      attachments={activeId ? (store.attachments[activeId] ?? []) : []}
+      attachments={attachments ?? []}
       onAttachFiles={(files) => activeId && store.attachFiles(activeId, files)}
       onRemoveAttachment={(key) => activeId && store.removeAttachment(activeId, key)}
       onRetryAttachment={(key) => activeId && store.retryUpload(activeId, key)}
       mentionable={mentionable}
-      mentions={activeId ? store.mentions[activeId] : undefined}
+      mentions={mentions}
       onAddMention={(m) => activeId && store.addMention(activeId, m)}
       onRemoveMention={(id) => activeId && store.removeMention(activeId, id)}
       onMentionsSent={() => activeId && store.clearMentions(activeId)}
       waiting={waiting}
+      suggestion={suggestion ?? undefined}
       harnesses={harnesses}
       harness={state.harness}
       instance={meta?.providerInstance ?? ""}
@@ -882,8 +862,8 @@ const composerWritable = (state: Pick<ThreadState, "closed" | "phase"> | null) =
   !!state && !state.closed && phaseTakesMessages(state.phase);
 const harnessOf = (state: ThreadState | null) => state?.harness;
 
-// What the dock draws. Not jobs: the strip selects those itself, so a job's
-// progress rerenders the strip and not the prompts and composer beside it.
+// What the dock draws. Not jobs: the status bar selects those itself, so a job's
+// progress rerenders the bar and not the prompts and composer beside it.
 // Null with no thread: the store lets go of the state the moment a thread is
 // left, and the subscribers hear of it before the app has unmounted them.
 function dockFields(s: ThreadState | null) {

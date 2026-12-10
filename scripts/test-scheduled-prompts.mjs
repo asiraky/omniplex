@@ -24,10 +24,8 @@ async function open(width, id = threadId) {
     viewport: { width, height: width < 600 ? 844 : 1000 },
     timezoneId: "Australia/Brisbane",
   });
-  // Schedules collapse to one line by default; these flows act on the cards.
   await context.addInitScript((id) => {
     localStorage.setItem("omniplex.lastThread", id);
-    localStorage.setItem(`omniplex.schedules.open.${id}`, "1");
   }, id);
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
@@ -95,6 +93,14 @@ async function hitLimit(pages, id, prompt, queued) {
   assert.ok(!(await deliveries()).includes(queued), "held queue was sent");
   return armed[0];
 }
+// The cards sit in the status bar's panel, closed until the bar is tapped. A
+// failed schedule opens it by itself, so it is only tapped while closed.
+async function showSchedules(page) {
+  const bar = page.locator("[data-status-bar]");
+  await bar.waitFor();
+  if ((await bar.getAttribute("aria-expanded")) !== "true") await bar.click();
+  await page.getByRole("region", { name: "Scheduled messages" }).waitFor();
+}
 // Scheduling sits in the send button's menu.
 async function scheduleSend(page) {
   await page
@@ -112,6 +118,7 @@ async function create(page, text, minutes = "60") {
     .getByRole("button", { name: "Schedule message", exact: true })
     .click();
   await dialog.waitFor({ state: "hidden" });
+  await showSchedules(page);
   const card = page.locator("[data-schedule-id]").filter({ hasText: text });
   await card.waitFor();
   return card;
@@ -150,6 +157,8 @@ try {
     .filter({ hasText: "Edited overnight work" });
   await card.waitFor();
   await page.reload();
+  // Open or closed is not kept: a reload starts closed.
+  await showSchedules(page);
   await card.waitFor();
   await page.screenshot({
     animations: "disabled",
@@ -182,6 +191,7 @@ try {
     (p) => p.prompt === "Absolute timezone check",
   );
   assert.equal(absolute.dueAt, expected.getTime());
+  await showSchedules(page);
   card = page
     .locator("[data-schedule-id]")
     .filter({ hasText: "Absolute timezone check" });

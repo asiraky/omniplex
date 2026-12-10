@@ -2,7 +2,7 @@ import { ArrowLeftIcon, ChevronRightIcon, HistoryIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
-import type { WorkFocus, WorkSection } from "~/app/usePanel";
+import type { WorkFocus } from "~/app/usePanel";
 import { RetryRow } from "~/components/RetryRow";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -66,6 +66,9 @@ export interface WorkSurfaceProps {
 }
 
 /** One step into the tree: a job, or a delegated thread's own work. */
+/** A section of the Work view, as its pills name them. */
+type WorkSection = "needsYou" | "failed" | "running" | "watching";
+
 type View =
   | { kind: "job"; threadId: string; jobId: string; job?: Job }
   | { kind: "thread"; threadId: string };
@@ -124,14 +127,12 @@ export function WorkSurface(props: WorkSurfaceProps) {
   const workAckSeq = row?.workAckSeq ?? 0;
 
   const [stack, setStack] = useState<View[]>([]);
-  const [section, setSection] = useState<{ id: WorkSection; nonce: number } | null>(null);
   // Each focus is taken once, during render, so what it asks for is on
   // screen in the same paint as the panel or sheet that shows it.
   const [taken, setTaken] = useState<number | undefined>(undefined);
   if (focus && focus.nonce !== taken) {
     setTaken(focus.nonce);
     setStack(focus.jobId ? [{ kind: "job", threadId, jobId: focus.jobId }] : []);
-    setSection(focus.section ? { id: focus.section, nonce: focus.nonce } : null);
   }
   useEffect(() => {
     if (taken !== undefined) onFocusTaken?.(taken);
@@ -224,7 +225,6 @@ export function WorkSurface(props: WorkSurfaceProps) {
         actions={actions}
         act={act}
         owner={root}
-        section={section}
         onClose={onClose}
         onOpenHistoryJob={(j) => push({ kind: "job", threadId, jobId: j.id, job: j })}
       />
@@ -639,7 +639,6 @@ function RootView({
   actions,
   act,
   owner,
-  section,
   onClose,
   onOpenHistoryJob,
 }: {
@@ -653,7 +652,6 @@ function RootView({
   actions: WorkActions;
   act: Act;
   owner: Owner;
-  section: { id: WorkSection; nonce: number } | null;
   onClose?: () => void;
   onOpenHistoryJob: (j: Job) => void;
 }) {
@@ -674,7 +672,7 @@ function RootView({
   );
   const rollup = useMemo(() => threadRollup(tree, threadId), [tree, threadId]);
   const [picked, setPicked] = useState<{ id: WorkSection; nonce: number } | null>(null);
-  const scrollRef = useScrollTo(picked ?? section);
+  const scrollRef = useScrollTo(picked);
   const [stopping, setStopping] = useState(false);
 
   // Finished jobs the snapshot holds but no section shows (seen, or folded

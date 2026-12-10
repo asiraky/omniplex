@@ -1,4 +1,4 @@
-import { PaperclipIcon } from "lucide-react";
+import { PaperclipIcon, SparklesIcon } from "lucide-react";
 import {
   lazy,
   Suspense,
@@ -16,6 +16,7 @@ import {
 import type { StashEntry } from "~/app/stashStore";
 import { agentCompactAt } from "~/components/agents/compactAt";
 import { ContextMeter } from "~/components/ContextMeter";
+import { Kbd } from "~/components/ui/kbd";
 import { useAgentNav } from "~/lib/agentNav";
 import type { Attachment } from "~/lib/attachments";
 import type { ArtefactRef } from "~/lib/artefacts";
@@ -116,7 +117,9 @@ interface ComposerProps {
       thread" under Send: held on a phone, ⇧⌘↵ on a keyboard. Never called for
       a send that was held back. */
   onSendAndNewThread?: () => void;
-  onSchedule?: () => void;
+  /** Opens the schedule editor on the draft, or on text when given: the
+      suggestion an empty composer offers. */
+  onSchedule?: (text?: string) => void;
   /** Why the caller can't schedule right now, ahead of the composer's own reasons. */
   scheduleBlocked?: string;
   onCancel: () => void;
@@ -198,6 +201,10 @@ interface ComposerProps {
   onRemoveMention?: (id: string) => void;
   /** The staged threads went with a prompt. */
   onMentionsSent?: () => void;
+  /** The harness's guess at the next prompt. While the draft is empty it
+      stands in for the placeholder: Tab or its button types it in, and Send
+      sends it as it is. The caller decides when there is one to offer. */
+  suggestion?: string;
 }
 
 const NO_HARNESSES: HarnessMeta[] = [];
@@ -281,6 +288,7 @@ export function Composer({
   onAddMention,
   onRemoveMention,
   onMentionsSent,
+  suggestion,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -360,7 +368,11 @@ export function Composer({
     runClientAction,
     onRunComposerAction,
   });
-  const sendAndNew = onSendAndNewThread && (() => void send(undefined, onSendAndNewThread));
+  // Only into an empty composer that could send it: a thread that is closed
+  // or being prepared shows why instead.
+  const offered = suggestion && draft === "" && !disabled && !sendDisabled ? suggestion : undefined;
+  const sendAndNew =
+    onSendAndNewThread && ((text?: string) => void send(undefined, onSendAndNewThread, text));
   // Through refs, so the handle is not rebuilt every render, as `send` is.
   const latestSendAndNew = useLatest(sendAndNew);
   const sendRef = useLatest(send);
@@ -396,6 +408,10 @@ export function Composer({
     },
     [changeDraft, focusAt],
   );
+  // Typed in, caret at the end, where undo can take it back out.
+  const acceptSuggestion = () => {
+    if (offered) replaceDraft(offered, true);
+  };
   // Only at the textarea's top or bottom line, wrapped lines included, so the
   // arrows still move the caret through a recalled prompt of several lines.
   const stepRecall = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -501,12 +517,13 @@ export function Composer({
       disabled={disabled}
       aria-label="Message"
       data-composer-input=""
-      placeholder={placeholderFor(
-        disabled || sendDisabled,
-        disabledPlaceholder,
-        isDesktop,
-        offersChoice(busy, steers),
-      )}
+      // A native placeholder can neither clamp a long suggestion nor hold
+      // its button, so the overlay below draws it instead.
+      placeholder={
+        offered
+          ? ""
+          : placeholderFor(disabled || sendDisabled, disabledPlaceholder, isDesktop, offersChoice(busy, steers))
+      }
       onChange={(e) => {
         changeDraft(e.target.value);
         menu.setCursor(e.target.selectionStart);
@@ -523,9 +540,15 @@ export function Composer({
         paste.noteKey(e);
         if (isComposing(e)) return;
         if (menu.onKey(e)) return;
+        if (e.key === "Tab" && offered && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+          e.preventDefault();
+          acceptSuggestion();
+          return;
+        }
         if (stepRecall(e)) return;
         if (e.key !== "Enter") return;
-        // Shift+Enter is the newline; let the textarea handle it. ⇧⌘↵ in an
+        // Shift+Enter is the newline; let the textarea handle it. An empty
+        // composer's Enter never sends the suggestion: too easy by accident. ⇧⌘↵ in an
         // open thread never gets here: the app's shortcut takes it first.
         if (e.shiftKey) return;
         e.preventDefault();
@@ -558,17 +581,20 @@ export function Composer({
           mentions={mentions}
           onRemoveMention={onRemoveMention}
         />
-        <CommandMenu
-          open={menu.open}
-          anchor={textarea}
-          anchorRef={textareaRef}
-          onDismiss={menu.dismiss}
-          matches={menu.matches}
-          activeIndex={menu.activeIndex}
-          loading={catalogue.loading}
-          onHover={menu.setActiveIndex}
-          onChoose={menu.choose}
-        />
+        <div className="relative">
+          <CommandMenu
+            open={menu.open}
+            anchor={textarea}
+            anchorRef={textareaRef}
+            onDismiss={menu.dismiss}
+            matches={menu.matches}
+            activeIndex={menu.activeIndex}
+            loading={catalogue.loading}
+            onHover={menu.setActiveIndex}
+            onChoose={menu.choose}
+          />
+          {offered && <Suggestion text={offered} hint={isDesktop} onAccept={acceptSuggestion} />}
+        </div>
 
         <div
           className={cn(
@@ -631,12 +657,13 @@ export function Composer({
           <SendButtons
             busy={busy}
             steers={steers}
-            hasContent={!!draft.trim() || sendableAttachments > 0}
-            cannotSend={cannotSend}
+            hasContent={!!draft.trim() || sendableAttachments > 0 || !!offered}
+            cannotSend={cannotSend && !offered}
+            sendLabel={offered && "Send suggestion"}
             scheduleBlock={scheduleBlocked || scheduleBlock}
-            onSend={(delivery) => void send(delivery)}
-            onSendAndNew={sendAndNew}
-            onSchedule={onSchedule}
+            onSend={(delivery) => void send(delivery, undefined, offered)}
+            onSendAndNew={sendAndNew && (() => sendAndNew(offered))}
+            onSchedule={onSchedule && (() => onSchedule(offered || undefined))}
             onCancel={onCancel}
           />
         </div>
@@ -660,6 +687,38 @@ export function Composer({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The suggested next prompt, laid over the empty textarea where its
+ * placeholder would be. Taps fall through to the textarea, so typing replaces
+ * it; only its button takes them.
+ */
+function Suggestion({ text, hint, onAccept }: { text: string; hint: boolean; onAccept: () => void }) {
+  return (
+    <div
+      data-suggestion=""
+      className="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 px-4 pt-3.5"
+    >
+      {/* The textarea's font and leading, so it sits where typing would. */}
+      <p className="text-muted-foreground line-clamp-2 min-w-0 flex-1 text-[16px] leading-relaxed md:text-[14px]">
+        <SparklesIcon className="mr-1.5 inline size-3.5 align-[-2px]" aria-hidden />
+        {text}
+      </p>
+      <button
+        type="button"
+        // Focus stays in the textarea, where the accepted text lands.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onAccept}
+        title={text}
+        aria-label="Use suggestion"
+        className="hit-44 text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring pointer-events-auto relative mt-px flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs outline-none focus-visible:ring-2"
+      >
+        Use
+        {hint && <Kbd className="h-4 text-[10px]">Tab</Kbd>}
+      </button>
     </div>
   );
 }

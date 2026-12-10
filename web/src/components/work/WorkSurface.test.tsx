@@ -413,24 +413,6 @@ describe("WorkSurface stop", () => {
 });
 
 describe("WorkSurface focus", () => {
-  const scrolledTo = () =>
-    vi.mocked(Element.prototype.scrollIntoView).mock.contexts.map((el) => (el as HTMLElement).dataset.workSection);
-
-  it("scrolls to the section asked for, once per nonce", () => {
-    const jobs = [job("f1", { kind: "agent", status: "failed", finishedSeq: 5 }), job("sh1")];
-    const { refocus, onFocusTaken } = mount({ jobs, focus: { section: "failed", nonce: 1 } });
-    expect(scrolledTo()).toEqual(["failed"]);
-    expect(onFocusTaken).toHaveBeenCalledWith(1);
-
-    refocus({ section: "failed", nonce: 1 });
-    expect(scrolledTo()).toEqual(["failed"]);
-
-    // Watching lives in the running tree.
-    refocus({ section: "watching", nonce: 2 });
-    expect(scrolledTo()).toEqual(["failed", "running"]);
-    expect(onFocusTaken).toHaveBeenLastCalledWith(2);
-  });
-
   it("opens the job asked for, and a later render with the same nonce leaves the list be", () => {
     const jobs = [job("sh1", { name: "npm run dev", outputFile: "/tmp/o" })];
     const { refocus, actions } = mount({ jobs, focus: { jobId: "sh1", nonce: 3 } });
@@ -446,10 +428,10 @@ describe("WorkSurface focus", () => {
     expect(screen.getByRole("toolbar", { name: "Output" })).toBeTruthy();
   });
 
-  it("goes back to the list when a section is asked for while a job is open", () => {
+  it("goes back to the list when the view is asked for with no job while a job is open", () => {
     const jobs = [job("sh1", { name: "npm run dev" })];
     const { refocus } = mount({ jobs, focus: { jobId: "sh1", nonce: 1 } });
-    act(() => refocus({ section: "running", nonce: 2 }));
+    act(() => refocus({ nonce: 2 }));
     expect(screen.queryByRole("toolbar", { name: "Output" })).toBeNull();
     expect(row("sh1")).toBeTruthy();
   });

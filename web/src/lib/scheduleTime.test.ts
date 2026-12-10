@@ -6,7 +6,6 @@ import {
   repeatLabel,
   shortTime,
   validateSchedule,
-  zoneTag,
 } from "./scheduleTime";
 
 describe("scheduled local times", () => {
@@ -98,15 +97,3 @@ describe("repeat labels", () => {
   });
 });
 
-describe("zone tags", () => {
-  const at = Date.parse("2026-12-04T03:30:00Z");
-  it("says nothing when the reader's clock agrees", () => {
-    expect(zoneTag(at, "Australia/Brisbane", "Australia/Brisbane")).toBe("");
-    // Same offset, different name: still the same clock.
-    expect(zoneTag(at, "Australia/Brisbane", "Australia/Lindeman")).toBe("");
-  });
-  it("names the zone when the reader's clock differs", () => {
-    expect(zoneTag(at, "UTC", "Australia/Brisbane")).toBe("UTC");
-    expect(zoneTag(at, "Australia/Brisbane", "UTC")).toBe("GMT+10");
-  });
-});

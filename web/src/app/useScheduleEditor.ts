@@ -33,10 +33,11 @@ export function useScheduleEditor(wire: Wire, store: ComposerDrafts) {
       setEditing({ id: uuid(), threadId, text, imageIds }),
     [],
   );
-  // What the thread's composer holds right now becomes the schedule.
+  // What the thread's composer holds right now becomes the schedule, or the
+  // suggestion an empty one offers.
   const openFromComposer = useCallback(
-    (threadId: string) =>
-      openNew(threadId, getDraft(threadId), sendPayload(attachments[threadId] ?? []).imageIds),
+    (threadId: string, text?: string) =>
+      openNew(threadId, text ?? getDraft(threadId), sendPayload(attachments[threadId] ?? []).imageIds),
     [attachments, getDraft, openNew],
   );
   const openExisting = useCallback(

@@ -1,64 +1,43 @@
 import { LocateIcon } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
 
 import { Elapsed } from "~/components/Elapsed";
 import { IconButton } from "~/components/IconButton";
 import { RollupChips } from "~/components/RollupChips";
+import { shownInChat } from "~/components/work/actions";
+import { beyondItself } from "~/components/work/format";
+import { nodeTitle, rowLine, rowSince } from "~/components/work/line";
+import { KindIcon, RowDot } from "~/components/work/marks";
 import { cn } from "~/lib/utils";
 import type { LiveRow, WorkNode } from "~/lib/work";
 
-import { shownInChat } from "./actions";
-import { beyondItself } from "./format";
-import { nodeTitle, rowLine, rowSince } from "./line";
-import { KindIcon, RowDot } from "./marks";
-
-/** How many rows show; the rest are behind "All work". */
-const ROWS = { desktop: 4, phone: 3 };
-
 /**
- * The strip's list, over the transcript's tail. One line a row: what it is,
- * what it is doing, how long. A row opens what the Work panel's row opens.
+ * The status panel's running work, one line a row: what it is, what it is
+ * doing, how long. A row opens what the Work panel's row opens.
  */
-export function StripList({
+export function WorkRows({
   rows,
   now,
   rootId,
   phone,
-  onOpenJob,
-  onOpenThread,
+  onOpen,
   onShowInChat,
 }: {
   rows: LiveRow[];
   now: number;
   rootId: string;
   phone: boolean;
-  onOpenJob: (jobId: string) => void;
-  onOpenThread: (id: string) => void;
+  onOpen: (row: LiveRow) => void;
   onShowInChat: (node: WorkNode) => void;
 }) {
-  const shown = rows.slice(0, phone ? ROWS.phone : ROWS.desktop);
-  // Its height, for what floats over the transcript to stand clear of.
-  const ref = useRef<HTMLUListElement>(null);
-  useLayoutEffect(() => {
-    const layout = ref.current?.closest<HTMLElement>("[data-thread-layout]");
-    layout?.style.setProperty("--strip-list", `${ref.current!.offsetHeight}px`);
-    return () => {
-      layout?.style.removeProperty("--strip-list");
-    };
-  }, [shown.length, phone]);
   return (
-    <ul
-      ref={ref}
-      aria-label="Running work"
-      className="bg-card absolute inset-x-0 bottom-full mb-1 overflow-hidden rounded-xl border p-px shadow-sm"
-    >
-      {shown.map((row) => (
+    <ul aria-label="Running work" className="p-px">
+      {rows.map((row) => (
         <Row
           key={row.node.id}
           row={row}
           now={now}
           phone={phone}
-          onOpen={() => (row.node.kind === "thread" ? onOpenThread(row.node.id) : onOpenJob(row.node.id))}
+          onOpen={() => onOpen(row)}
           onShowInChat={shownInChat(row.node, rootId, rootId) ? () => onShowInChat(row.node) : undefined}
         />
       ))}
