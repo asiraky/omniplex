@@ -7,7 +7,9 @@ import {
   barSegments,
   fitSegments,
   hasNewProblem,
+  rememberShownProblems,
   scheduleProblemKeys,
+  shownProblems,
   visibleSchedules,
   workProblemKeys,
   type BarSegment,
@@ -143,12 +145,14 @@ function Bar({
   // the user closed it; one clearing up does not. Opened for a problem, it
   // stays open once the problem is dealt with, so nothing vanishes under the
   // thumb that just pressed Retry.
-  const [shownProblems, setShownProblems] = useState<string[]>([]);
+  // Kept past a thread switch, so coming back to an old problem is not a new one.
+  const [opened, setOpened] = useState(() => shownProblems(threadId));
   const problemKeys = [...workProblemKeys(rows, needsYou), ...scheduleProblemKeys(visible)];
-  if (problemKeys.join() !== shownProblems.join()) {
-    setShownProblems(problemKeys);
-    if (hasNewProblem(shownProblems, problemKeys)) setOpen(true);
+  if (problemKeys.join() !== opened.join()) {
+    setOpened(problemKeys);
+    if (hasNewProblem(opened, problemKeys)) setOpen(true);
   }
+  useEffect(() => rememberShownProblems(threadId, opened), [threadId, opened]);
 
   const { loaded: Panel } = useChunk(panelChunk, open);
   const close = useCallback(() => setOpen(false), []);

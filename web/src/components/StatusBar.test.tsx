@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState } from "~/apply";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
 import { zoneTag } from "~/lib/scheduleTime";
+import { forgetShownProblems } from "~/lib/statusBar";
 import type { WorkRollup } from "~/lib/work";
 import type { Job, ScheduledPrompt, ThreadMeta } from "~/protocol";
 import { render, viewport, wrap } from "~/test/harness";
@@ -39,7 +40,10 @@ const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
   ...over,
 });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  forgetShownProblems();
+});
 
 type Work = { jobs?: Job[]; children?: ThreadMeta[]; ackSeq?: number };
 
@@ -384,6 +388,17 @@ describe("StatusBar on a problem", () => {
       { jobs: [job("Live", { status: "failed", finishedSeq: 3 }), job("New", { status: "failed", finishedSeq: 4 })] },
     );
     await screen.findByRole("region", { name: "Work and schedules" });
+  });
+
+  it("does not open again for the same problem on coming back to the thread", async () => {
+    const failed = { jobs: [job("Live", { status: "failed", finishedSeq: 3 })] };
+    mount({ rollup: roll({ failed: 1 }) }, failed);
+    await screen.findByRole("region", { name: "Work and schedules" });
+    fireEvent.click(openBar());
+    cleanup();
+    mount({ rollup: roll({ failed: 1 }) }, failed);
+    expect(screen.getByRole("button", { name: "1 failed", expanded: false })).toBeTruthy();
+    expect(panel()).toBeNull();
   });
 
   it("opens by itself once for a delegated thread that needs the user", async () => {

@@ -51,6 +51,24 @@ export function workProblemKeys(rows: readonly LiveRow[], waiting: readonly { id
   return [...keys];
 }
 
+// The problems each thread's bar has opened for, for as long as the page
+// lives: leaving a thread and coming back is not a new problem.
+const shown = new Map<string, readonly string[]>();
+
+/** The problems the bar for `threadId` last opened for, or saw, this session. */
+export function shownProblems(threadId: string): readonly string[] {
+  return shown.get(threadId) ?? [];
+}
+
+export function rememberShownProblems(threadId: string, keys: readonly string[]) {
+  shown.set(threadId, keys);
+}
+
+/** For tests: every thread's problems are new again. */
+export function forgetShownProblems() {
+  shown.clear();
+}
+
 /** Whether `next` holds a problem `before` did not: what opens the panel by itself. */
 export function hasNewProblem(before: readonly string[], next: readonly string[]): boolean {
   const seen = new Set(before);

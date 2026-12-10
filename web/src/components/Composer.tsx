@@ -406,12 +406,12 @@ export function Composer({
     },
     [changeDraft, focusAt],
   );
-  // Only at the textarea's top or bottom line, wrapped lines included, so the
-  // arrows still move the caret through a recalled prompt of several lines.
   // Typed in, caret at the end, where undo can take it back out.
   const acceptSuggestion = () => {
     if (offered) replaceDraft(offered, true);
   };
+  // Only at the textarea's top or bottom line, wrapped lines included, so the
+  // arrows still move the caret through a recalled prompt of several lines.
   const stepRecall = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const back = e.key === "ArrowUp";
     if (!back && e.key !== "ArrowDown") return false;
