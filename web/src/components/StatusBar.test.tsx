@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { emptyState } from "~/apply";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
-import { zoneTag } from "~/lib/scheduleTime";
+import { shortTime } from "~/lib/scheduleTime";
 import { forgetShownProblems } from "~/lib/statusBar";
 import type { WorkRollup } from "~/lib/work";
 import type { Job, ScheduledPrompt, ThreadMeta } from "~/protocol";
@@ -23,7 +23,6 @@ const job = (id: string, over: Partial<Job> = {}): Job =>
   ({ id, kind: "agent", status: "running", name: id, startedAt: Date.now(), usage: {}, ...over }) as Job;
 
 const reader = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const at = (h: number, m: number) => new Date(2026, 11, 4, h, m).getTime();
 
 const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
@@ -160,11 +159,11 @@ describe("StatusBar", () => {
     expect(label()).toBe("1 running");
   });
 
-  it("shows only the soonest schedule's time, in its own zone when the reader's differs", async () => {
+  it("shows only the soonest schedule's time, on the reader's clock whatever its zone", async () => {
     const zone = reader === "UTC" ? "Australia/Brisbane" : "UTC";
     const soon = schedule({ id: "a", timeZone: zone, dueAt: Date.now() + 60_000 });
     mount({ schedules: [schedule({ id: "b", dueAt: Date.now() + 3_600_000 }), soon] });
-    await waitFor(() => expect(label()).toMatch(new RegExp(` ${escape(zoneTag(soon.dueAt, zone))}$`)));
+    await waitFor(() => expect(label()).toMatch(new RegExp(`next schedule ${shortTime(soon.dueAt)}$`)));
   });
 });
 

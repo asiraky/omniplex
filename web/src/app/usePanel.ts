@@ -8,21 +8,20 @@ import type { ThreadStore } from "./threadStore";
 
 export type PanelControls = ReturnType<typeof usePanel>;
 
-/** A section of the Work view, as the strip's segments name them. */
+/** A section of the Work view, as its pills name them. */
 export type WorkSection = "needsYou" | "failed" | "running" | "watching";
 
-/** What the Work view was asked to show: a job, or a section of the list.
+/** What the Work view was asked to show: a job, or the list.
     Each new nonce applies it again, whatever is on screen. */
 export interface WorkFocus {
   jobId?: string;
-  section?: WorkSection;
   nonce: number;
 }
 
 /**
  * Whether the side panel is showing, how wide, and what it was last asked to
  * put on screen. Every "open this" in the thread (a turn's diff card, a path in
- * prose, a jobs strip, an artefact card) comes through here.
+ * prose, the status bar, an artefact card) comes through here.
  */
 export function usePanel(threadStore: ThreadStore) {
   const [open, setOpen] = useState(false);
@@ -59,16 +58,16 @@ export function usePanel(threadStore: ThreadStore) {
   // changed; the keybinding and palette name none and leave the comparison be.
   const openDiff = useCallback((path?: string, turn?: DiffTurn) => ask({ kind: "diff", path, turn }), [ask]);
 
-  // Opening the Work view from the strip or the transcript's work cards: on
-  // the one job a card's row names, or at the section a strip segment does.
+  // Opening the Work view from the status bar or the transcript's work cards:
+  // on the one job a row names, or at the top of the list.
   // A phone gets the Work sheet rather than the panel: the sheet comes up
   // over the composer, the panel takes the whole screen and its tabs.
   const [workFocus, setWorkFocus] = useState<WorkFocus | null>(null);
   const [workSheet, setWorkSheet] = useState(false);
   const openJobs = useCallback(
-    (jobId?: string, section?: WorkSection) => {
+    (jobId?: string) => {
       const nonce = ++nonces.current;
-      setWorkFocus({ jobId, section, nonce });
+      setWorkFocus({ jobId, nonce });
       if (window.matchMedia(DESKTOP).matches) {
         setOpen(true);
         setRequest({ kind: "jobs", nonce });

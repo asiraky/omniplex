@@ -110,8 +110,8 @@ export function barSegments({
   schedules: readonly ScheduledPrompt[];
   desktop: boolean;
   now: number;
-  /** scheduleAt, once its code is in: without it a schedule is its mark alone. */
-  timeOf?: (p: ScheduledPrompt, now: number) => string;
+  /** shortTime, once its code is in: without it a schedule is its mark alone. */
+  timeOf?: (at: number, now: number) => string;
 }): BarSegment[] {
   const all = stripSegments(rollup);
   const work = desktop || all.length === 1 ? all : all.filter((s) => s.state !== "watching");
@@ -141,7 +141,7 @@ export function barSegments({
   }
 
   const soonest = schedules.find((p) => p.status === "pending" || p.status === "ready");
-  if (soonest) out.push({ key: "schedule", kind: "schedule", time: timeOf?.(soonest, now) ?? "", urgent: false });
+  if (soonest) out.push({ key: "schedule", kind: "schedule", time: timeOf?.(soonest.dueAt, now) ?? "", urgent: false });
   return out;
 }
 

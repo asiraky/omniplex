@@ -137,11 +137,3 @@ export function zoneTag(
       .find((p) => p.type === "timeZoneName")?.value ?? timeZone
   );
 }
-// A schedule's time, in its own zone, named when the reader's clock differs.
-export function scheduleAt(
-  p: { dueAt: number; timeZone: string },
-  now: number,
-): string {
-  const zone = zoneTag(p.dueAt, p.timeZone);
-  return shortTime(p.dueAt, now, { timeZone: p.timeZone }) + (zone && ` ${zone}`);
-}

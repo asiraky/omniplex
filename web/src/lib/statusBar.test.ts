@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ScheduledPrompt } from "~/protocol";
 
-import { scheduleAt } from "./scheduleTime";
+import { shortTime } from "./scheduleTime";
 
 import {
   barSegments,
@@ -136,7 +136,7 @@ describe("barSegments", () => {
     const segs = barSegments({
       ...base,
       now,
-      timeOf: scheduleAt,
+      timeOf: shortTime,
       schedules: visibleSchedules([
         schedule({ id: "late", dueAt: new Date(2026, 11, 4, 9, 0).getTime() }),
         schedule({ id: "soon", dueAt: new Date(2026, 11, 4, 4, 15).getTime() }),

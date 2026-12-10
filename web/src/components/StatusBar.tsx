@@ -47,8 +47,9 @@ const TITLE_MIN = 64;
 // The panel stays out of the first load: the bar is what is on screen until
 // it is tapped. It is fetched once there is something to list.
 const panelChunk = chunk(() => import("./status/StatusPanel").then((m) => m.StatusPanel));
-// Times in a schedule's zone take a formatter the first load does without.
-const timeChunk = chunk(() => import("~/lib/scheduleTime").then((m) => m.scheduleAt));
+// The schedule's time, in the reader's own clock, takes a formatter the first
+// load does without.
+const timeChunk = chunk(() => import("~/lib/scheduleTime").then((m) => m.shortTime));
 
 function workFields(s: ThreadState | null) {
   return {
