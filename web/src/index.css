@@ -298,6 +298,20 @@
   pointer-events: none;
 }
 
+/* While a column edge is dragged (lib/columnDrag.ts): an iframe would take
+   the pointer's moves into its own document and stall the drag, so none
+   takes any; the resize cursor holds wherever the pointer goes, and nothing
+   it sweeps across is selected. */
+:root[data-column-drag] iframe {
+  pointer-events: none;
+}
+:root[data-column-drag],
+:root[data-column-drag] * {
+  cursor: col-resize !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* A 44px hit area round a smaller control on a touch screen, without moving
    a pixel of it: an invisible ::after centred on the control, never smaller
    than the control itself. The element has to be positioned; this does not

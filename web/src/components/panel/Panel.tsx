@@ -27,6 +27,7 @@ import {
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
+import { dragColumnEdge } from "~/lib/columnDrag";
 import { fileIconFor } from "~/lib/fileIcons";
 import { tabBadge, threadRollup } from "~/lib/work";
 import type { Artefact } from "~/lib/artefacts";
@@ -660,22 +661,20 @@ export function Panel(props: PanelProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [props.open, props.onClose, docked]);
 
-  const startDrag = useCallback((e: ReactPointerEvent) => {
-    e.preventDefault();
+  const startDrag = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     // Stored once, when the drag ends, not on every pixel of it.
     let last: number | undefined;
     const max = () => Math.max(MIN_WIDTH, window.innerWidth - 360);
-    const onMove = (m: PointerEvent) => {
-      last = Math.min(max(), Math.max(MIN_WIDTH, window.innerWidth - m.clientX));
-      setWidth(last);
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      if (last !== undefined) localStorage.setItem(WIDTH_KEY, String(last));
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    dragColumnEdge(
+      e,
+      (x) => {
+        last = Math.min(max(), Math.max(MIN_WIDTH, window.innerWidth - x));
+        setWidth(last);
+      },
+      () => {
+        if (last !== undefined) localStorage.setItem(WIDTH_KEY, String(last));
+      },
+    );
   }, []);
 
   if (!docked) {
@@ -732,8 +731,9 @@ export function Panel(props: PanelProps) {
           onPointerDown={startDrag}
           // z-20: the handle overhangs 4px into <main>, whose fades are z-10;
           // below them the hover highlight comes out notched, as the
-          // sidebar's did.
-          className="hover:bg-primary/40 absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize"
+          // sidebar's did. touch-none: a finger on it resizes (an iPad docks
+          // the panel) rather than scrolling the page; wider for a finger.
+          className="hover:bg-primary/40 absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none pointer-coarse:-left-2 pointer-coarse:w-4"
         />
       )}
       <PanelBody {...props} />
