@@ -8,11 +8,17 @@ import type { HarnessMeta, PermissionModeMeta, Project, UserConfig } from "~/pro
 // the components so those files export only components.
 
 /** What a new agent's compaction instructions start as; the user edits it before creating. */
-export const DEFAULT_COMPACT = `This is a long-running agent. Its standing rules live in its system prompt and survive compaction. Do not restate them.
+export const DEFAULT_COMPACT = `This is a long-running agent. Its system prompt survives every compaction, so never restate it.
 
-Keep in-flight state: what is in progress, what each piece is waiting on, and decisions the user made that are not in the system prompt yet.
+Write these sections, in this order.
 
-Drop implementation detail, finished work, and tool output that can be read again.`;
+Uncommitted rules: copy this section from the previous summary, then add every rule or correction the user gave since (standing preferences, "always", "never", and anything they had to tell you twice). Quote the user's words. Mark each one "not asked", "asked, no answer" or "declined". Remove a rule when it is committed to the system prompt, when the user withdraws it, or when it was declined and the work it was about is finished. Never drop one only because it is old.
+
+In flight at this moment: the work active when compaction ran, with the detail needed to continue it: files, commands, branch, the exact next step.
+
+Waiting: one line per running worker, open PR or parked item, saying what it waits on and what to do when that happens. When a worker, an issue or a file already holds the detail, give a pointer, not a copy.
+
+Drop: finished work, anything already reported to the user, steps a skill already covers, and unanswered questions from before this stretch (they live on the issue or in the work's own state file). In "All user messages", list only messages about work still in flight or about a rule above.`;
 
 /** The New agent form as typed, kept across a reload until it is created. */
 export interface AgentDraft {
