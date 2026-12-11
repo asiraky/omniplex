@@ -938,10 +938,7 @@ function DockedSidebar({
   }, [width]);
 
   const startDrag = useCallback((e: ReactPointerEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    dragging.current = true;
-    setResizing(true);
-    dragColumnEdge(
+    const started = dragColumnEdge(
       e,
       (x) => {
         const w = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, x));
@@ -954,6 +951,9 @@ function DockedSidebar({
         localStorage.setItem(WIDTH_KEY, String(widthRef.current));
       },
     );
+    if (!started) return;
+    dragging.current = true;
+    setResizing(true);
   }, []);
 
   return (
@@ -978,7 +978,7 @@ function DockedSidebar({
         // fade gradients are z-10 and painted later in the DOM — at equal
         // z-index they'd carve a notch out of the hover highlight.
         // touch-none: a finger on it resizes rather than scrolling the page.
-        className="hover:bg-primary/40 absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none pointer-coarse:-right-2 pointer-coarse:w-4"
+        className="hover:bg-primary/40 absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none"
       />
     </aside>
   );

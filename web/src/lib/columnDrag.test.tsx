@@ -70,6 +70,19 @@ describe("dragColumnEdge", () => {
     expect(dragging()).toBe(false);
   });
 
+  it("ends when the handle loses the pointer without a release", () => {
+    const { handle, onMove, onEnd } = setup();
+    fireEvent.pointerDown(handle, { pointerId: 1, button: 0 });
+    fireEvent.lostPointerCapture(handle, { pointerId: 1 });
+    expect(onEnd).toHaveBeenCalledOnce();
+    expect(dragging()).toBe(false);
+
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 400 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(onMove).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalledOnce();
+  });
+
   it("does not start for a button other than the primary", () => {
     const { handle, onMove } = setup();
     fireEvent.pointerDown(handle, { pointerId: 1, button: 2 });

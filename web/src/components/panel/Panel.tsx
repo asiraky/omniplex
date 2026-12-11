@@ -732,8 +732,8 @@ export function Panel(props: PanelProps) {
           // z-20: the handle overhangs 4px into <main>, whose fades are z-10;
           // below them the hover highlight comes out notched, as the
           // sidebar's did. touch-none: a finger on it resizes (an iPad docks
-          // the panel) rather than scrolling the page; wider for a finger.
-          className="hover:bg-primary/40 absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none pointer-coarse:-left-2 pointer-coarse:w-4"
+          // the panel) rather than scrolling the page.
+          className="hover:bg-primary/40 absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none"
         />
       )}
       <PanelBody {...props} />
