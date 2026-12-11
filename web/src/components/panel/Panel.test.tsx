@@ -418,17 +418,59 @@ describe("Panel commit scope", () => {
 });
 
 describe("Panel width", () => {
-  beforeEach(() => localStorage.clear());
+  // jsdom lays nothing out. The panel is laid out as the width it asks for, up
+  // to `room`: what the chat column's minimum leaves it.
+  let room = Infinity;
+  beforeEach(() => {
+    localStorage.clear();
+    room = Infinity;
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("aria-label") !== "Thread panel") return measure.call(this);
+      return DOMRect.fromRect({ width: Math.min(parseFloat(this.style.width), room) });
+    });
+    return () => spy.mockRestore();
+  });
+
+  const panelWidth = () => screen.getByRole("complementary", { name: "Thread panel" }).style.width;
+  const dragTo = (width: number) => {
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize the panel" }), { pointerId: 1, isPrimary: true });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: window.innerWidth - width });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+  };
 
   it("remembers a dragged width for the next mount", () => {
     const first = render(<Panel {...props()} />);
-    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize the panel" }), { pointerId: 1, isPrimary: true });
-    fireEvent.pointerMove(window, { pointerId: 1, clientX: window.innerWidth - 500 });
-    fireEvent.pointerUp(window, { pointerId: 1 });
+    dragTo(500);
     first.unmount();
 
     render(<Panel {...props()} />);
-    expect(screen.getByRole("complementary", { name: "Thread panel" }).style.width).toBe("500px");
+    expect(panelWidth()).toBe("500px");
+  });
+
+  it("ends a drag past the chat column's minimum on the width the panel got", () => {
+    room = 600;
+    const first = render(<Panel {...props()} />);
+    dragTo(900);
+    // Not 900: that would spring the panel wider than it was dragged to when
+    // the sidebar closes.
+    expect(panelWidth()).toBe("600px");
+    first.unmount();
+
+    room = Infinity;
+    render(<Panel {...props()} />);
+    expect(panelWidth()).toBe("600px");
+  });
+
+  it("keeps its own minimum when the layout squeezed it below that", () => {
+    room = 200;
+    const first = render(<Panel {...props()} />);
+    dragTo(700);
+    first.unmount();
+
+    room = Infinity;
+    render(<Panel {...props()} />);
+    expect(panelWidth()).toBe("320px");
   });
 });
 
