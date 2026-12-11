@@ -650,7 +650,10 @@ export function App() {
 
           <main
             className={cn(
-              "flex min-h-0 min-w-0 flex-1 flex-col",
+              // Where the panel docks beside it (DOCKS_PANEL, in px: `lg` is
+              // in rem and moves with the browser's font size), the chat keeps
+              // room for the composer and a readable line; the panel gives way.
+              "flex min-h-0 min-w-0 flex-1 flex-col min-[1024px]:min-w-[360px]",
               // The expanded diff panel takes the whole content area, and the
               // box terminal the main pane; the main column stays mounted so
               // the transcript keeps its scroll and state.

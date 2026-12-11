@@ -11,6 +11,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
 
 import { ArtefactList } from "~/components/artefacts/ArtefactList";
 import { ArtefactSurface } from "~/components/artefacts/ArtefactSurface";
@@ -661,18 +662,33 @@ export function Panel(props: PanelProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [props.open, props.onClose, docked]);
 
+  const asideRef = useRef<HTMLElement>(null);
   const startDrag = useCallback((e: ReactPointerEvent<HTMLElement>) => {
-    // Stored once, when the drag ends, not on every pixel of it.
-    let last: number | undefined;
-    const max = () => Math.max(MIN_WIDTH, window.innerWidth - 360);
+    // The layout caps the panel, not this: the chat column keeps a minimum
+    // width (App's <main>) and the panel gives way to it, as the window or the
+    // sidebar moves too. So the pointer sets what the panel asks for, and the
+    // drag ends on what it got: a width dragged past the cap is not kept, to
+    // spring back wider when the sidebar closes (unless there is nothing left
+    // to measure; see below).
+    let asked: number | undefined;
     dragColumnEdge(
       e,
       (x) => {
-        last = Math.min(max(), Math.max(MIN_WIDTH, window.innerWidth - x));
-        setWidth(last);
+        asked = Math.max(MIN_WIDTH, window.innerWidth - x);
+        setWidth(asked);
       },
       () => {
-        if (last !== undefined) localStorage.setItem(WIDTH_KEY, String(last));
+        if (asked === undefined) return;
+        const final = asked;
+        // The last move's width may not be laid out yet; measure that one.
+        flushSync(() => setWidth(final));
+        // Nothing to measure when the panel closed (Escape) or became a sheet
+        // mid-drag: keep what was asked for.
+        const got = Math.round(asideRef.current?.getBoundingClientRect().width ?? 0);
+        const shown = got > 0 ? Math.max(MIN_WIDTH, Math.min(final, got)) : final;
+        setWidth(shown);
+        // Stored once, when the drag ends, not on every pixel of it.
+        localStorage.setItem(WIDTH_KEY, String(shown));
       },
     );
   }, []);
@@ -711,12 +727,16 @@ export function Panel(props: PanelProps) {
 
   return (
     <aside
+      ref={asideRef}
       // Expanded, the panel is the content area: the main column hides and
-      // this fills what is left beside the sidebar.
+      // this fills what is left beside the sidebar. Otherwise `width` is what
+      // it asks for, and it shrinks from that (below MIN_WIDTH, if it must) so
+      // the chat column keeps its minimum: a width stored on a wide screen, or
+      // a window or sidebar that changed under it, does not crush the chat.
       style={props.expanded ? undefined : { width }}
       className={cn(
-        "relative flex flex-col border-l",
-        props.expanded ? "min-w-0 flex-1" : "shrink-0",
+        "relative flex min-w-0 flex-col border-l",
+        props.expanded ? "flex-1" : "shrink",
         // Hidden, not unmounted: unmounting would hang up every terminal's
         // shell, and hiding the panel is not closing its tabs.
         !props.open && "hidden",
