@@ -3,7 +3,8 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 /**
  * Follows a press on a column's resize handle until it is released, reporting
  * the pointer's x as it moves and calling `onEnd` once when the press ends.
- * Returns whether a drag started: only the primary button starts one.
+ * Returns whether a drag started: only the primary button of the primary
+ * pointer starts one, so a second finger on the handle cannot start a rival.
  *
  * An iframe under the pointer (an HTML artefact, the mini browser) receives
  * the moves in its own document, where the page never hears them: the drag
@@ -16,7 +17,7 @@ export function dragColumnEdge(
   onMove: (clientX: number) => void,
   onEnd: () => void,
 ): boolean {
-  if (e.button !== 0) return false;
+  if (e.button !== 0 || !e.isPrimary) return false;
   e.preventDefault();
   const handle = e.currentTarget;
   const { pointerId } = e;

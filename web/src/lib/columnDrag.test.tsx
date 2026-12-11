@@ -21,7 +21,7 @@ afterEach(() => {
 describe("dragColumnEdge", () => {
   it("reports the pointer's x until it is released, with iframes off meanwhile", () => {
     const { handle, onMove, onEnd } = setup();
-    fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 500 });
+    fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0, clientX: 500 });
     expect(dragging()).toBe(true);
 
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 420 });
@@ -41,7 +41,7 @@ describe("dragColumnEdge", () => {
     const { handle } = setup();
     const capture = vi.fn();
     handle.setPointerCapture = capture;
-    fireEvent.pointerDown(handle, { pointerId: 7, button: 0 });
+    fireEvent.pointerDown(handle, { pointerId: 7, isPrimary: true, button: 0 });
     expect(capture).toHaveBeenCalledWith(7);
     fireEvent.pointerUp(window, { pointerId: 7 });
   });
@@ -51,7 +51,7 @@ describe("dragColumnEdge", () => {
     handle.setPointerCapture = () => {
       throw new DOMException("gone", "NotFoundError");
     };
-    fireEvent.pointerDown(handle, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 400 });
     expect(onMove).toHaveBeenCalledWith(400);
     fireEvent.pointerUp(window, { pointerId: 1 });
@@ -59,7 +59,7 @@ describe("dragColumnEdge", () => {
 
   it("ignores a second pointer, and ends on the first one's cancel", () => {
     const { handle, onMove, onEnd } = setup();
-    fireEvent.pointerDown(handle, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0 });
     fireEvent.pointerMove(window, { pointerId: 2, clientX: 100 });
     fireEvent.pointerUp(window, { pointerId: 2 });
     expect(onMove).not.toHaveBeenCalled();
@@ -72,7 +72,7 @@ describe("dragColumnEdge", () => {
 
   it("ends when the handle loses the pointer without a release", () => {
     const { handle, onMove, onEnd } = setup();
-    fireEvent.pointerDown(handle, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0 });
     fireEvent.lostPointerCapture(handle, { pointerId: 1 });
     expect(onEnd).toHaveBeenCalledOnce();
     expect(dragging()).toBe(false);
@@ -83,9 +83,17 @@ describe("dragColumnEdge", () => {
     expect(onEnd).toHaveBeenCalledOnce();
   });
 
+  it("does not start for a second finger", () => {
+    const { handle, onMove } = setup();
+    fireEvent.pointerDown(handle, { pointerId: 2, isPrimary: false, button: 0, pointerType: "touch" });
+    expect(dragging()).toBe(false);
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 400 });
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
   it("does not start for a button other than the primary", () => {
     const { handle, onMove } = setup();
-    fireEvent.pointerDown(handle, { pointerId: 1, button: 2 });
+    fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 2 });
     expect(dragging()).toBe(false);
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 400 });
     expect(onMove).not.toHaveBeenCalled();
