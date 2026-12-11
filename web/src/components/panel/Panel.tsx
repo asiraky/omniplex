@@ -668,7 +668,8 @@ export function Panel(props: PanelProps) {
     // width (App's <main>) and the panel gives way to it, as the window or the
     // sidebar moves too. So the pointer sets what the panel asks for, and the
     // drag ends on what it got: a width dragged past the cap is not kept, to
-    // spring back wider when the sidebar closes.
+    // spring back wider when the sidebar closes (unless there is nothing left
+    // to measure; see below).
     let asked: number | undefined;
     dragColumnEdge(
       e,
