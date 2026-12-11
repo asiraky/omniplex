@@ -48,6 +48,7 @@ import { Separator } from "~/components/ui/separator";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { AgentTab } from "~/lib/agentNav";
+import { dragColumnEdge } from "~/lib/columnDrag";
 import { jumpCommand, type CommandId } from "~/lib/keybindings";
 import { isTitleEditor } from "~/lib/threadTitle";
 import { cn } from "~/lib/utils";
@@ -936,24 +937,23 @@ function DockedSidebar({
     if (!dragging.current) localStorage.setItem(WIDTH_KEY, String(width));
   }, [width]);
 
-  const startDrag = useCallback((e: ReactPointerEvent) => {
-    e.preventDefault();
+  const startDrag = useCallback((e: ReactPointerEvent<HTMLElement>) => {
+    const started = dragColumnEdge(
+      e,
+      (x) => {
+        const w = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, x));
+        widthRef.current = w;
+        setWidth(w);
+      },
+      () => {
+        dragging.current = false;
+        setResizing(false);
+        localStorage.setItem(WIDTH_KEY, String(widthRef.current));
+      },
+    );
+    if (!started) return;
     dragging.current = true;
     setResizing(true);
-    const onMove = (m: PointerEvent) => {
-      const w = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, m.clientX));
-      widthRef.current = w;
-      setWidth(w);
-    };
-    const onUp = () => {
-      dragging.current = false;
-      setResizing(false);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      localStorage.setItem(WIDTH_KEY, String(widthRef.current));
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
   }, []);
 
   return (
@@ -977,7 +977,8 @@ function DockedSidebar({
         // z-20: the handle overhangs 4px into <main>, whose header/composer
         // fade gradients are z-10 and painted later in the DOM — at equal
         // z-index they'd carve a notch out of the hover highlight.
-        className="hover:bg-primary/40 absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize"
+        // touch-none: a finger on it resizes rather than scrolling the page.
+        className="hover:bg-primary/40 absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none"
       />
     </aside>
   );

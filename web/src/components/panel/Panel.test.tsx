@@ -422,9 +422,9 @@ describe("Panel width", () => {
 
   it("remembers a dragged width for the next mount", () => {
     const first = render(<Panel {...props()} />);
-    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize the panel" }));
-    fireEvent.pointerMove(window, { clientX: window.innerWidth - 500 });
-    fireEvent.pointerUp(window);
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize the panel" }), { pointerId: 1, isPrimary: true });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: window.innerWidth - 500 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
     first.unmount();
 
     render(<Panel {...props()} />);
