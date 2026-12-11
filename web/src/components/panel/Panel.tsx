@@ -662,26 +662,29 @@ export function Panel(props: PanelProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [props.open, props.onClose, docked]);
 
+  const asideRef = useRef<HTMLElement>(null);
   const startDrag = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     // The layout caps the panel, not this: the chat column keeps a minimum
     // width (App's <main>) and the panel gives way to it, as the window or the
     // sidebar moves too. So the pointer sets what the panel asks for, and the
     // drag ends on what it got: a width dragged past the cap is not kept, to
     // spring back wider when the sidebar closes.
-    const aside = e.currentTarget.parentElement!;
-    let last: number | undefined;
+    let asked: number | undefined;
     dragColumnEdge(
       e,
       (x) => {
-        last = Math.max(MIN_WIDTH, window.innerWidth - x);
-        setWidth(last);
+        asked = Math.max(MIN_WIDTH, window.innerWidth - x);
+        setWidth(asked);
       },
       () => {
-        if (last === undefined) return;
+        if (asked === undefined) return;
+        const final = asked;
         // The last move's width may not be laid out yet; measure that one.
-        const asked = last;
-        flushSync(() => setWidth(asked));
-        const shown = Math.max(MIN_WIDTH, Math.min(asked, Math.round(aside.getBoundingClientRect().width)));
+        flushSync(() => setWidth(final));
+        // Nothing to measure when the panel closed (Escape) or became a sheet
+        // mid-drag: keep what was asked for.
+        const got = Math.round(asideRef.current?.getBoundingClientRect().width ?? 0);
+        const shown = got > 0 ? Math.max(MIN_WIDTH, Math.min(final, got)) : final;
         setWidth(shown);
         // Stored once, when the drag ends, not on every pixel of it.
         localStorage.setItem(WIDTH_KEY, String(shown));
@@ -723,6 +726,7 @@ export function Panel(props: PanelProps) {
 
   return (
     <aside
+      ref={asideRef}
       // Expanded, the panel is the content area: the main column hides and
       // this fills what is left beside the sidebar. Otherwise `width` is what
       // it asks for, and it shrinks from that (below MIN_WIDTH, if it must) so

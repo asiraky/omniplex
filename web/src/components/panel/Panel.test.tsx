@@ -427,6 +427,7 @@ describe("Panel width", () => {
     const measure = HTMLElement.prototype.getBoundingClientRect;
     const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.getAttribute("aria-label") !== "Thread panel") return measure.call(this);
+      if (this.classList.contains("hidden")) return DOMRect.fromRect({ width: 0 });
       return DOMRect.fromRect({ width: Math.min(parseFloat(this.style.width), room) });
     });
     return () => spy.mockRestore();
@@ -460,6 +461,18 @@ describe("Panel width", () => {
     room = Infinity;
     render(<Panel {...props()} />);
     expect(panelWidth()).toBe("600px");
+  });
+
+  it("keeps the dragged width when the panel closed before the drag ended", () => {
+    const first = render(<Panel {...props()} />);
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize the panel" }), { pointerId: 1, isPrimary: true });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: window.innerWidth - 700 });
+    first.rerender(wrap(<Panel {...props({ open: false })} />));
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    first.unmount();
+
+    render(<Panel {...props()} />);
+    expect(panelWidth()).toBe("700px");
   });
 
   it("keeps its own minimum when the layout squeezed it below that", () => {
