@@ -1,3 +1,4 @@
+import { isSignedOut } from "~/lib/models";
 import type { SetupCheck, SetupReport } from "~/protocol";
 
 /** Asks the server what this computer still needs. */
@@ -14,7 +15,7 @@ export function checkStatus(check: SetupCheck): CheckStatus {
   const a = check.availability;
   if (a.state === "ready") return "ready";
   if (a.remedy?.some((r) => r.action === "add_account")) return "account";
-  return a.remedy?.some((r) => r.action === "login") ? "sign-in" : "missing";
+  return isSignedOut(check) ? "sign-in" : "missing";
 }
 
 /** What still stands between this computer and a first thread. */

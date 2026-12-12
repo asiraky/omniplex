@@ -259,7 +259,7 @@ export function ModelPicker({
 
   // Outside the list, where cmdk would claim Enter from its button. A search
   // spans every account, so there it is the rows that say who is signed out.
-  const trouble = shown && shown.availability.state !== "ready" && !search.trim() && (
+  const notice = shown && shown.availability.state !== "ready" && !search.trim() && (
     <div className="border-t p-2">
       <AccountNotice instance={shown} onLeave={() => setOpen(false)} />
     </div>
@@ -322,7 +322,7 @@ export function ModelPicker({
             <SheetTitle>Model</SheetTitle>
           </SheetHeader>
           {body}
-          {trouble}
+          {notice}
           {footer}
         </SheetContent>
       </Sheet>
@@ -338,7 +338,7 @@ export function ModelPicker({
         className="w-[min(34rem,calc(100vw-2rem))] p-0"
       >
         {body}
-        {trouble}
+        {notice}
         {footer}
       </PopoverContent>
     </Popover>

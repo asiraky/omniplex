@@ -144,7 +144,7 @@ export function AssistantDraft({
       </div>
 
       <div className="mx-auto w-full max-w-3xl space-y-2 px-4 pb-1.5 empty:hidden md:px-5">
-        <InstanceAlerts harnesses={harnesses} instance={agent.instance} />
+        <InstanceAlerts harnesses={harnesses} instances={[agent.instance]} />
         {error && (
           <Alert variant="destructive">
             <AlertDescription className="text-[12px] break-words">{error}</AlertDescription>

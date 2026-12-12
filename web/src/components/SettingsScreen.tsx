@@ -144,6 +144,13 @@ export function SettingsScreen({
   const isDesktop = useIsDesktop();
   const canHover = useCanHover();
   const [picked, setPicked] = useState<SettingsSection | null>(at ?? null);
+  // Asked for another section while already open, as an account's notice in a
+  // model picker here can.
+  const [shownAt, setShownAt] = useState(at);
+  if (at !== shownAt) {
+    setShownAt(at);
+    if (at) setPicked(at);
+  }
   const [query, setQuery] = useState("");
   const [jump, setJump] = useState<Jump | null>(null);
   // Which Providers view a pick asked for: the list, or one account.

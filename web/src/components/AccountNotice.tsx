@@ -5,7 +5,7 @@ import { Button } from "~/components/ui/button";
 import { useAccountActions } from "~/lib/accountActions";
 import { isSignedOut, type PickerInstance } from "~/lib/models";
 import { toast } from "~/lib/toast";
-import { cn } from "~/lib/utils";
+import { cn, errorText } from "~/lib/utils";
 
 /**
  * One line saying why an account cannot run, and the way to fix it. It shares
@@ -30,7 +30,7 @@ export function AccountNotice({
     try {
       await actions?.recheck();
     } catch (e) {
-      toast.error("Could not check again", { description: e instanceof Error ? e.message : String(e) });
+      toast.error("Could not check again", { description: errorText(e) });
     } finally {
       setChecking(false);
     }
@@ -53,6 +53,8 @@ export function AccountNotice({
       {actions && (
         <>
           <Button
+            // This also sits inside forms, which neither button submits.
+            type="button"
             variant="ghost"
             size="icon-sm"
             aria-label="Check again"
@@ -64,6 +66,7 @@ export function AccountNotice({
             <RefreshCwIcon className={cn("size-3.5", checking && "animate-spin")} />
           </Button>
           <Button
+            type="button"
             size="sm"
             variant={signedOut ? "default" : "outline"}
             onClick={() => {

@@ -8,16 +8,16 @@ import { pickerInstances, type PickerInstance } from "~/lib/models";
 import type { HarnessMeta } from "~/protocol";
 
 /**
- * Why the chosen account cannot start. Only that one: the model picker marks
+ * Why a chosen account cannot start. Only the chosen: the model picker marks
  * the others, so a signed-out account nobody picked says nothing here.
  */
 export function InstanceAlerts({
   harnesses,
-  instance,
+  instances,
 }: {
   harnesses: HarnessMeta[];
-  /** The account the draft would run under. */
-  instance: PickerInstance | undefined;
+  /** The accounts the draft would run under: one, or more when comparing. */
+  instances: (PickerInstance | undefined)[];
 }) {
   const actions = useAccountActions();
   // No account anywhere: there is nothing to pick and nothing to sign in to,
@@ -41,5 +41,8 @@ export function InstanceAlerts({
       </Alert>
     );
   }
-  return instance ? <AccountNotice instance={instance} /> : null;
+  // Two models on one account are one thing to fix.
+  return [...new Map(instances.map((i) => [i?.id, i])).values()].map(
+    (i) => i && <AccountNotice key={i.id} instance={i} />,
+  );
 }

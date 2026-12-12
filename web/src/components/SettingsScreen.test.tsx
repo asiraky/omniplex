@@ -82,6 +82,12 @@ describe("on a desktop", () => {
     expect(pane()?.getAttribute("aria-label")).toBe("alpha");
   });
 
+  it("moves to a section asked for while it is open", () => {
+    const { rerender } = open();
+    rerender({ at: { kind: "providers" } });
+    expect(pane()?.getAttribute("aria-label")).toBe("Providers");
+  });
+
   it("falls back to General when the open project goes away", () => {
     const { rerender } = open({ at: { kind: "project", id: "p2" } });
     rerender({ projects: [project("p1", "alpha")] });

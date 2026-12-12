@@ -453,7 +453,6 @@ function InstanceView({
   setView,
   wires,
   onOpenTerminal,
-  onAuthChanged,
   onError,
 }: {
   harnesses: HarnessMeta[];
@@ -461,8 +460,6 @@ function InstanceView({
   setView: (v: View) => void;
   wires: AuthWires;
   onOpenTerminal: (instanceId: string) => void;
-  /** A credential came or went: look at the account again. */
-  onAuthChanged: () => void;
   onError: (message: string | null) => void;
 }) {
   const harness = harnesses.find((h) => h.id === view.harnessId);
@@ -635,7 +632,6 @@ function InstanceView({
             wires={wires}
             instanceId={instance.id}
             onOpenTerminal={() => onOpenTerminal(instance.id)}
-            onChanged={onAuthChanged}
           />
         ) : (
           <p className="text-muted-foreground text-[12px]">
@@ -808,7 +804,6 @@ export default function ProvidersSettings({
           setView={go}
           wires={wires}
           onOpenTerminal={onOpenTerminal}
-          onAuthChanged={() => void recheck()}
           onError={setError}
         />
       )}

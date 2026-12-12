@@ -5,7 +5,7 @@ export interface AccountActions {
   /** Open the account's own sign-in over whatever is on screen. */
   signIn: (instanceId: string) => void;
   /** Ask the server to look at every account again. Rejects if it could not. */
-  recheck: () => Promise<void> | undefined;
+  recheck: () => Promise<void>;
   /** Open Providers settings, for when signing in is not the fix. */
   manage: () => void;
   /** Open adding an account: for this harness, or null to ask which. */

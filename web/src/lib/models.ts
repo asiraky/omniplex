@@ -49,11 +49,8 @@ export function pickerInstances(harnesses: HarnessMeta[]): PickerInstance[] {
 }
 
 /** Whether signing in is what the account needs, going by the harness's own remedy. */
-export function isSignedOut(instance: PickerInstance): boolean {
-  return (
-    instance.availability.state !== "ready" &&
-    !!instance.availability.remedy?.some((r) => r.action === "login")
-  );
+export function isSignedOut({ availability }: { availability: Availability }): boolean {
+  return availability.state !== "ready" && !!availability.remedy?.some((r) => r.action === "login");
 }
 
 /** Why an account cannot run, in a word or two for a list, or "" when it can. */

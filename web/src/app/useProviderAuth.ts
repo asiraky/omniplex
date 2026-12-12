@@ -19,11 +19,11 @@ export function useProviderAuth(wire: Wire) {
   const [authInstance, setAuthInstance] = useState<string | null>(null);
 
   // Ask the server to re-probe, for when the user has just installed something.
-  const recheck = useCallback(() => {
-    // Returned so a caller with a spinner can hold it up until the answer.
-    return clientRef.current?.command("recheck_harnesses", {}).then((res) => {
-      if (res?.harnesses) setHarnesses(res.harnesses);
-    });
+  // Settles with the answer, so a caller with a spinner can hold it up until then.
+  const recheck = useCallback(async () => {
+    if (!clientRef.current) throw new Error("Not connected to the server.");
+    const res = await clientRef.current.command("recheck_harnesses", {});
+    if (res?.harnesses) setHarnesses(res.harnesses);
   }, [clientRef, setHarnesses]);
 
   // What the providers surface needs from the client: commands, and the

@@ -378,7 +378,10 @@ export function ThreadDraft({
       )}
 
       <div className="mx-auto w-full max-w-3xl space-y-2 px-4 pb-1.5 empty:hidden md:px-5">
-        <InstanceAlerts harnesses={harnesses} instance={agent.instance} />
+        <InstanceAlerts
+          harnesses={harnesses}
+          instances={[agent.instance, ...compare.extras.map((e) => e.account)]}
+        />
 
         {/* The placeholder that says why send is held is hidden under the
             message already typed, and this one is easy to walk into. */}

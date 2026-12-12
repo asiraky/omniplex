@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { chunk } from "~/lib/chunk";
 import { endTerminal } from "~/lib/termSocket";
 import { useChunk } from "~/useChunk";
+import { useIsDesktop } from "~/useMediaQuery";
 
 import { ChunkFallback } from "./ChunkFallback";
 
@@ -36,12 +37,14 @@ export function LoginDialog({
   // the dialog ends it rather than leaving it to the server's TTL.
   const [termId] = useState(uuid);
   const { loaded: TerminalSurface, failed } = useChunk(terminal);
-  // The dialog focuses what it opens with, which may be before there is a
-  // terminal to type the code into.
+  const isDesktop = useIsDesktop();
   const bodyRef = useRef<HTMLDivElement>(null);
+  // The dialog focuses what it opens with, which may be before there is a
+  // terminal to type the code into. Not on a phone, where focus would raise
+  // the keyboard over the link to open first.
   useEffect(() => {
-    if (TerminalSurface) bodyRef.current?.querySelector("textarea")?.focus();
-  }, [TerminalSurface]);
+    if (TerminalSurface && isDesktop) bodyRef.current?.querySelector("textarea")?.focus();
+  }, [TerminalSurface, isDesktop]);
   return (
     <Dialog
       open

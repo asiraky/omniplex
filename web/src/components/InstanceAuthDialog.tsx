@@ -25,15 +25,12 @@ export function InstanceAuthDialog({
   instanceId,
   instanceName,
   onOpenTerminal,
-  onChanged,
   onClose,
 }: {
   wires: AuthWires;
   instanceId: string;
   instanceName: string;
   onOpenTerminal: () => void;
-  /** A credential was added or removed, so the account's state may have changed. */
-  onChanged: () => void;
   onClose: () => void;
 }) {
   const { loaded: AuthMethods, failed } = useChunk(methods);
@@ -48,12 +45,7 @@ export function InstanceAuthDialog({
         </DialogHeader>
         <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 py-5">
           {AuthMethods ? (
-            <AuthMethods
-              wires={wires}
-              instanceId={instanceId}
-              onOpenTerminal={onOpenTerminal}
-              onChanged={onChanged}
-            />
+            <AuthMethods wires={wires} instanceId={instanceId} onOpenTerminal={onOpenTerminal} />
           ) : (
             <ChunkFallback failed={failed} className="text-sm" />
           )}

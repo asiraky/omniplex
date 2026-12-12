@@ -30,7 +30,7 @@ export function AppDialogs({
   const { settings, setSettings, setNewProject } = screens;
   const { authInstance, setAuthInstance, loginInstance, setLoginInstance, recheck } = auth;
   // After a login, in the background: a failure leaves the list as it was.
-  const refresh = () => void recheck()?.catch(() => {});
+  const refresh = () => void recheck().catch(() => {});
   return (
     <>
       {screens.showAccess && access && (
@@ -59,7 +59,6 @@ export function AppDialogs({
             setAuthInstance(null);
             setLoginInstance(authInstance);
           }}
-          onChanged={refresh}
           onClose={() => setAuthInstance(null)}
         />
       )}

@@ -218,7 +218,7 @@ export function NewAgent({
                 className="h-11 w-full md:h-9"
               />
               <div className="mt-2 empty:hidden">
-                <InstanceAlerts harnesses={harnesses} instance={account} />
+                <InstanceAlerts harnesses={harnesses} instances={[account]} />
               </div>
               {efforts.length > 0 && (
                 <Segmented
