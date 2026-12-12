@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -745,6 +746,32 @@ func TestTermUnknownThreadClosesWith4400(t *testing.T) {
 	}
 	if n := rig.count(); n != 0 {
 		t.Fatalf("%d terminals registered after a failed start", n)
+	}
+}
+
+// A sign-in that cannot start says why, since the reason is something the user
+// can act on and the terminal has nothing else to show.
+func TestTermSignInThatCannotStartSaysWhy(t *testing.T) {
+	rig := newTermRig(t, time.Minute)
+	ctx := testCtx(t)
+
+	conn := rig.dialQuery(t, ctx, rig.client, "login=no-such-account&id=signin")
+	_, _, err := conn.Read(ctx)
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != termStatusFailed || !strings.Contains(ce.Reason, "no-such-account") {
+		t.Fatalf("closed with %v, want 4400 naming the account", err)
+	}
+}
+
+func TestCloseReasonFitsACloseFrame(t *testing.T) {
+	if got := closeReason("claude is not installed"); got != "claude is not installed" {
+		t.Fatalf("a short reason became %q", got)
+	}
+	for pad := range 4 {
+		got := closeReason(strings.Repeat("x", pad) + strings.Repeat("é—", 60))
+		if len(got) > 123 || !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+			t.Fatalf("cut to %d bytes, valid=%v: %q", len(got), utf8.ValidString(got), got)
+		}
 	}
 }
 

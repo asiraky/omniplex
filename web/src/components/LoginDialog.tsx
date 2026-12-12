@@ -1,9 +1,16 @@
 import { useState } from "react";
 
 import { uuid } from "~/client";
-import { TerminalSurface } from "~/components/panel/TerminalSurface";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "~/components/ui/dialog";
+import { chunk } from "~/lib/chunk";
 import { endTerminal } from "~/lib/termSocket";
+import { useChunk } from "~/useChunk";
+
+import { ChunkFallback } from "./ChunkFallback";
+
+// The terminal carries xterm, so it stays out of the first load. The dialog
+// around it does not: it has to open on the tap, however long xterm takes.
+const terminal = chunk(() => import("~/components/panel/TerminalSurface").then((m) => m.TerminalSurface));
 
 /**
  * A harness's own sign-in, run in a terminal the user can see and type into.
@@ -28,6 +35,7 @@ export function LoginDialog({
   // One sign-in per dialog: a dropped socket reattaches to it, and closing
   // the dialog ends it rather than leaving it to the server's TTL.
   const [termId] = useState(uuid);
+  const { loaded: TerminalSurface, failed } = useChunk(terminal);
   return (
     <Dialog
       open
@@ -46,7 +54,11 @@ export function LoginDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-hidden rounded-md">
-          <TerminalSurface termId={termId} target={{ login: instanceId }} onEnded={onEnded} />
+          {TerminalSurface ? (
+            <TerminalSurface termId={termId} target={{ login: instanceId }} onEnded={onEnded} />
+          ) : (
+            <ChunkFallback failed={failed} className="h-full text-sm" />
+          )}
         </div>
       </DialogContent>
     </Dialog>

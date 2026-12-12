@@ -473,41 +473,6 @@ export function AuthMethods({
 }
 
 /**
- * The standalone sign-in dialog — what the header key icon and the in-thread
- * recovery card open for a flows-capable instance, so signing back in does not
- * require finding the instance in the providers screen first.
- */
-export default function InstanceAuthDialog({
-  wires,
-  instanceId,
-  instanceName,
-  onOpenTerminal,
-  onClose,
-}: {
-  wires: AuthWires;
-  instanceId: string;
-  instanceName: string;
-  onOpenTerminal: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent fullscreenOnMobile className="flex max-h-[min(90dvh,40rem)] flex-col gap-0 p-0 md:max-w-md">
-        <DialogHeader className="border-b px-6 py-4 pt-[calc(1rem+env(safe-area-inset-top))] pr-16 text-left md:pt-4 md:pr-6">
-          <DialogTitle>Sign in — {instanceName}</DialogTitle>
-          <DialogDescription>
-            Connect a credential for this account. Threads pick the change up as soon as it lands.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <AuthMethods wires={wires} instanceId={instanceId} onOpenTerminal={onOpenTerminal} />
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/**
  * A sign-in flow on its own: anything that is not a provider account (an MCP
  * server, a command-line tool's account) opens this. It shows the link to
  * open and the box to paste into, and closes itself once the flow succeeds.

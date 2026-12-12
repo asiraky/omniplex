@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
@@ -61,8 +62,9 @@ import (
 // the box, only once the shell itself has ended: a lost client is replaced), and
 // ends a socket whose terminal was closed or revoked; 4400 "could not start"
 // means a new terminal failed to spawn (no such thread, no checkout, no pty)
-// and retrying will not help; its reason is "could not start", or "tmux is not
-// installed on the box" for a box terminal on a machine without tmux.
+// and retrying will not help; its reason is "could not start", "tmux is not
+// installed on the box" for a box terminal on a machine without tmux, or what
+// stopped a sign-in from starting.
 //
 // DELETE /api/term?id=<id> kills the terminal: closing a tab is an explicit
 // end, not a drop to wait out. For the box shell that ends only this device's
@@ -224,9 +226,14 @@ func (s *Server) serveTerm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			// The reason is capped at 123 bytes; the detail goes to the log.
 			s.logf("term_start_failed target=%s err=%v", target, err)
-			_ = ws.Close(termStatusFailed, "could not start")
+			reason := "could not start"
+			if login != "" {
+				// The harness's own words (its CLI is missing, say) are what the
+				// user can act on.
+				reason = closeReason(err.Error())
+			}
+			_ = ws.Close(termStatusFailed, reason)
 			return
 		}
 	}
@@ -315,6 +322,20 @@ func (s *Server) serveTerm(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// closeReason fits s into the 123 bytes a websocket close frame has for its
+// reason, cutting between characters.
+func closeReason(s string) string {
+	const limit = 123
+	if len(s) <= limit {
+		return s
+	}
+	cut := limit - len("…")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // termCommand builds what a new terminal runs, without starting it.
