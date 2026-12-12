@@ -196,14 +196,18 @@ func TestUpdateWillNotReplaceAnotherInstallsLink(t *testing.T) {
 	}
 }
 
-func TestStandaloneHomeOfARelativePath(t *testing.T) {
+// A release reached by a relative path has no link of its own, so the default
+// one has to be this install's.
+func TestUpdateFindsTheHomeFromARelativePath(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	standaloneInstall(t, home, filepath.Join(home, "bin"))
+	linkDir := filepath.Join(home, "links")
+	t.Setenv("CODEX_INSTALL_DIR", linkDir)
+	standaloneInstall(t, home, linkDir)
 	t.Chdir(home)
-	if got := standaloneHome("./packages/standalone/releases/0.169.0/bin/codex"); got != home {
-		t.Errorf("home = %q; want %q", got, home)
+	if _, err := New("./packages/standalone/releases/0.169.0/bin/codex").Update(context.Background(), map[string]string{"CODEX_HOME": filepath.Join(home, "account")}); err != nil {
+		t.Error(err)
 	}
 }

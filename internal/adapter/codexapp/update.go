@@ -74,6 +74,10 @@ const (
 // Any other install (npm, Homebrew, bun) does not look at CODEX_HOME to update,
 // and keeps the overlay as it is.
 func updateOverlay(bin string, env map[string]string) (map[string]string, error) {
+	bin, err := filepath.Abs(bin)
+	if err != nil {
+		return nil, err
+	}
 	home := standaloneHome(bin)
 	if home == "" {
 		return env, nil
@@ -85,11 +89,7 @@ func updateOverlay(bin string, env map[string]string) (map[string]string, error)
 		out[installDirEnv] = dir
 		return out, nil
 	}
-	dir, err := defaultInstallDir(env)
-	if err != nil {
-		return nil, err
-	}
-	link := filepath.Join(dir, "codex")
+	link := filepath.Join(defaultInstallDir(env), "codex")
 	if _, err := os.Lstat(link); err == nil && standaloneHome(link) != home {
 		return nil, fmt.Errorf("updating the Codex CLI in %s would replace %s, which is a different install; "+
 			"start Codex through a `codex` link to it in a folder this server can write to", home, link)
@@ -97,13 +97,9 @@ func updateOverlay(bin string, env map[string]string) (map[string]string, error)
 	return out, nil
 }
 
-// standaloneHome is the CODEX_HOME whose standalone install bin leads to, or
-// empty when it leads anywhere else.
+// standaloneHome is the CODEX_HOME whose standalone install the absolute path
+// bin leads to, or empty when it leads anywhere else.
 func standaloneHome(bin string) string {
-	bin, err := filepath.Abs(bin)
-	if err != nil {
-		return ""
-	}
 	resolved, err := filepath.EvalSymlinks(bin)
 	if err != nil {
 		return ""
@@ -120,10 +116,6 @@ func standaloneHome(bin string) string {
 // named `codex` that points into the install's `current` release. bin may reach
 // it through links of the user's own. Empty when bin does not go through one.
 func installerLinkDir(bin string) string {
-	bin, err := filepath.Abs(bin)
-	if err != nil {
-		return ""
-	}
 	// The caller has resolved bin, so the links end; the bound is only so that
 	// one changing underneath cannot make this spin.
 	for range 40 {
@@ -143,18 +135,11 @@ func installerLinkDir(bin string) string {
 }
 
 // defaultInstallDir is where the installer puts its link when not told.
-func defaultInstallDir(env map[string]string) (string, error) {
-	if dir := env[installDirEnv]; dir != "" {
-		return dir, nil
+func defaultInstallDir(env map[string]string) string {
+	if dir, _ := lookupEnv(env, installDirEnv); dir != "" {
+		return dir
 	}
-	if dir := os.Getenv(installDirEnv); dir != "" {
-		return dir, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("could not tell where Codex's installer would put its link: %w", err)
-	}
-	return filepath.Join(home, ".local", "bin"), nil
+	return filepath.Join(envHome(env), ".local", "bin")
 }
 
 // writable says whether the installer could replace a link in dir. It makes a

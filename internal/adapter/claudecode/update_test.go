@@ -67,6 +67,27 @@ func npmLocalInstall(t *testing.T, configDir string) (wrapper, binary string) {
 	return wrapper, binary
 }
 
+func TestUpdateNamesASymlinkedDefaultConfigDirByItsRealPath(t *testing.T) {
+	userHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", userHome)
+	realDir := filepath.Join(userHome, "dotfiles", "claude")
+	npmLocalInstall(t, realDir)
+	if err := os.Symlink(realDir, filepath.Join(userHome, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+
+	env := map[string]string{"CLAUDE_CONFIG_DIR": filepath.Join(userHome, "account")}
+	if _, err := (&Adapter{ClaudePath: filepath.Join(userHome, ".claude", "local", "claude")}).Update(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+	if seen, _ := os.ReadFile(filepath.Join(realDir, "seen")); string(seen) != realDir {
+		t.Errorf("update ran with CLAUDE_CONFIG_DIR=%q; want %q", seen, realDir)
+	}
+}
+
 func TestUpdateRunsInTheConfigDirAnNpmLocalInstallLivesIn(t *testing.T) {
 	userHome, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

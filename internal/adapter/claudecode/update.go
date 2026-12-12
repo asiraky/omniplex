@@ -52,23 +52,16 @@ func (a *Adapter) updateOverlay(bin string, env map[string]string) map[string]st
 	}
 	out := make(map[string]string, len(env)+1)
 	maps.Copy(out, env)
-	if a.isDefaultConfigDir(configDir) {
+	if configDir == a.DefaultHome(envHome(env)) {
 		// Naming the default dir is not the same as leaving it unset: it moves
-		// .claude.json from beside the dir to inside it.
+		// .claude.json from beside the dir to inside it. A default dir reached
+		// through a symlink still has to be named, by its real path: Claude Code
+		// compares paths without following the link.
 		delete(out, "CLAUDE_CONFIG_DIR")
 	} else {
 		out["CLAUDE_CONFIG_DIR"] = configDir
 	}
 	return out
-}
-
-func (a *Adapter) isDefaultConfigDir(dir string) bool {
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return false
-	}
-	def, err := filepath.EvalSymlinks(a.DefaultHome(userHome))
-	return err == nil && def == dir
 }
 
 // localInstallConfigDir is the config dir whose local/ holds bin, or empty when bin
