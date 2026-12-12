@@ -13,6 +13,7 @@ const AccessPanel = onDemand(() => import("./Access").then((m) => m.AccessPanel)
 const NewProject = onDemand(() => import("./NewProject").then((m) => m.NewProject), {
   shape: "task",
   title: "New project",
+  className: "md:max-w-lg",
 });
 const InstanceAuthDialog = onDemand(() => import("./InstanceAuthDialog").then((m) => m.InstanceAuthDialog), {
   shape: "task",
