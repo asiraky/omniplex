@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { render, viewport } from "~/test/harness";
 
 // The terminal's code, held back so a test can say how the fetch goes.
 let settle: { resolve: (m: object) => void; reject: (e: Error) => void };
+const endTerminal = vi.fn();
 
 beforeEach(() => {
   vi.resetModules();
@@ -13,15 +14,17 @@ beforeEach(() => {
     settle = { resolve, reject };
   });
   vi.doMock("~/components/panel/TerminalSurface", () => fetch);
+  endTerminal.mockClear();
+  vi.doMock("~/lib/termSocket", () => ({ endTerminal }));
 });
 
-const TerminalSurface = ({ target }: { target: { login: string } }) => (
-  <textarea aria-label={`terminal for ${target.login}`} />
+const TerminalSurface = ({ termId, target }: { termId: string; target: { login: string } }) => (
+  <textarea aria-label={`terminal for ${target.login}`} data-term={termId} />
 );
 
-async function open() {
+async function open(onClose = () => {}) {
   const { LoginDialog } = await import("./LoginDialog");
-  return render(<LoginDialog instanceId="zero8" name="zero8" onEnded={() => {}} onClose={() => {}} />);
+  return render(<LoginDialog instanceId="zero8" name="zero8" onEnded={() => {}} onClose={onClose} />);
 }
 
 describe("LoginDialog", () => {
@@ -51,5 +54,21 @@ describe("LoginDialog", () => {
     await act(async () => settle.reject(new Error("Importing a module script failed.")));
     expect(await screen.findByText(/Couldn't load/)).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "Sign in to zero8" })).toBeTruthy();
+  });
+
+  it("ends the sign-in it started when closed", async () => {
+    await open();
+    await act(async () => settle.resolve({ TerminalSurface }));
+    const { term } = (await screen.findByLabelText("terminal for zero8")).dataset;
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(endTerminal.mock.calls).toEqual([[term]]);
+  });
+
+  it("closes before its terminal has arrived", async () => {
+    const onClose = vi.fn();
+    await open(onClose);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(endTerminal).not.toHaveBeenCalled();
   });
 });
