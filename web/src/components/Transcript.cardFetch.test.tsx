@@ -44,6 +44,6 @@ it("says to reload, and keeps the thread, when the card cannot be fetched", asyn
       />
     </ThreadStoreContext.Provider>,
   );
-  expect(await screen.findByText("This turn stopped. Reload to see why.")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Reload" })).toBeTruthy();
   expect(screen.getByText("go")).toBeTruthy();
 });

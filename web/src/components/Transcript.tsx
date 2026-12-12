@@ -1,19 +1,18 @@
 import { ChevronDownIcon, XIcon } from "lucide-react";
 import {
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
-  type ComponentType,
 } from "react";
 
 import { createOutbox, useSends, type Outbox } from "~/app/outbox";
 import { shallow, useThread, useThreadStore, type ThreadStore } from "~/app/threadStore";
+import { ChunkFallback } from "~/components/ChunkFallback";
+import { onDemand } from "~/components/onDemand";
 import { IconButton } from "~/components/IconButton";
 import { Spinner } from "~/components/ui/spinner";
 import type { Artefact } from "~/lib/artefacts";
@@ -55,20 +54,10 @@ import { WorkingLine } from "./transcript/WorkingLine";
 import { WorkspaceCard } from "./transcript/WorkspaceCard";
 
 // Only a turn that died shows it, which most loads of a thread never see, so
-// it loads on first use and stays out of the initial bundle. It is often
-// fetched just after a reconnect; with no error boundary above it, a fetch
-// that fails on a bad link would take the app down, so it says to reload.
-type Card = ComponentType<
-  ComponentProps<typeof import("./transcript/InterruptedCard").InterruptedCard>
->;
-const CardUnavailable: Card = () => (
-  <p className="text-muted-foreground text-[13px]">This turn stopped. Reload to see why.</p>
-);
-const InterruptedCard = lazy(() =>
-  import("./transcript/InterruptedCard").then(
-    (m): { default: Card } => ({ default: m.InterruptedCard }),
-    () => ({ default: CardUnavailable }),
-  ),
+// it loads on first use and stays out of the initial bundle.
+const InterruptedCard = onDemand(
+  () => import("./transcript/InterruptedCard").then((m) => m.InterruptedCard),
+  (load) => <ChunkFallback {...load} what="why this turn stopped" className="text-[13px]" />,
 );
 
 // The find bar opens on demand, so its code stays out of the initial bundle.
@@ -80,13 +69,12 @@ const findPaint = chunk(() => import("./transcript/findPaint"));
 
 function FindBarSlot(props: ComponentProps<typeof import("./transcript/FindBar").ThreadFindBar>) {
   useIdlePrefetch(findBar, findPaint);
-  const { loaded: Bar, failed } = useChunk(findBar, props.controls.open);
+  const { loaded: Bar, ...load } = useChunk(findBar, props.controls.open);
   if (!props.controls.open) return null;
   if (Bar) return <Bar {...props} />;
-  if (!failed) return null;
   return (
     <div className="bg-background flex shrink-0 items-center gap-1 border-b px-2 py-1 md:px-3">
-      <p className="text-destructive flex-1 text-[13px]">Find didn't load. Reload to try again.</p>
+      <ChunkFallback {...load} what="find" className="min-h-0 flex-1 flex-row text-[13px]" />
       <IconButton label="Close find" onClick={props.controls.close}>
         <XIcon />
       </IconButton>
@@ -561,16 +549,14 @@ function TranscriptBody({
             <RestartStatus pending={restartPending} restarting={restarting} onCancel={onCancelRestart} />
 
             {interrupted && (
-              <Suspense fallback={null}>
-                {/* Keyed, so a continuation that fails too gets a fresh card. */}
-                <InterruptedCard
-                  key={interrupted.id}
-                  turn={interrupted}
-                  switchedTo={switchedTo}
-                  continuation={continuation}
-                  {...interruptedProps}
-                />
-              </Suspense>
+              // Keyed, so a continuation that fails too gets a fresh card.
+              <InterruptedCard
+                key={interrupted.id}
+                turn={interrupted}
+                switchedTo={switchedTo}
+                continuation={continuation}
+                {...interruptedProps}
+              />
             )}
 
             <QueuedPrompts

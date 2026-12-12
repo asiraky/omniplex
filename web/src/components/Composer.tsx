@@ -1,7 +1,5 @@
-import { PaperclipIcon, SparklesIcon } from "lucide-react";
+import { MicIcon, PaperclipIcon, SparklesIcon } from "lucide-react";
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -16,6 +14,8 @@ import {
 import type { StashEntry } from "~/app/stashStore";
 import { agentCompactAt } from "~/components/agents/compactAt";
 import { ContextMeter } from "~/components/ContextMeter";
+import { IconButton } from "~/components/IconButton";
+import { onDemand } from "~/components/onDemand";
 import { Kbd } from "~/components/ui/kbd";
 import { useAgentNav } from "~/lib/agentNav";
 import type { Attachment } from "~/lib/attachments";
@@ -209,7 +209,22 @@ interface ComposerProps {
 
 const NO_HARNESSES: HarnessMeta[] = [];
 
-const DictationControls = lazy(() => import("./composer/DictationControls"));
+// Until the recorder's code arrives the row is laid out as if there were no mic.
+const DictationControls = onDemand(
+  () => import("./composer/DictationControls").then((m) => m.default),
+  ({ failed, retry }, { controls, meter }) => (
+    <>
+      {controls}
+      <span className="flex-1" />
+      {meter}
+      {failed && (
+        <IconButton label={`Couldn't load dictation. ${failed === "offline" ? "Try again" : "Reload"}`} onClick={retry}>
+          <MicIcon className="text-destructive" />
+        </IconButton>
+      )}
+    </>
+  ),
+);
 
 /** Whether this browser can record at all. An insecure origin hides
     `mediaDevices`, so a plain-http LAN address answers no here. */
@@ -636,20 +651,16 @@ export function Composer({
           )}
 
           {showMic ? (
-            // Until the recorder's code arrives the row is laid out as if
-            // there were no mic.
-            <Suspense fallback={noMic}>
-              <DictationControls
-                thread={dictation?.thread}
-                textareaRef={textareaRef}
-                draftRef={draftRef}
-                changeDraft={changeDraft}
-                placeCaret={placeCaret}
-                disabled={disabled}
-                controls={modelControls}
-                meter={meter}
-              />
-            </Suspense>
+            <DictationControls
+              thread={dictation?.thread}
+              textareaRef={textareaRef}
+              draftRef={draftRef}
+              changeDraft={changeDraft}
+              placeCaret={placeCaret}
+              disabled={disabled}
+              controls={modelControls}
+              meter={meter}
+            />
           ) : (
             noMic
           )}

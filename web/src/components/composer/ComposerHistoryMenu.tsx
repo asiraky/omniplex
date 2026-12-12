@@ -2,9 +2,10 @@ import { HistoryIcon } from "lucide-react";
 import { useState } from "react";
 
 import type { StashEntry } from "~/app/stashStore";
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { Button } from "~/components/ui/button";
 import { historyMenuContent } from "~/components/lazyLists";
-import { DropdownMenu, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { useChunk, useIdlePrefetch } from "~/useChunk";
 
 /** How many sent prompts the menu offers; ArrowUp walks back through all those loaded. */
@@ -35,7 +36,7 @@ export function ComposerHistoryMenu({ disabled, ...content }: HistoryMenuProps) 
   const [open, setOpen] = useState(false);
   // Only the button is in the first load; the rows follow once the page is idle.
   useIdlePrefetch(historyMenuContent);
-  const { loaded: Content } = useChunk(historyMenuContent, open);
+  const { loaded: Content, ...load } = useChunk(historyMenuContent, open);
   return (
     // Not modal: a modal menu holds focus inside itself until it is gone, and
     // a pick has to type into the textarea while it is still closing.
@@ -53,7 +54,13 @@ export function ComposerHistoryMenu({ disabled, ...content }: HistoryMenuProps) 
           <HistoryIcon />
         </Button>
       </DropdownMenuTrigger>
-      {Content && <Content {...content} />}
+      {Content ? (
+        <Content {...content} />
+      ) : (
+        <DropdownMenuContent side="top" align="start" collisionPadding={12} className="w-64">
+          <ChunkFallback {...load} className="p-3 text-[12px]" />
+        </DropdownMenuContent>
+      )}
     </DropdownMenu>
   );
 }

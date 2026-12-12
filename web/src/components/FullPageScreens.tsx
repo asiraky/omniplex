@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, type RefObject } from "react";
+import { useCallback, useMemo, type RefObject } from "react";
 
 import type { ProviderAuth } from "~/app/useProviderAuth";
 import type { Client } from "~/client";
@@ -15,24 +15,25 @@ import type {
 
 import type { AuthWires } from "./AuthFlowDialog";
 
-import { Spinner } from "./ui/spinner";
-
-const UsagePage = lazy(() => import("./Usage").then((m) => ({ default: m.UsagePage })));
-const SetupPage = lazy(() => import("./Setup").then((m) => ({ default: m.SetupPage })));
-const ToolsPage = lazy(() => import("./tools/ToolsPage").then((m) => ({ default: m.ToolsPage })));
-const ThemePreview = lazy(() =>
-  import("./ThemePreview").then((m) => ({ default: m.ThemePreview })),
-);
+import { ChunkFallback } from "./ChunkFallback";
+import { onDemand } from "./onDemand";
 
 // The screens that take over the whole viewport in place of the app.
 
-function PageSpinner() {
-  return (
-    <div className="flex h-dvh items-center justify-center">
-      <Spinner />
-    </div>
-  );
-}
+const UsagePage = onDemand(() => import("./Usage").then((m) => m.UsagePage), { shape: "page", title: "Usage" });
+const ToolsPage = onDemand(() => import("./tools/ToolsPage").then((m) => m.ToolsPage), {
+  shape: "page",
+  title: "Tools",
+});
+// Opened by their own URL, with nothing under them to close to.
+const SetupPage = onDemand(
+  () => import("./Setup").then((m) => m.SetupPage),
+  (load) => <ChunkFallback {...load} className="h-dvh p-6 text-sm" />,
+);
+const ThemePreview = onDemand(
+  () => import("./ThemePreview").then((m) => m.ThemePreview),
+  (load) => <ChunkFallback {...load} className="h-dvh p-6 text-sm" />,
+);
 
 /**
  * The account-level Usage page, over the whole viewport.
@@ -64,14 +65,12 @@ export function UsageScreen({
     [clientRef],
   );
   return (
-    <Suspense fallback={<PageSpinner />}>
-      <UsagePage
-        quotas={quotas}
-        onRefreshQuota={refreshQuota}
-        loadReport={loadReport}
-        onClose={onClose}
-      />
-    </Suspense>
+    <UsagePage
+      quotas={quotas}
+      onRefreshQuota={refreshQuota}
+      loadReport={loadReport}
+      onClose={onClose}
+    />
   );
 }
 
@@ -106,18 +105,14 @@ export function ToolsScreen({
     [command, clientRef],
   );
   return (
-    <Suspense fallback={<PageSpinner />}>
-      <ToolsPage wires={wires} scope={scope} projects={projects} tab={tab} onClose={onClose} />
-    </Suspense>
+    <ToolsPage wires={wires} scope={scope} projects={projects} tab={tab} onClose={onClose} />
   );
 }
 
 /** The theme sample page at #themes. */
 export function ThemePreviewScreen() {
   return (
-    <Suspense fallback={<PageSpinner />}>
-      <ThemePreview />
-    </Suspense>
+    <ThemePreview />
   );
 }
 
@@ -155,15 +150,13 @@ export function SetupScreen({
   const dialogOpen = !!(auth.loginInstance || auth.authInstance);
   const refreshKey = useMemo(() => ({ harnesses, dialogOpen }), [harnesses, dialogOpen]);
   return (
-    <Suspense fallback={<PageSpinner />}>
-      <SetupPage
-        load={fetchSetup}
-        onRecheck={recheck}
-        onLogin={onLogin}
-        onAddAccount={addAccount}
-        onContinue={onContinue}
-        refreshKey={refreshKey}
-      />
-    </Suspense>
+    <SetupPage
+      load={fetchSetup}
+      onRecheck={recheck}
+      onLogin={onLogin}
+      onAddAccount={addAccount}
+      onContinue={onContinue}
+      refreshKey={refreshKey}
+    />
   );
 }

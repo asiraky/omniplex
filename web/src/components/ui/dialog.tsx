@@ -9,6 +9,7 @@ import { escapeUnlessComposing } from "~/lib/ime"
 import { keepOpenForToasts } from "~/lib/toastLayer"
 import { cn } from "~/lib/utils"
 import { Button } from "~/components/ui/button"
+import { EnteredContext } from "~/components/ui/entered"
 
 function Dialog({
   ...props
@@ -40,11 +41,13 @@ function DialogOverlay({
   className,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+  const entered = React.useContext(EnteredContext)
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
         "fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        entered && "data-[state=open]:animate-none!",
         className
       )}
       {...props}
@@ -81,6 +84,7 @@ function DialogContent({
   /** Below `md`, fill the screen instead of floating as a card. */
   fullscreenOnMobile?: boolean
 }) {
+  const entered = React.useContext(EnteredContext)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -95,13 +99,15 @@ function DialogContent({
           // and 767px the cap would win — a 512px strip pinned to the left
           // edge by the full-screen inset.
           fullscreenOnMobile ? fullscreenMobile : "sm:max-w-lg",
+          entered && "data-[state=open]:animate-none!",
           className
         )}
         {...props}
         onEscapeKeyDown={escapeUnlessComposing(onEscapeKeyDown)}
         onInteractOutside={keepOpenForToasts(onInteractOutside)}
       >
-        {children}
+        {/* What opens from inside makes its own entrance. */}
+        <EnteredContext value={false}>{children}</EnteredContext>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"

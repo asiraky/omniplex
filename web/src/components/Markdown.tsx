@@ -1,6 +1,6 @@
 import type { Element, Text } from "hast";
 import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
-import { lazy, memo, Suspense, type ReactNode } from "react";
+import { memo, type ComponentProps, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 
@@ -12,7 +12,19 @@ import { codePreClass, useCodeWrap } from "~/lib/markdownPrefs";
 import { useOpenPath } from "~/lib/openPath";
 import { detectPath } from "~/lib/paths";
 import { cn } from "~/lib/utils";
-const MermaidDiagram = lazy(() => import("./MermaidDiagram").then((m) => ({ default: m.MermaidDiagram })));
+
+import { ChunkFallback } from "./ChunkFallback";
+import { onDemand } from "./onDemand";
+
+const MermaidDiagram = onDemand<ComponentProps<typeof import("./MermaidDiagram").MermaidDiagram> & { source: ReactNode }>(
+  () => import("./MermaidDiagram").then((m) => m.MermaidDiagram),
+  (load, { source }) => (
+    <>
+      {source}
+      {load.failed && <ChunkFallback {...load} what="the diagram" className="min-h-0 text-xs" />}
+    </>
+  ),
+);
 
 // The fenced text as the author wrote it, straight off the syntax tree — the
 // rendered children would have lost the newlines that make it copyable.
@@ -116,9 +128,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   );
   return mermaid ? (
     <div data-speak-as="diagram" className="contents">
-      <Suspense fallback={source}>
-        <MermaidDiagram code={code} copyButton={<CopyButton text={code} />} wrap={wrap} />
-      </Suspense>
+      <MermaidDiagram code={code} copyButton={<CopyButton text={code} />} wrap={wrap} source={source} />
     </div>
   ) : source;
 }

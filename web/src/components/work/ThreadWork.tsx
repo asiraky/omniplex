@@ -65,7 +65,7 @@ export function ThreadWork({
   const { workSlot, workSheet, closeWorkSheet, workFocus, workFocusTaken } = panel;
   const [full, setFull] = useState(false);
   useIdlePrefetch(surfaceChunk);
-  const { loaded: WorkSurface, failed: surfaceFailed } = useChunk(surfaceChunk, !!workSlot || workSheet);
+  const { loaded: WorkSurface, ...load } = useChunk(surfaceChunk, !!workSlot || workSheet);
 
   const actions = useMemo<WorkActions>(() => {
     const client = () => {
@@ -129,7 +129,7 @@ export function ThreadWork({
       // while that loads: a dropped fetch on 4G must still leave a way out.
       <>
         {onClose && <SheetHead onClose={onClose} />}
-        <ChunkFallback failed={surfaceFailed} className="flex-1 text-sm" />
+        <ChunkFallback {...load} className="flex-1 text-sm" />
       </>
     );
 

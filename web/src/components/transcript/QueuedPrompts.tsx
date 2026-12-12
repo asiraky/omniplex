@@ -1,17 +1,14 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import type { Artefact } from "~/lib/artefacts";
 import type { QueuedPrompt } from "~/protocol";
 import { sendKey, sendRow, type LocalSend } from "~/rows";
 
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { Button } from "~/components/ui/button";
+import { useChunk } from "~/useChunk";
 
-import { loadQueuedCard, queuedCardModule } from "./loadQueuedCard";
-
-// Most threads never queue anything, so the card and its editor stay out of
-// the initial bundle. A prompt only queues behind a running turn, so the turn
-// starting fetches them, and the card is not a round trip late on 4G.
-const QueuedCard = lazy(queuedCardModule);
+import { queuedCard } from "./loadQueuedCard";
 
 const NO_SENDS: readonly LocalSend[] = [];
 
@@ -57,17 +54,20 @@ export function QueuedPrompts({
   onEditLost?: (text: string) => void;
 }) {
   const track = useUnsavedEdits(queued, onEditLost);
-  const warm = busy || provisioning || sending.length > 0;
-  useEffect(() => {
-    if (warm) void loadQueuedCard();
-  }, [warm]);
+  const warm = busy || provisioning;
+  const any = queued.length > 0 || sending.length > 0;
+  // Most threads never queue anything, so the card and its editor stay out of
+  // the initial bundle. A prompt only queues behind a running turn, so the turn
+  // starting fetches them, and the card is not a round trip late on 4G.
+  const { loaded: QueuedCard, ...load } = useChunk(queuedCard, warm || any);
   return (
     <>
       {queued.some((q) => q.held) && <ResumeQueue onResume={() => onResume?.()} />}
-      <Suspense fallback={null}>
-        {/* One list, so a send keeps its card when the server's copy of it
-            takes its place: React matches keys within a list, not across two. */}
-        {[
+      {any && !QueuedCard && <ChunkFallback {...load} what="what is queued" className="text-[13px]" />}
+      {/* One list, so a send keeps its card when the server's copy of it
+          takes its place: React matches keys within a list, not across two. */}
+      {QueuedCard &&
+        [
           ...queued.map((q) => (
             <QueuedCard
               key={cardKey(q)}
@@ -98,7 +98,6 @@ export function QueuedPrompts({
             />
           )),
         ]}
-      </Suspense>
     </>
   );
 }

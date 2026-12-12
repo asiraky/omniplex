@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { lazy, Suspense, type RefObject } from "react";
+import type { RefObject } from "react";
 
+import { onDemand } from "~/components/onDemand";
 import { useCopy } from "~/lib/clipboard";
 import { useReadAloud } from "~/lib/readAloud";
 import { useReply } from "~/lib/reply";
@@ -10,7 +11,8 @@ import type { Item } from "~/protocol";
 import { ReplyButton } from "./ReplyButton";
 import { RewindButton } from "./RewindButton";
 
-const PlayButton = lazy(() => import("./PlayButton"));
+// Nothing until it is in: an extra under the message, not something tapped for.
+const PlayButton = onDemand(() => import("./PlayButton").then((m) => m.default), () => null);
 
 function receivedTime(ms?: number): string {
   if (!ms) return "";
@@ -95,15 +97,13 @@ export function MessageMeta({
       )}
       {editable && <RewindButton item={item} className={footerButton} />}
       {canSpeak && (
-        <Suspense fallback={null}>
-          <PlayButton
-            id={item.id}
-            speakRef={speakRef}
-            rawMarkdown={rawMarkdown}
-            readAloud={readAloud}
-            className={footerButton}
-          />
-        </Suspense>
+        <PlayButton
+          id={item.id}
+          speakRef={speakRef}
+          rawMarkdown={rawMarkdown}
+          readAloud={readAloud}
+          className={footerButton}
+        />
       )}
     </div>
   );

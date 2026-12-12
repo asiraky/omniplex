@@ -42,7 +42,7 @@ export function LoginDialog({
   // One sign-in per dialog: a dropped socket reattaches to it, and closing
   // the dialog ends it rather than leaving it to the server's TTL.
   const [termId] = useState(uuid);
-  const { loaded, failed } = useChunk(terminal);
+  const { loaded, ...load } = useChunk(terminal);
   const isDesktop = useIsDesktop();
   const bodyRef = useRef<HTMLDivElement>(null);
   // The dialog focuses what it opens with, which may be before there is a
@@ -81,7 +81,7 @@ export function LoginDialog({
           {loaded ? (
             <loaded.TerminalSurface termId={termId} target={{ login: instanceId }} onEnded={onEnded} />
           ) : (
-            <ChunkFallback failed={failed} className="h-full text-sm" />
+            <ChunkFallback {...load} className="h-full text-sm" />
           )}
         </div>
       </DialogContent>

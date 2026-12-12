@@ -1,30 +1,15 @@
 import { ImageOffIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type ComponentType } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { onDemand } from "~/components/onDemand";
 import type { ToolImage } from "~/lib/toolImages";
 import { cn } from "~/lib/utils";
 
 // Opens on a tap, never on first paint, so it stays out of the initial bundle.
-// With no error boundary above it, a chunk that fails to load on a bad link or
-// after a redeploy would take the app down, so the tap offers the original
-// instead.
-type Viewer = ComponentType<ComponentProps<typeof import("~/components/ImageViewer").ImageViewer>>;
-const ViewerUnavailable: Viewer = ({ image, href }) => (
-  <p role="alert" className="text-destructive shrink-0 self-center text-[12px]">
-    Could not open the viewer.{" "}
-    <a href={href ?? image} target="_blank" rel="noreferrer" className="underline">
-      Open the image
-    </a>
-  </p>
-);
-// The mount prefetch and the lazy render share one load.
-let viewer: Promise<{ default: Viewer }> | undefined;
-const loadViewer = () =>
-  (viewer ??= import("~/components/ImageViewer").then(
-    (m): { default: Viewer } => ({ default: m.ImageViewer }),
-    () => ({ default: ViewerUnavailable }),
-  ));
-const ImageViewer = lazy(loadViewer);
+const ImageViewer = onDemand(() => import("~/components/ImageViewer").then((m) => m.ImageViewer), {
+  shape: "dialog",
+  title: "Image",
+});
 
 // The box a thumbnail fits in. Small enough that a run of screenshots is one
 // strip on a phone, big enough to tell one screen from another.
@@ -47,7 +32,7 @@ export function ToolImages({ images, className }: { images: ToolImage[]; classNa
   // Fetched once there is a thumbnail to tap, after first paint, so the tap
   // opens the viewer at once rather than a 4G round trip later.
   useEffect(() => {
-    if (hasImages) void loadViewer();
+    if (hasImages) void ImageViewer.code.load();
   }, [hasImages]);
   if (!hasImages) return null;
   const shown = open === null ? undefined : images[open];
@@ -65,17 +50,15 @@ export function ToolImages({ images, className }: { images: ToolImage[]; classNa
         />
       ))}
       {shown && open !== null && (
-        <Suspense fallback={null}>
-          <ImageViewer
-            image={shown.url}
-            title={shown.label}
-            href={shown.url}
-            width={shown.width}
-            height={shown.height}
-            onClose={() => setOpen(null)}
-            onReturnFocus={() => buttons.current[open]?.focus()}
-          />
-        </Suspense>
+        <ImageViewer
+          image={shown.url}
+          title={shown.label}
+          href={shown.url}
+          width={shown.width}
+          height={shown.height}
+          onClose={() => setOpen(null)}
+          onReturnFocus={() => buttons.current[open]?.focus()}
+        />
       )}
     </div>
   );

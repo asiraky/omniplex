@@ -15,9 +15,11 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useState, type ComponentType } from "react";
 
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { Markdown } from "~/components/Markdown";
+import { onDemand } from "~/components/onDemand";
 import { Spinner } from "~/components/ui/spinner";
 import { toolImages } from "~/lib/toolImages";
 import { cn } from "~/lib/utils";
@@ -31,31 +33,19 @@ import type { FullToolBody } from "./LoadFullOutput";
 import { QuestionRecord } from "./QuestionRecord";
 import { ToolImages } from "./ToolImages";
 
-// Few cards are truncated, so the loader arrives on first open. On a dropped
-// connection or after a redeploy its chunk can fail to load, and with no error
-// boundary above it that would take the app down; the card says so instead.
-function LoaderUnavailable() {
-  return (
-    <p role="alert" className="text-destructive text-[12px]">
-      Could not load the full output. Reload the page to try again.
-    </p>
-  );
-}
-const LoadFullOutput = lazy(() => import("./LoadFullOutput").catch(() => ({ default: LoaderUnavailable })));
+// Few cards are truncated, so the loader arrives on first open.
+const LoadFullOutput = onDemand(
+  () => import("./LoadFullOutput").then((m) => m.default),
+  (load) => <ChunkFallback {...load} what="the full output" className="min-h-11 flex-row text-[12px]" />,
+);
 
 // A diff shows only once its card is opened, so its renderer stays out of the
-// initial bundle. If its chunk fails to load, the patch shows as plain text
-// rather than taking the app down.
-type DiffView = ComponentType<{ patch: string }>;
-const PlainPatch: DiffView = ({ patch }) => <pre className={PRE}>{patch}</pre>;
-// The mount prefetch and the lazy render share one load.
-let toolDiff: Promise<{ default: DiffView }> | undefined;
-const loadToolDiff = () =>
-  (toolDiff ??= import("./ToolDiff").then(
-    (m): { default: DiffView } => ({ default: m.ToolDiff }),
-    () => ({ default: PlainPatch }),
-  ));
-const ToolDiff = lazy(loadToolDiff);
+// initial bundle. Until it arrives, or if it never does, the patch shows as
+// plain text.
+const ToolDiff = onDemand(
+  () => import("./ToolDiff").then((m) => m.ToolDiff),
+  (_, { patch }) => <pre className={PRE}>{patch}</pre>,
+);
 
 // One icon per tool kind the protocol defines. Anything new falls through to
 // the neutral dot rather than rendering nothing.
@@ -159,9 +149,7 @@ function ContentBlock({ block }: { block: Block }) {
       <div className="overflow-hidden rounded-md border">
         {block.path && <PathLabel path={block.path} />}
         <div className="scroll-thin max-h-80 overflow-auto overscroll-contain">
-          <Suspense fallback={null}>
-            <ToolDiff patch={block.patch} />
-          </Suspense>
+          <ToolDiff patch={block.patch} />
         </div>
       </div>
     );
@@ -185,7 +173,7 @@ export function ToolCard({ threadId, item }: { threadId: string; item: Item }) {
   // Fetched once a card has a diff to show, after first paint, so opening the
   // card does not wait a 4G round trip for the renderer.
   useEffect(() => {
-    if (hasDiff) void loadToolDiff();
+    if (hasDiff) void ToolDiff.code.load();
   }, [hasDiff]);
   // Once loaded, the full output brings back any image the preview's caps left out.
   const images = useMemo(() => toolImages([{ ...item, content }]), [item, content]);
@@ -255,16 +243,14 @@ export function ToolCard({ threadId, item }: { threadId: string; item: Item }) {
             <ContentBlock key={i} block={block} />
           ))}
           {truncated && (
-            <Suspense fallback={<Spinner className="text-primary size-3" />}>
-              {/* Keyed on the output it was asked over: more landing mid-request
-                  remounts it, dropping a body that predates the new output. */}
-              <LoadFullOutput
-                key={item.content?.length ?? 0}
-                threadId={threadId}
-                itemId={item.id}
-                onLoad={setFull}
-              />
-            </Suspense>
+            // Keyed on the output it was asked over: more landing mid-request
+            // remounts it, dropping a body that predates the new output.
+            <LoadFullOutput
+              key={item.content?.length ?? 0}
+              threadId={threadId}
+              itemId={item.id}
+              onLoad={setFull}
+            />
           )}
         </div>
       )}

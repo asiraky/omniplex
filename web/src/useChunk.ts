@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { Chunk } from "~/lib/chunk";
+import type { CodeFailure } from "~/lib/fetchCode";
 
 /**
  * Fetches code-split chunks once the page has settled, so the first time one
@@ -24,29 +25,45 @@ export function useIdlePrefetch(...chunks: Chunk<unknown>[]) {
 /**
  * A chunk's value while `active`, fetching it if it is not in yet. `loaded`
  * is there on the first render once the code has arrived, so a prefetched
- * chunk never shows its placeholder. A failure is forgotten each time `active`
- * turns on again, and the fetch is retried.
+ * chunk never shows its placeholder. A failure is forgotten, and the fetch
+ * tried again, each time `active` turns on and when the browser comes back
+ * online. `retry` is for the user to do the same, or to reload the page when
+ * only that can help.
  */
 export function useChunk<T>(chunk: Chunk<T>, active = true) {
   const loaded = chunk.get();
   const [seenActive, setSeenActive] = useState(active);
-  const [failed, setFailed] = useState(false);
-  const [, setArrived] = useState(0);
+  const [failed, setFailed] = useState<CodeFailure>();
+  const [attempt, setAttempt] = useState(0);
+  const [, setArrived] = useState(false);
   if (seenActive !== active) {
     setSeenActive(active);
-    if (active) setFailed(false);
+    if (active) setFailed(undefined);
   }
   useEffect(() => {
     if (!active || loaded) return;
     let live = true;
     void chunk.load().then((c) => {
       if (!live) return;
-      if (c) setArrived((n) => n + 1);
-      else setFailed(true);
+      if (c) setArrived(true);
+      else setFailed(chunk.failure() ?? "offline");
     });
     return () => {
       live = false;
     };
-  }, [active, loaded, chunk]);
-  return { loaded, failed };
+  }, [active, loaded, chunk, attempt]);
+  const retry = useCallback(() => {
+    if (failed === "gone") return location.reload();
+    setFailed(undefined);
+    setAttempt((n) => n + 1);
+  }, [failed]);
+  useEffect(() => {
+    if (failed !== "offline") return;
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [failed, retry]);
+  return { loaded, failed, retry };
 }
+
+/** Where a load that has not finished stands: what a placeholder draws, and does. */
+export type LoadState = { failed: CodeFailure | undefined; retry: () => void };

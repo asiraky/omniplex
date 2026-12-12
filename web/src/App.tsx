@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { NEW_THREAD } from "./app/threadKeys";
 import { ThreadStoreContext, useThread } from "./app/threadStore";
@@ -39,8 +39,10 @@ import type { AgentPageAction } from "./components/agents/AgentPage";
 import type { SettingsSection } from "./components/SettingsScreen";
 import { ArchiveAgentDialog, NewAgentThreadDialog, RestartAgentDialog } from "./components/agents/lazyDialogs";
 import { AppDialogs } from "./components/AppDialogs";
+import { ChunkFallback } from "./components/ChunkFallback";
 import { DeleteThreadDialog } from "./components/DeleteThreadDialog";
 import { EmptyState } from "./components/EmptyState";
+import { onDemand } from "./components/onDemand";
 import { SetupScreen, ThemePreviewScreen, ToolsScreen, UsageScreen } from "./components/FullPageScreens";
 import { LazyCommandPalette, LazyShortcutsHelp, usePrefetchOverlays } from "./components/Overlays";
 import { Sidebar } from "./components/Sidebar";
@@ -68,18 +70,28 @@ import type { Agent, ThreadState } from "./protocol";
 import { useModHeld } from "./useShortcuts";
 
 // Most sessions never open one, so it stays out of the first load.
-const AssistantDraft = lazy(() =>
-  import("./components/AssistantDraft").then((m) => ({ default: m.AssistantDraft })),
+const AssistantDraft = onDemand(
+  () => import("./components/AssistantDraft").then((m) => m.AssistantDraft),
+  (load) => <ChunkFallback {...load} className="flex-1 p-6 text-sm" />,
 );
 
 // An agent's page carries the revision editors and the log; most sessions
 // never open one.
-const AgentPage = lazy(() => import("./components/agents/AgentPage").then((m) => ({ default: m.AgentPage })));
-const NewAgent = lazy(() => import("./components/agents/NewAgent").then((m) => ({ default: m.NewAgent })));
+const AgentPage = onDemand(() => import("./components/agents/AgentPage").then((m) => m.AgentPage), {
+  shape: "pane",
+  title: "Agent",
+  close: (p) => p.onBack(),
+});
+const NewAgent = onDemand(() => import("./components/agents/NewAgent").then((m) => m.NewAgent), {
+  shape: "pane",
+  title: "New agent",
+  close: (p) => p.onCancel(),
+});
 
 // It carries xterm, which only a terminal needs.
-const BoxTerminalScreen = lazy(() =>
-  import("./components/BoxTerminalScreen").then((m) => ({ default: m.BoxTerminalScreen })),
+const BoxTerminalScreen = onDemand(
+  () => import("./components/BoxTerminalScreen").then((m) => m.BoxTerminalScreen),
+  { shape: "pane", title: "Terminal" },
 );
 
 export function App() {
@@ -724,22 +736,20 @@ export function App() {
                 pageVisible={pageVisible}
               />
             ) : nav.creating?.assistant ? (
-              <Suspense fallback={null}>
-                <AssistantDraft
-                  key={nav.creating.nonce}
-                  preset={nav.creating}
-                  composerRef={composerRef}
-                  harnesses={harnesses}
-                  userConfig={wire.userConfig}
-                  status={wire.status}
-                  drafts={store.draftStore}
-                  onStart={create}
-                  attachments={store.attachments[NEW_THREAD] ?? []}
-                  onAttachFiles={store.attachToDraft}
-                  onRemoveAttachment={(key) => store.removeAttachment(NEW_THREAD, key)}
-                  dictate={wire.hasElevenLabsKey}
-                />
-              </Suspense>
+              <AssistantDraft
+                key={nav.creating.nonce}
+                preset={nav.creating}
+                composerRef={composerRef}
+                harnesses={harnesses}
+                userConfig={wire.userConfig}
+                status={wire.status}
+                drafts={store.draftStore}
+                onStart={create}
+                attachments={store.attachments[NEW_THREAD] ?? []}
+                onAttachFiles={store.attachToDraft}
+                onRemoveAttachment={(key) => store.removeAttachment(NEW_THREAD, key)}
+                dictate={wire.hasElevenLabsKey}
+              />
             ) : nav.creating ? (
               <ThreadDraft
                 // A new request is a new draft, on its own values.
@@ -784,64 +794,60 @@ export function App() {
           </main>
 
           {screens.boxTerminal && (
-            <Suspense fallback={null}>
-              <BoxTerminalScreen
-                sidebarOpen={nav.sidebarOpen}
-                onShowSidebar={() => setSidebarOpen(true)}
-                onClose={closeBoxTerminal}
-                onAddToChat={boxAddToChat}
-              />
-            </Suspense>
+            <BoxTerminalScreen
+              sidebarOpen={nav.sidebarOpen}
+              onShowSidebar={() => setSidebarOpen(true)}
+              onClose={closeBoxTerminal}
+              onAddToChat={boxAddToChat}
+            />
           )}
 
           {/* Under the box terminal, which can be opened over it, and gone
               while the terminal is up: closing the terminal comes back here. */}
           {page && !screens.boxTerminal && (
-            <Suspense fallback={null}>
-              {page.kind === "agent" ? (
-                <AgentPage
-                  agent={pageAgent}
-                  loaded={wire.threadsLoaded}
-                  tab={page.tab}
-                  focus={page.focus}
-                  api={agentsApi}
-                  projects={projects}
-                  harnesses={harnesses}
-                  sidebarOpen={nav.sidebarOpen}
-                  onShowSidebar={() => setSidebarOpen(true)}
-                  // To the agent's live thread, else the one it was opened over.
-                  onBack={() => leavePage(pageAgent?.threadId ?? activeId)}
-                  onOpenThread={showThread}
-                  onTab={(tab) => openPage({ kind: "agent", agentId: page.agentId, tab })}
-                  onAction={agentAction}
-                />
-              ) : (
-                <NewAgent
-                  projects={projects}
-                  harnesses={harnesses}
-                  userConfig={wire.userConfig}
-                  projectId={page.projectId}
-                  api={agentsApi}
-                  sidebarOpen={nav.sidebarOpen}
-                  onShowSidebar={() => setSidebarOpen(true)}
-                  onCancel={() => leavePage(activeId)}
-                  // The form is done with either way: its entry becomes the
-                  // thread, or the new agent's page.
-                  onCreated={(agent, threadId) => {
-                    if (threadId) {
-                      leavePage(threadId, { replace: true });
-                      return;
-                    }
-                    openPage({ kind: "agent", agentId: agent.id, tab: "prompt" }, { replace: true });
-                    toast.info("Agent created. No thread yet.");
-                  }}
-                />
-              )}
-            </Suspense>
+            page.kind === "agent" ? (
+              <AgentPage
+                agent={pageAgent}
+                loaded={wire.threadsLoaded}
+                tab={page.tab}
+                focus={page.focus}
+                api={agentsApi}
+                projects={projects}
+                harnesses={harnesses}
+                sidebarOpen={nav.sidebarOpen}
+                onShowSidebar={() => setSidebarOpen(true)}
+                // To the agent's live thread, else the one it was opened over.
+                onBack={() => leavePage(pageAgent?.threadId ?? activeId)}
+                onOpenThread={showThread}
+                onTab={(tab) => openPage({ kind: "agent", agentId: page.agentId, tab })}
+                onAction={agentAction}
+              />
+            ) : (
+              <NewAgent
+                projects={projects}
+                harnesses={harnesses}
+                userConfig={wire.userConfig}
+                projectId={page.projectId}
+                api={agentsApi}
+                sidebarOpen={nav.sidebarOpen}
+                onShowSidebar={() => setSidebarOpen(true)}
+                onCancel={() => leavePage(activeId)}
+                // The form is done with either way: its entry becomes the
+                // thread, or the new agent's page.
+                onCreated={(agent, threadId) => {
+                  if (threadId) {
+                    leavePage(threadId, { replace: true });
+                    return;
+                  }
+                  openPage({ kind: "agent", agentId: agent.id, tab: "prompt" }, { replace: true });
+                  toast.info("Agent created. No thread yet.");
+                }}
+              />
+            )
           )}
 
           {agentDialog && dialogAgent && (
-            <Suspense fallback={null}>
+            <>
               {agentDialog.kind === "newThread" && (
                 <NewAgentThreadDialog agent={dialogAgent} command={command} onClose={() => setAgentDialog(null)} />
               )}
@@ -857,7 +863,7 @@ export function App() {
                   onArchived={() => afterArchive(dialogAgent)}
                 />
               )}
-            </Suspense>
+            </>
           )}
 
           {/* Put away rather than unmounted under the box terminal and the agent

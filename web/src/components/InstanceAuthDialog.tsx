@@ -33,7 +33,7 @@ export function InstanceAuthDialog({
   onOpenTerminal: () => void;
   onClose: () => void;
 }) {
-  const { loaded: AuthMethods, failed } = useChunk(methods);
+  const { loaded: AuthMethods, ...load } = useChunk(methods);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent fullscreenOnMobile className="flex max-h-[min(90dvh,40rem)] flex-col gap-0 p-0 md:max-w-md">
@@ -47,7 +47,7 @@ export function InstanceAuthDialog({
           {AuthMethods ? (
             <AuthMethods wires={wires} instanceId={instanceId} onOpenTerminal={onOpenTerminal} />
           ) : (
-            <ChunkFallback failed={failed} className="text-sm" />
+            <ChunkFallback {...load} className="text-sm" />
           )}
         </div>
       </DialogContent>

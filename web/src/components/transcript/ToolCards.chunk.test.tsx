@@ -7,8 +7,7 @@ import { render } from "~/test/harness";
 import { ToolCard } from "./ToolCards";
 
 // The loader is its own chunk, which a dropped connection or a redeploy can
-// leave unloadable. Apart from ToolCards.test.tsx because lazy() caches the
-// import for the whole module.
+// leave unloadable.
 vi.mock("./LoadFullOutput", () => {
   throw new Error("Failed to fetch dynamically imported module");
 });
@@ -29,7 +28,7 @@ describe("a truncated tool card whose loader cannot load", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /go test/ }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Reload the page/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Couldn't load the full output/);
     expect(screen.getByText(/characters truncated/)).toBeTruthy();
   });
 });

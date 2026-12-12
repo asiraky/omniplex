@@ -307,7 +307,8 @@ describe("ThreadHeader: an agent's thread", () => {
     renderHeader({ isDesktop: true, nav: navFor(), harness: { canRestart: true, restartThread, command } });
     fireEvent.click(screen.getByRole("button", { name: "Restart" }));
     expect(command).not.toHaveBeenCalled();
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Restart" }));
+    const confirm = () => within(screen.getByRole("dialog")).getByRole("button", { name: "Restart" });
+    fireEvent.click(await waitFor(confirm));
     await waitFor(() => expect(command).toHaveBeenCalledWith("restart_thread", { threadId: "a" }));
     expect(restartThread).not.toHaveBeenCalled();
   });

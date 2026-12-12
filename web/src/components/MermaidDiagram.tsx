@@ -8,8 +8,10 @@ import {
   type ReactNode,
 } from "react";
 
+import { CodeError, type CodeFailure } from "~/lib/fetchCode";
 import { codePreClass } from "~/lib/markdownPrefs";
 import { ThemeContext } from "~/lib/theme";
+import { ChunkFallback } from "./ChunkFallback";
 import { ImageViewer } from "./ImageViewer";
 
 export function MermaidDiagram({
@@ -79,7 +81,16 @@ export function MermaidDiagram({
     code: string;
     theme: string;
     image: string | null;
+    /** The renderer, or its part for this kind of diagram, did not load. */
+    failed?: CodeFailure;
   } | null>(null);
+
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => {
+    if (result?.failed === "gone") return location.reload();
+    setResult(null);
+    setAttempt(attempt + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -93,8 +104,9 @@ export function MermaidDiagram({
           (image) => {
             if (!cancelled) setResult({ code, theme, image });
           },
-          () => {
-            if (!cancelled) setResult({ code, theme, image: null });
+          (e: unknown) => {
+            const failed = e instanceof CodeError ? e.failure : undefined;
+            if (!cancelled) setResult({ code, theme, image: null, failed });
           },
         );
     }, 200);
@@ -102,7 +114,7 @@ export function MermaidDiagram({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [code, theme]);
+  }, [code, theme, attempt]);
 
   const current =
     result?.code === code && result.theme === theme ? result : null;
@@ -193,14 +205,23 @@ export function MermaidDiagram({
         </>
       ) : (
         <>
-          <p
-            className="text-muted-foreground px-2.5 pt-2 text-xs"
-            role="status"
-          >
-            {current
-              ? "Couldn't render this diagram. Source shown below."
-              : "Rendering diagram…"}
-          </p>
+          {current?.failed ? (
+            <ChunkFallback
+              failed={current.failed}
+              retry={retry}
+              what="the diagram"
+              className="min-h-0 px-2.5 pt-2 text-xs"
+            />
+          ) : (
+            <p
+              className="text-muted-foreground px-2.5 pt-2 text-xs"
+              role="status"
+            >
+              {current
+                ? "Couldn't render this diagram. Source shown below."
+                : "Rendering diagram…"}
+            </p>
+          )}
           {source}
         </>
       )}

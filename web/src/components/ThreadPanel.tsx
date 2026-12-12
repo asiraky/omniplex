@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, type RefObject } from "react";
+import { useCallback, type RefObject } from "react";
 
 import { useThread, useThreadStore } from "~/app/threadStore";
 import type { PanelControls } from "~/app/usePanel";
@@ -6,6 +6,7 @@ import type { Client } from "~/client";
 import type { OpenPath } from "~/lib/openPath";
 import { pathInCheckout } from "~/lib/paths";
 import { toast } from "~/lib/toast";
+import { onDemand } from "./onDemand";
 import type { DiffOptions } from "./panel/DiffSurface";
 import type {
   BranchCommits,
@@ -19,7 +20,10 @@ import type {
   ThreadState,
 } from "~/protocol";
 
-const Panel = lazy(() => import("./panel/Panel").then((m) => ({ default: m.Panel })));
+const Panel = onDemand(() => import("./panel/Panel").then((m) => m.Panel), {
+  shape: "panel",
+  title: "Thread panel",
+});
 
 /**
  * The side panel for the attached thread, and the commands it reads the
@@ -131,35 +135,32 @@ export function ThreadPanel({
   // All this reads of the thread, so the frames of a turn leave it alone.
   const inTurn = useThread(threadStore, isInTurn);
 
-  if (!panel.loaded) return null;
   return (
-    <Suspense fallback={null}>
-      <Panel
-        // Remounted per thread: the tab model is per-thread state.
-        key={threadId}
-        threadId={threadId}
-        open={panel.open}
-        onClose={panel.close}
-        expanded={panel.expanded}
-        onToggleExpanded={panel.toggleExpanded}
-        // The worktree is worth re-reading when the agent stops writing to it.
-        revision={`${threadId}:${inTurn ? "turn" : "settled"}`}
-        loadChanges={loadChanges}
-        loadDiff={loadDiff}
-        loadCommits={loadCommits}
-        findInDiff={findInDiff}
-        loadTree={loadTree}
-        loadFile={loadFile}
-        request={panel.request}
-        onRequestRouted={panel.requestRouted}
-        pr={pr}
-        onAddToChat={onAddToChat}
-        onAddComment={onAddComment}
-        onOpenPath={openTerminalPath}
-        threads={threads}
-        onWorkSlot={panel.setWorkSlot}
-      />
-    </Suspense>
+    <Panel
+      // Remounted per thread: the tab model is per-thread state.
+      key={threadId}
+      threadId={threadId}
+      open={panel.open}
+      onClose={panel.close}
+      expanded={panel.expanded}
+      onToggleExpanded={panel.toggleExpanded}
+      // The worktree is worth re-reading when the agent stops writing to it.
+      revision={`${threadId}:${inTurn ? "turn" : "settled"}`}
+      loadChanges={loadChanges}
+      loadDiff={loadDiff}
+      loadCommits={loadCommits}
+      findInDiff={findInDiff}
+      loadTree={loadTree}
+      loadFile={loadFile}
+      request={panel.request}
+      onRequestRouted={panel.requestRouted}
+      pr={pr}
+      onAddToChat={onAddToChat}
+      onAddComment={onAddComment}
+      onOpenPath={openTerminalPath}
+      threads={threads}
+      onWorkSlot={panel.setWorkSlot}
+    />
   );
 }
 

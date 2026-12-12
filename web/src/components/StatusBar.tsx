@@ -23,6 +23,7 @@ import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
 import { useNow } from "~/useNow";
 
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { Elapsed } from "./Elapsed";
 import { nodeTitle, rowLine, rowSince } from "./work/line";
 import { KindIcon, RowDot } from "./work/marks";
@@ -155,7 +156,7 @@ function Bar({
   }
   useEffect(() => rememberShownProblems(threadId, opened), [threadId, opened]);
 
-  const { loaded: Panel } = useChunk(panelChunk, open);
+  const { loaded: Panel, ...load } = useChunk(panelChunk, open);
   const close = useCallback(() => setOpen(false), []);
   // Held here, not in the panel: closing it mid-action must neither free the
   // buttons for a second press nor lose what went wrong. An error opens it.
@@ -212,6 +213,11 @@ function Bar({
   return (
     <div className="mx-auto max-w-3xl px-4 pb-1.5 md:px-5">
       <div className="relative">
+        {open && !Panel && (
+          <div id={panelId} className="bg-card absolute inset-x-0 bottom-full mb-1 rounded-xl border shadow-sm">
+            <ChunkFallback {...load} className="p-3 text-[12px]" />
+          </div>
+        )}
         {open && Panel && (
           <Panel
             id={panelId}

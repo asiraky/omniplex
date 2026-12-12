@@ -27,7 +27,7 @@ vi.mock("~/lib/toast", () => ({ toast }));
 // working directory is `cwd`.
 async function openFromTerminal(cwd: string) {
   const openPath = vi.fn();
-  const panel = { loaded: true, openPath } as unknown as PanelControls;
+  const panel = { open: true, openPath } as unknown as PanelControls;
   render(
     <ThreadStoreContext.Provider value={createThreadStore({ cwd } as ThreadState)}>
       <ThreadPanel

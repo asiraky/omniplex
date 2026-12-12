@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ThreadMeta } from "~/protocol";
 import { busy as isBusy } from "~/threadStatus";
 
-import { loadDeleteThreadDialog, loadedDeleteThreadDialog } from "./loadDeleteThreadDialog";
+import { onDemand } from "./onDemand";
 
 // How long a delete may take before the dialog stops holding the window shut.
 const STUCK_MS = 10_000;
@@ -181,19 +181,15 @@ export type DeleteThread = ReturnType<typeof useDeleteThread>;
  * the sidebar's case above both of its shapes, so that neither the sheet
  * closing nor a change of breakpoint can take it away mid-delete.
  *
- * Nothing until its code has arrived. A delete asked for before then is not
- * lost: `confirming` is held in the flow, and the dialog opens on it the
- * moment it can.
+ * Fetched on mount rather than with the first paint: nobody deletes a thread
+ * in the first second, and by the time an X is tapped it has long arrived.
  */
 export function DeleteThreadDialog({ flow }: { flow: DeleteThread }) {
-  const [Confirm, setConfirm] = useState(loadedDeleteThreadDialog);
-  // Fetched on mount, and again on each delete asked for while it is still
-  // missing: a download that failed offline gets another go once the user
-  // actually wants the dialog.
-  const asking = flow.confirming !== null;
-  useEffect(() => {
-    if (Confirm) return;
-    void loadDeleteThreadDialog().then(() => setConfirm(() => loadedDeleteThreadDialog()));
-  }, [Confirm, asking]);
-  return Confirm ? <Confirm flow={flow} /> : null;
+  useEffect(() => void DeleteThreadConfirm.code.load(), []);
+  return <DeleteThreadConfirm open={flow.confirming !== null} flow={flow} />;
 }
+
+export const DeleteThreadConfirm = onDemand<{ open: boolean; flow: DeleteThread }>(
+  () => import("./DeleteThreadConfirm").then((m) => m.DeleteThreadConfirm),
+  { shape: "dialog", title: "Delete thread", className: "sm:max-w-sm", close: (p) => p.flow.dismiss() },
+);

@@ -28,7 +28,7 @@ export function CommandMenu({
   // beats them, a spinner holds the menu's place. The keys never needed them:
   // arrows, Enter and Escape are the textarea's, so nothing typed is lost.
   useIdlePrefetch(commandMenuList);
-  const { loaded: List, failed } = useChunk(commandMenuList, open);
+  const { loaded: List, ...load } = useChunk(commandMenuList, open);
   return (
     <Popover open={open}>
       <PopoverAnchor asChild>{anchor}</PopoverAnchor>
@@ -50,7 +50,7 @@ export function CommandMenu({
         {List ? (
           <List {...list} />
         ) : (
-          <ChunkFallback failed={failed} className="p-3 text-[12px]" />
+          <ChunkFallback {...load} className="p-3 text-[12px]" />
         )}
       </PopoverContent>
     </Popover>
