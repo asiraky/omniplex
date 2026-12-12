@@ -68,10 +68,13 @@ export function useComposerSend({
   // The server would refuse it, and a refused send has already cleared the
   // composer by the time it says so.
   const tooMuch = overPromptLimit(attachments);
+  // A file not read back yet would be left out without a word.
+  const restoring = attachments.some((a) => a.status === "restoring");
   const cannotSend =
     disabled ||
     sendDisabled ||
     waiting ||
+    restoring ||
     tooMuch ||
     (!draft.trim() && sendableAttachments === 0);
 
@@ -94,7 +97,7 @@ export function useComposerSend({
     // A message may be nothing but attachments: "what is this?" is often the
     // whole question, and the picture or the file is the rest of it.
     if ((!t && sendableAttachments === 0) || disabled || sendDisabled || waiting) return;
-    if (tooMuch) return;
+    if (tooMuch || restoring) return;
     if (t.startsWith("/") && !catalogueReady) return;
     // Recorded on submit rather than on completion: choosing from the menu is
     // browsing, sending is the use. The token is reported whatever the message

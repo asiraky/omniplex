@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
-
 /**
  * A short chime when a thread you are not looking at finishes or needs you.
  * Per device, like the diff wrap: whether a laptop on a desk should make noise
  * has nothing to do with whether the phone in your pocket should.
  */
-const KEY = "omniplex.alertSound";
+export const ALERT_SOUND_KEY = "omniplex.alertSound";
 
 // Off by default. A page that starts making noise unasked is worse than one
 // that stays quiet until you say otherwise.
@@ -22,53 +20,21 @@ export type AlertSound = "done" | "needs";
 export function alertSoundOn(): boolean {
   if (unsaved !== null) return unsaved;
   try {
-    return localStorage.getItem(KEY) === "1";
+    return localStorage.getItem(ALERT_SOUND_KEY) === "1";
   } catch {
     // Storage blocked (Safari private mode): stay quiet until asked.
     return DEFAULT;
   }
 }
 
-function storeAlertSound(on: boolean) {
+export function storeAlertSound(on: boolean) {
   try {
-    localStorage.setItem(KEY, on ? "1" : "0");
+    localStorage.setItem(ALERT_SOUND_KEY, on ? "1" : "0");
     unsaved = null;
   } catch {
     // Not persisted. The choice still applies for this page.
     unsaved = on;
   }
-}
-
-// Every mounted switch moves together, including ones in other tabs.
-const listeners = new Set<(on: boolean) => void>();
-
-function broadcast(on: boolean) {
-  for (const listener of listeners) listener(on);
-}
-
-/** The stored preference, and a setter that persists it. */
-export function useAlertSound(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(alertSoundOn);
-
-  useEffect(() => {
-    listeners.add(setOn);
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === KEY) setOn(alertSoundOn());
-    };
-    window.addEventListener("storage", onStorage);
-    return () => {
-      listeners.delete(setOn);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, []);
-
-  return [
-    on,
-    (next: boolean) => {
-      storeAlertSound(next);
-      broadcast(next);
-    },
-  ];
 }
 
 // Two sine notes each: done rises, needs falls, so the two can be told apart

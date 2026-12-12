@@ -6,6 +6,8 @@
 // This closes that gap, which is what makes "I rebuilt, my phone picked it up"
 // true without anyone touching the phone.
 
+import { reload } from "./app/draftFiles";
+
 /** The bundle this page was built from, or "dev" under the Vite dev server. */
 export function currentBuild(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="omniplex-build"]')?.content ?? "dev";
@@ -38,5 +40,5 @@ export function checkBuild(serverBuild: string | undefined) {
   }
 
   // The document is served no-cache, so a plain reload picks up the new build.
-  location.reload();
+  reload();
 }

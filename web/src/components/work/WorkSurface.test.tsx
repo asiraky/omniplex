@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState } from "~/apply";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
 import type { WorkFocus } from "~/app/usePanel";
-import { fetchWork, fetchWorkHistory } from "~/client";
+import { fetchWork } from "~/client";
+import { fetchWorkHistory } from "~/lib/workHistory";
 import type { Job, PendingPermission, ThreadMeta } from "~/protocol";
 import { render, viewport, wrap } from "~/test/harness";
 import { threadTree } from "~/threadTree";
@@ -17,6 +18,9 @@ import { WorkSurface } from "./WorkSurface";
 vi.mock("~/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/client")>()),
   fetchWork: vi.fn(),
+}));
+vi.mock("~/lib/workHistory", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/lib/workHistory")>()),
   fetchWorkHistory: vi.fn(),
 }));
 

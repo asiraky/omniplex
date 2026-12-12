@@ -10,7 +10,6 @@ import {
   jobState,
   kindCounts,
   liveRows,
-  mergeHistory,
   nodeState,
   ringBusy,
   stripSegments,
@@ -20,6 +19,7 @@ import {
   type WorkInput,
   type WorkNode,
 } from "./work";
+import { mergeHistory } from "./workHistory";
 
 const t = (id: string, over: Partial<ThreadMeta> = {}) =>
   ({ id, title: id, createdAt: 0, updatedAt: 0, headSeq: 1, lastViewedSeq: 1, ...over }) as ThreadMeta;

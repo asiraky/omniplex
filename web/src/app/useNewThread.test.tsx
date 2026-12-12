@@ -33,9 +33,10 @@ function setup() {
   const wire = { clientRef: { current: client } } as unknown as Wire;
   const setDraft = vi.fn();
   const select = vi.fn();
-  const store = { setDraft } as unknown as ComposerDrafts;
+  const setAttachments = vi.fn();
+  const store = { setDraft, setAttachments } as unknown as ComposerDrafts;
   const { result } = renderHook(() => useCompareThreads({ wire, store, select }));
-  return { compare: result.current, calls, setDraft, select };
+  return { compare: result.current, calls, setDraft, setAttachments, select };
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -59,6 +60,17 @@ describe("useCompareThreads", () => {
     expect(setDraft).toHaveBeenCalledExactlyOnceWith(NEW_THREAD, "");
     expect(toast.success).toHaveBeenCalledWith("Started 3 threads");
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("takes a lost file off the draft with its text, and leaves one attached since", async () => {
+    const { compare, calls, setAttachments } = setup();
+    await act(async () => {
+      const done = compare(runs.slice(0, 1));
+      calls[0].resolve({ threadId: "t1" });
+      await done;
+    });
+    const draft = { [NEW_THREAD]: [{ key: "a", status: "error" }, { key: "c", status: "staged" }], t9: [{ key: "b" }] };
+    expect(setAttachments.mock.calls[0][0](draft)).toEqual({ ...draft, [NEW_THREAD]: [{ key: "c", status: "staged" }] });
   });
 
   it("opens the first that started and names the ones that did not", async () => {

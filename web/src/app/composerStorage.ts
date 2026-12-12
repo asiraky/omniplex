@@ -17,6 +17,7 @@ import type { Delivery } from "~/protocol";
 import type { DraftStore } from "./draftStore";
 import type { FailedSend, Outbox, OutboxEntry } from "./outbox";
 import { MAX_STASH, type StashEntry, type Stashes, type StashStore } from "./stashStore";
+import { NEW_THREAD } from "./threadKeys";
 
 const DRAFT_PREFIX = "omniplex.draft.v1:";
 const ATTACHMENTS_PREFIX = "omniplex.attachments.v1:";
@@ -99,7 +100,10 @@ function parse(raw: string | null): unknown {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-const optional = (v: unknown, type: "string" | "number") => v === undefined || typeof v === type;
+const optional = <T extends "string" | "number">(
+  v: unknown,
+  type: T,
+): v is (T extends "string" ? string : number) | undefined => v === undefined || typeof v === type;
 
 // Drafts
 
@@ -173,47 +177,51 @@ export function persistDrafts(store: DraftStore): () => void {
 
 // Attachments
 
-/** An attachment as stored: the server's reference to it, nothing tied to
-    this page. */
-type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error">;
+/** An attachment as stored, without what is tied to this page: the server's
+    reference to it, or for a new thread's the key its file is kept under. */
+type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error" | "unsaved">;
 
 /**
- * What of a composer's attachments survives a reload. Only ready ones are
- * kept: a staged File cannot be stored, and an upload cut off by the reload
- * would have to be picked again anyway.
+ * What of a composer's attachments survives a reload. In a thread's, only the
+ * ready ones: an upload cut off by the reload would have to be picked again
+ * anyway. All of a new thread's: the files themselves are in IndexedDB
+ * (draftFileStore.ts), and this list of them is how one missing is noticed.
+ * Those are stored the same, as "ready", whether they have been read back yet or not, so a
+ * tab reading its own back does not write over what another has added.
  */
-function storedRefs(list: readonly Attachment[] | undefined): StoredRef[] {
+function storedRefs(list: readonly Attachment[] | undefined, threadId?: string): StoredRef[] {
   const refs: StoredRef[] = [];
   for (const a of list ?? []) {
-    if (a.status !== "ready" || !(a.id || a.artefactId)) continue;
-    const { previewUrl, progress, error, ...ref } = a;
-    refs.push(ref);
+    const { key, name, kind, status, id, artefactId, mediaType, size } = a;
+    if (threadId === NEW_THREAD ? a.unsaved : status !== "ready" || !(id || artefactId)) continue;
+    refs.push({ key, name, kind, status: "ready", id, artefactId, mediaType, size });
   }
   return refs;
 }
 
 /** A stored ref back as an attachment, its thumbnail pointed at the server's
-    copy since the object URL died with the page. */
+    copy since the object URL died with the page. A new thread's has none until
+    its file is read back. */
 function revive(threadId: string, v: unknown): Attachment | undefined {
   if (!isRecord(v)) return undefined;
   const { key, name, kind, status, id, artefactId, mediaType, size } = v;
-  if (typeof key !== "string" || typeof name !== "string" || status !== "ready") return undefined;
+  const held = threadId === NEW_THREAD;
+  if (typeof key !== "string" || typeof name !== "string" || (!held && status !== "ready")) return undefined;
   if (kind !== undefined && kind !== "image" && kind !== "file") return undefined;
   if (!optional(id, "string") || !optional(artefactId, "string")) return undefined;
   if (!optional(mediaType, "string") || !optional(size, "number")) return undefined;
-  if (!id && !artefactId) return undefined;
-  const a: Attachment = {
+  if (!held && !id && !artefactId) return undefined;
+  return {
     key,
     name,
-    status,
-    previewUrl: kind !== "file" && typeof id === "string" ? attachmentUrl(threadId, id) : "",
+    kind,
+    status: held ? "restoring" : "ready",
+    id,
+    artefactId,
+    mediaType,
+    size,
+    previewUrl: kind !== "file" && id ? attachmentUrl(threadId, id) : "",
   };
-  if (kind !== undefined) a.kind = kind;
-  if (id !== undefined) a.id = id as string;
-  if (artefactId !== undefined) a.artefactId = artefactId as string;
-  if (mediaType !== undefined) a.mediaType = mediaType as string;
-  if (size !== undefined) a.size = size as number;
-  return a;
 }
 
 function reviveAll(threadId: string, v: unknown): Attachment[] {
@@ -239,9 +247,9 @@ export function saveAttachments(
   for (const [threadId, list] of Object.entries(next)) {
     const before = prev[threadId];
     if (before === list) continue;
-    const refs = storedRefs(list);
+    const refs = storedRefs(list, threadId);
     const json = JSON.stringify(refs);
-    if (before && JSON.stringify(storedRefs(before)) === json) continue;
+    if (JSON.stringify(storedRefs(before, threadId)) === json) continue;
     if (refs.length) write(ATTACHMENTS_PREFIX + threadId, json);
     else remove(ATTACHMENTS_PREFIX + threadId);
   }

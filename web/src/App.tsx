@@ -147,7 +147,7 @@ export function App() {
   const pageVisible = usePageVisible();
   usePresence(clientRef, activeId, covered, pageVisible);
   usePruneScrollMemory(scroll, threads);
-  const store = useComposerDrafts(threads);
+  const store = useComposerDrafts(threads, !!nav.creating && !nav.creating.private);
   const schedule = useScheduleEditor(wire, store);
   const commands = useThreadCommands({ wire, activeId, store, openDiff: panel.openDiff });
   const create = useNewThread({
@@ -746,7 +746,7 @@ export function App() {
                 drafts={store.draftStore}
                 onStart={create}
                 attachments={store.attachments[NEW_THREAD] ?? []}
-                onAttachFiles={store.attachToDraft}
+                onAttachFiles={(files) => store.attachToDraft(files, nav.creating?.private)}
                 onRemoveAttachment={(key) => store.removeAttachment(NEW_THREAD, key)}
                 dictate={wire.hasElevenLabsKey}
               />

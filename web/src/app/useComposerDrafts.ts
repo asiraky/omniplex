@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { uuid } from "~/client";
-import { isImageAttachment, stageFile, uploadStaged, type Attachment } from "~/lib/attachments";
+import { holdFile, imagePrep, isImageAttachment, stageFile, uploadStaged, type Attachment } from "~/lib/attachments";
 import type { ThreadMention } from "~/lib/threadMentions";
 import type { ThreadMeta } from "~/protocol";
+import { useIdlePrefetch } from "~/useChunk";
 
 import {
   loadAttachments,
@@ -17,6 +18,7 @@ import {
   saveAttachments,
   saveMentions,
 } from "./composerStorage";
+import { draftFileChunk } from "./draftFiles";
 import { createDraftStore, PARAGRAPH, type Drafts } from "./draftStore";
 import { createOutbox, type Outbox, type OutboxSend } from "./outbox";
 import { createStashStore, pushStash, takeStash, type StashEntry, type Stashes } from "./stashStore";
@@ -34,7 +36,7 @@ export type ComposerDrafts = ReturnType<typeof useComposerDrafts>;
  * keyed by thread id, lets a half-typed message survive the swap and still be
  * there when you come back. The maps are pruned as threads go away.
  *
- * All of it is kept in localStorage too, along with the prompts still waiting
+ * All of it but the bytes of a new thread's files is kept in localStorage too, along with the prompts still waiting
  * for their ack (the outbox): a phone discards a backgrounded tab without
  * warning, and the reload that follows must bring back what was being typed
  * and send again what had not yet been confirmed sent.
@@ -48,7 +50,7 @@ export type ComposerDrafts = ReturnType<typeof useComposerDrafts>;
  * Drafts set aside to send something else first (the stash) live in a store
  * of their own for the same reason, many per thread.
  */
-export function useComposerDrafts(threads: ThreadMeta[]) {
+export function useComposerDrafts(threads: ThreadMeta[], ordinaryDraft = false) {
   const [restored] = useState(restoreSaved);
   const { draftStore, outbox, stashStore } = restored;
   // Images staged for the next message, per thread and for the same reason as
@@ -162,6 +164,51 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
   // for it and send what it resolves to.
   const uploads = useRef<Map<string, Promise<Partial<Attachment>>>>(new Map());
 
+  // Files picked for a thread that does not exist yet. Uploads belong to a
+  // thread, so these wait here as they were picked and go up once it does.
+  const draftFiles = useRef<Map<string, File>>(new Map());
+  // And on the device, in case the page goes first. A draft with files asks for
+  // the code until it has it: without it they are not being kept, or are not
+  // back yet.
+  const draftList = attachments[NEW_THREAD];
+  const hasFiles = !!draftList?.length;
+  const fileStore = useSyncExternalStore(draftFileChunk.subscribe, draftFileChunk.get);
+  useIdlePrefetch(draftFileChunk, imagePrep);
+  useEffect(() => {
+    if (!hasFiles || fileStore) return;
+    void draftFileChunk.load();
+    const again = setInterval(draftFileChunk.load, 5000);
+    return () => clearInterval(again);
+  }, [hasFiles, fileStore]);
+  // A private chat's files stay on the draft when an ordinary one is opened
+  // next, as its text does, and from there are kept like any other's.
+  useEffect(() => {
+    if (!ordinaryDraft) return;
+    setAttachments((all) =>
+      all[NEW_THREAD]?.some((a) => a.unsaved)
+        ? { ...all, [NEW_THREAD]: all[NEW_THREAD].map((a) => ({ ...a, unsaved: false })) }
+        : all,
+    );
+  }, [ordinaryDraft]);
+  const keepDraftFiles = useCallback(
+    () =>
+      void draftFileChunk.get()?.save({
+        list: attachmentsNow.current[NEW_THREAD] ?? [],
+        files: draftFiles.current,
+        uploading: uploadFiles.current,
+      }),
+    [],
+  );
+  useEffect(keepDraftFiles, [keepDraftFiles, fileStore, draftList]);
+  // Back again, for the draft the last page left.
+  useEffect(() => {
+    const left = restored.attachments[NEW_THREAD];
+    if (!fileStore || !left) return;
+    void fileStore.restore(left, draftFiles.current).then((back) =>
+      setAttachments((all) => ({ ...all, [NEW_THREAD]: back(all[NEW_THREAD]) })),
+    );
+  }, [restored, fileStore]);
+
   // One file up to one thread. Resolves to what made it sendable; rejects when
   // it failed or was taken back, having already marked it in the composer.
   const uploadInto = useCallback(
@@ -190,11 +237,14 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
             patchAttachment(threadId, key, { status: "error", error: e.message });
           throw e;
         })
-        .finally(() => uploadsInFlight.current.delete(key));
+        .finally(() => {
+          uploadsInFlight.current.delete(key);
+          keepDraftFiles();
+        });
       uploads.current.set(key, upload);
       return upload;
     },
-    [patchAttachment],
+    [keepDraftFiles, patchAttachment],
   );
 
   const uploadOf = useCallback((key: string) => uploads.current.get(key), []);
@@ -275,14 +325,11 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
     [uploadInto],
   );
 
-  // Files picked for a thread that does not exist yet. Uploads belong to a
-  // thread, so these wait here as they were picked and go up once it does.
-  const draftFiles = useRef<Map<string, File>>(new Map());
-  const attachToDraft = useCallback((files: File[]) => {
+  const attachToDraft = useCallback((files: File[], unsaved?: boolean) => {
     for (const file of files) {
       const key = uuid();
       draftFiles.current.set(key, file);
-      const staged: Attachment = { ...stageFile(file, key), status: "staged", progress: undefined };
+      const staged = { ...holdFile(file, key), unsaved };
       setAttachments((all) => ({ ...all, [NEW_THREAD]: [...(all[NEW_THREAD] ?? []), staged] }));
     }
   }, []);
@@ -298,7 +345,9 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
       if (going?.previewUrl) URL.revokeObjectURL(going.previewUrl);
       return { ...all, [threadId]: list.filter((a) => a.key !== key) };
     });
-  }, []);
+    // Its copy on the device too: a sent file that failed to upload still has one.
+    keepDraftFiles();
+  }, [keepDraftFiles]);
 
   // What the composer holds as a stash entry: its text and the files that
   // are ready. One still uploading, or failed, stays in the composer, since

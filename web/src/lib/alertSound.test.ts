@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type Mod = typeof import("./alertSound");
+type Mod = typeof import("./alertSound") & typeof import("./useAlertSound");
 
 // A stand-in AudioContext: records what gets built, and lets a test decide
 // whether the browser has unlocked audio yet.
@@ -59,7 +59,7 @@ async function load(): Promise<Mod> {
     registered.push({ type, fn, opts });
     add(type, fn, opts);
   });
-  const mod = await import("./alertSound");
+  const mod = { ...(await import("./alertSound")), ...(await import("./useAlertSound")) };
   spy.mockRestore();
   return mod;
 }

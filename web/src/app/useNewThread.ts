@@ -148,7 +148,7 @@ export function useCompareThreads({
   select: (id: string) => void;
 }) {
   const { clientRef } = wire;
-  const { setDraft } = store;
+  const { setAttachments, setDraft } = store;
   return useCallback(
     async (runs: CompareRun[]) => {
       const client = clientRef.current!;
@@ -167,6 +167,11 @@ export function useCompareThreads({
       if (!started.length) throw new Error(reason(failed[0].r));
 
       setDraft(NEW_THREAD, "");
+      // A file that was lost goes with its text. Any other was attached since.
+      setAttachments((all) => ({
+        ...all,
+        [NEW_THREAD]: (all[NEW_THREAD] ?? []).filter((a) => a.status !== "error"),
+      }));
       select(started[0].threadId);
       if (started.length > 1) toast.success(`Started ${started.length} threads`);
       if (failed.length) {
@@ -187,6 +192,6 @@ export function useCompareThreads({
         );
       }
     },
-    [clientRef, select, setDraft],
+    [clientRef, select, setAttachments, setDraft],
   );
 }

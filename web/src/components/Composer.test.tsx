@@ -208,6 +208,16 @@ describe("sending with images", () => {
     expect(onSend).toHaveBeenCalledWith("look at this", { imageIds: [], files: [] }, undefined);
   });
 
+  it("waits for a file still being read back after a reload, which a send would leave out", () => {
+    const { onSend } = mount({
+      draft: "look at this",
+      attachments: [staged({ status: "restoring", id: undefined })],
+    });
+    fireEvent.click(sendButton());
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("sends a message that is nothing but an image still going up", () => {
     const { onSend } = mount({ attachments: [staged({ status: "uploading", id: undefined })] });
     fireEvent.keyDown(box(), { key: "Enter" });
