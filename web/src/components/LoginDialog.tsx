@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { uuid } from "~/client";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "~/components/ui/dialog";
@@ -36,6 +36,12 @@ export function LoginDialog({
   // the dialog ends it rather than leaving it to the server's TTL.
   const [termId] = useState(uuid);
   const { loaded: TerminalSurface, failed } = useChunk(terminal);
+  // The dialog focuses what it opens with, which may be before there is a
+  // terminal to type the code into.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (TerminalSurface) bodyRef.current?.querySelector("textarea")?.focus();
+  }, [TerminalSurface]);
   return (
     <Dialog
       open
@@ -53,7 +59,7 @@ export function LoginDialog({
             link to open and a code to paste back. Close this when it says you are signed in.
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-hidden rounded-md">
+        <div ref={bodyRef} className="min-h-0 flex-1 overflow-hidden rounded-md">
           {TerminalSurface ? (
             <TerminalSurface termId={termId} target={{ login: instanceId }} onEnded={onEnded} />
           ) : (

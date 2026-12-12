@@ -629,6 +629,9 @@ function InstanceView({
         <SectionHeading>Sign-in</SectionHeading>
         {instance.auth ? (
           <AuthMethods
+            // Signing in through the terminal shows up as the account turning
+            // ready, so that is when to ask about its credentials again.
+            key={instance.availability.state}
             wires={wires}
             instanceId={instance.id}
             onOpenTerminal={() => onOpenTerminal(instance.id)}

@@ -27,10 +27,11 @@ describe("LoginDialog", () => {
 
     await act(async () =>
       settle.resolve({
-        TerminalSurface: ({ target }: { target: { login: string } }) => <p>terminal for {target.login}</p>,
+        TerminalSurface: ({ target }: { target: { login: string } }) => <textarea aria-label={`terminal for ${target.login}`} />,
       }),
     );
-    expect(await screen.findByText("terminal for zero8")).toBeTruthy();
+    // Ready to take the code, though the dialog opened with nothing to type into.
+    expect(document.activeElement).toBe(await screen.findByLabelText("terminal for zero8"));
   });
 
   it("says so, inside the dialog, when the code cannot be fetched", async () => {

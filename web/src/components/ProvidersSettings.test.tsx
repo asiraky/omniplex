@@ -2,7 +2,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { render } from "~/test/harness";
+import { render, wrap } from "~/test/harness";
 import type { AuthWires } from "./AuthFlowDialog";
 import ProvidersSettings from "./ProvidersSettings";
 import type { HarnessMeta, HarnessUpdate, ProviderInstanceMeta } from "~/protocol";
@@ -133,6 +133,31 @@ describe("ProvidersSettings accounts", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Aaron/ }));
     expect(screen.getByText("aaron@example.com")).toBeTruthy();
+  });
+
+  it("asks about the sign-in again when the account turns ready, as it does after a terminal sign-in", async () => {
+    let state = "disconnected";
+    const command = vi.fn(async () => ({
+      auth: {
+        methods: [{ id: "terminal", label: "Sign in via terminal", kind: "terminal" }],
+        statuses: [{ methodId: "terminal", state }],
+      },
+    })) as AuthWires["command"];
+    const view = (availability: ProviderInstanceMeta["availability"]) => (
+      <ProvidersSettings
+        harnesses={[withAccounts(claudeAccount({ auth: "terminal", availability }))]}
+        wires={{ command, subscribe: () => () => {} }}
+        onOpenTerminal={() => {}}
+        onRecheck={() => {}}
+      />
+    );
+    const { rerender } = render(view({ state: "unavailable", reason: "Claude is not signed in." }));
+    fireEvent.click(screen.getByRole("button", { name: /Aaron/ }));
+    expect(await screen.findByText("not connected")).toBeTruthy();
+
+    state = "connected";
+    rerender(wrap(view({ state: "ready" })));
+    expect(await screen.findByText("connected")).toBeTruthy();
   });
 
   it("warns, naming the other account, when two accounts share a login", () => {
