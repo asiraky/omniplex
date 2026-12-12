@@ -100,7 +100,10 @@ function parse(raw: string | null): unknown {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-const optional = (v: unknown, type: "string" | "number") => v === undefined || typeof v === type;
+const optional = <T extends "string" | "number">(
+  v: unknown,
+  type: T,
+): v is (T extends "string" ? string : number) | undefined => v === undefined || typeof v === type;
 
 // Drafts
 
@@ -176,20 +179,22 @@ export function persistDrafts(store: DraftStore): () => void {
 
 /** An attachment as stored: the server's reference to it, nothing tied to
     this page. */
-type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error">;
+type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error" | "unsaved">;
 
 /**
  * What of a composer's attachments survives a reload. In a thread's, only the
  * ready ones: an upload cut off by the reload would have to be picked again
  * anyway. All of a new thread's: the files themselves are in IndexedDB
  * (draftFileStore.ts), and this list of them is how one missing is noticed.
+ * Those are stored the same whether they have been read back yet or not, so a
+ * tab reading its own back does not write over what another has added.
  */
 function storedRefs(list: readonly Attachment[] | undefined, threadId?: string): StoredRef[] {
   const refs: StoredRef[] = [];
   for (const a of list ?? []) {
-    if (threadId !== NEW_THREAD && (a.status !== "ready" || !(a.id || a.artefactId))) continue;
-    const { previewUrl, progress, error, ...ref } = a;
-    refs.push(ref);
+    const { key, name, kind, status, id, artefactId, mediaType, size } = a;
+    if (threadId === NEW_THREAD ? a.unsaved : status !== "ready" || !(id || artefactId)) continue;
+    refs.push({ key, name, kind, status: "ready", id, artefactId, mediaType, size });
   }
   return refs;
 }
@@ -205,18 +210,17 @@ function revive(threadId: string, v: unknown): Attachment | undefined {
   if (!optional(id, "string") || !optional(artefactId, "string")) return undefined;
   if (!optional(mediaType, "string") || !optional(size, "number")) return undefined;
   if (!held && !id && !artefactId) return undefined;
-  const a: Attachment = {
+  return {
     key,
     name,
+    kind,
     status: held ? "restoring" : "ready",
-    previewUrl: kind !== "file" && typeof id === "string" ? attachmentUrl(threadId, id) : "",
+    id,
+    artefactId,
+    mediaType,
+    size,
+    previewUrl: kind !== "file" && id ? attachmentUrl(threadId, id) : "",
   };
-  if (kind !== undefined) a.kind = kind;
-  if (id !== undefined) a.id = id as string;
-  if (artefactId !== undefined) a.artefactId = artefactId as string;
-  if (mediaType !== undefined) a.mediaType = mediaType as string;
-  if (size !== undefined) a.size = size as number;
-  return a;
 }
 
 function reviveAll(threadId: string, v: unknown): Attachment[] {

@@ -57,6 +57,8 @@ export interface Attachment {
       it goes up once the thread does. "restoring" is one of those after a
       reload, its file not yet read back from the device. */
   status: "staged" | "restoring" | "uploading" | "ready" | "error";
+  /** Attached to a private chat's draft, so never written to the device. */
+  unsaved?: boolean;
   /** The attachment store's id, present once an image or PDF is uploaded. */
   id?: string;
   /** The artefact a file became, present once uploaded. */
@@ -266,11 +268,17 @@ export interface UploadDeps {
 }
 
 /** Shrinks a picture before it goes up (prepareImage.ts). Only an upload needs
-    it, so it stays out of the first load; without it the picture goes as it is. */
+    it, so it stays out of the first load. */
 export const imagePrep = chunk(() => import("./prepareImage").then((m) => m.prepareImage));
 
 const defaultDeps: UploadDeps = {
-  prepare: async (file) => (await imagePrep.load())?.(file) ?? file,
+  prepare: async (file) => {
+    const prepare = await imagePrep.load();
+    // Sent as it is, a photo would cost megabytes and could be too big for the
+    // model to see. Failed, it can be tried again.
+    if (!prepare) throw new Error("Upload failed");
+    return prepare(file);
+  },
   uploadImage: uploadAttachment,
   uploadFile: uploadArtefact,
 };

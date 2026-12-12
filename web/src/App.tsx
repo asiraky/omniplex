@@ -746,7 +746,7 @@ export function App() {
                 drafts={store.draftStore}
                 onStart={create}
                 attachments={store.attachments[NEW_THREAD] ?? []}
-                onAttachFiles={store.attachToDraft}
+                onAttachFiles={(files) => store.attachToDraft(files, nav.creating?.private)}
                 onRemoveAttachment={(key) => store.removeAttachment(NEW_THREAD, key)}
                 dictate={wire.hasElevenLabsKey}
               />

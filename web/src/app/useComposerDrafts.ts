@@ -167,14 +167,19 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
   // Files picked for a thread that does not exist yet. Uploads belong to a
   // thread, so these wait here as they were picked and go up once it does.
   const draftFiles = useRef<Map<string, File>>(new Map());
-  // And on the device, in case the page goes first. The code for it is asked
-  // for again as the thread list moves, which it does on every reconnect.
+  // And on the device, in case the page goes first. A draft with files asks for
+  // the code until it has it: without it they are not being kept, or are not
+  // back yet.
   const draftList = attachments[NEW_THREAD];
+  const hasFiles = !!draftList?.length;
   const stored = useSyncExternalStore(draftFileStore.subscribe, draftFileStore.get);
   useIdlePrefetch(draftFileStore, imagePrep);
   useEffect(() => {
-    if (draftList?.length) void draftFileStore.load();
-  }, [draftList, threads]);
+    if (!hasFiles || stored) return;
+    void draftFileStore.load();
+    const again = setInterval(draftFileStore.load, 5000);
+    return () => clearInterval(again);
+  }, [hasFiles, stored]);
   const keepDraftFiles = useCallback(
     () =>
       void draftFileStore.get()?.save({
@@ -190,12 +195,7 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
     const left = restored.attachments[NEW_THREAD];
     if (!stored || !left) return;
     void stored.restore(left, draftFiles.current).then((back) =>
-      setAttachments((all) => ({
-        ...all,
-        [NEW_THREAD]: (all[NEW_THREAD] ?? []).map((a) =>
-          a.status === "restoring" ? back.find((b) => b.key === a.key)! : a,
-        ),
-      })),
+      setAttachments((all) => ({ ...all, [NEW_THREAD]: back(all[NEW_THREAD]) })),
     );
   }, [restored, stored]);
 
@@ -315,11 +315,11 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
     [uploadInto],
   );
 
-  const attachToDraft = useCallback((files: File[]) => {
+  const attachToDraft = useCallback((files: File[], unsaved?: boolean) => {
     for (const file of files) {
       const key = uuid();
       draftFiles.current.set(key, file);
-      const staged = holdFile(file, key);
+      const staged = { ...holdFile(file, key), unsaved };
       setAttachments((all) => ({ ...all, [NEW_THREAD]: [...(all[NEW_THREAD] ?? []), staged] }));
     }
   }, []);
@@ -335,7 +335,9 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
       if (going?.previewUrl) URL.revokeObjectURL(going.previewUrl);
       return { ...all, [threadId]: list.filter((a) => a.key !== key) };
     });
-  }, []);
+    // A sent file whose upload failed is kept for a retry until it goes here.
+    keepDraftFiles();
+  }, [keepDraftFiles]);
 
   // What the composer holds as a stash entry: its text and the files that
   // are ready. One still uploading, or failed, stays in the composer, since

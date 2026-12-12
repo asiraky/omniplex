@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { uploadStaged, type Attachment } from "~/lib/attachments";
 import type { ThreadMeta } from "~/protocol";
 
-import { draftFiles, reload } from "./draftFiles";
+import { draftFiles, reload, SETTLE_MS } from "./draftFiles";
 import { NEW_THREAD } from "./threadKeys";
 import { useComposerDrafts } from "./useComposerDrafts";
 
@@ -51,6 +51,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -102,12 +104,84 @@ describe("a new thread's files", () => {
     await act(async () => finish({ status: "ready", id: "att1" }));
     await waitFor(() => expect(records.size).toBe(0));
   });
+
+  it("go from the device when their upload failed and they are taken off the thread", async () => {
+    vi.mocked(uploadStaged).mockRejectedValue(new Error("offline"));
+    const page = mount();
+    act(() => page.current.attachToDraft([picture]));
+    await waitFor(() => expect(records.size).toBe(1));
+
+    const [chip] = chips(page);
+    await act(async () => {
+      page.current.draftFiles.current.delete(chip.key);
+      page.current.setAttachments(() => ({ [NEW_THREAD]: [], t1: [{ ...chip, status: "uploading" }] }));
+      await page.current.uploadInto("t1", chip.key, picture).catch(() => {});
+    });
+    await act(async () => void (await draftFiles.get()!.settled()));
+    expect(records.size).toBe(1);
+
+    act(() => page.current.removeAttachment("t1", chip.key));
+    await waitFor(() => expect(records.size).toBe(0));
+  });
+
+  it("leave what another tab has added alone when they are read back", async () => {
+    const before = mount();
+    act(() => before.current.attachToDraft([picture]));
+    await waitFor(() => expect(records.size).toBe(1));
+    cleanup();
+
+    const tab = mount();
+    const key = Object.keys(localStorage).find((k) => k.endsWith(NEW_THREAD))!;
+    const both = JSON.stringify([...JSON.parse(localStorage.getItem(key)!), { key: "other", name: "notes.zip", kind: "file" }]);
+    localStorage.setItem(key, both);
+    records.set("other", notes);
+
+    await waitFor(() => expect(chips(tab).map((a) => a.status)).toEqual(["staged"]));
+    await act(async () => void (await draftFiles.get()!.settled()));
+    expect(localStorage.getItem(key)).toBe(both);
+    expect([...records.values()]).toEqual([picture, notes]);
+  });
+
+  it("are not left on the device by a private chat", async () => {
+    const page = mount();
+    act(() => page.current.attachToDraft([picture], true));
+    await act(async () => void (await (await draftFiles.load())!.settled()));
+    expect(chips(page).map((a) => a.name)).toEqual(["shot.png"]);
+    expect(records.size).toBe(0);
+    cleanup();
+    expect(chips(mount())).toEqual([]);
+  });
+
+  it("ask for the code that keeps them until it comes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(draftFiles, "get").mockReturnValue(undefined);
+    const load = vi.spyOn(draftFiles, "load").mockResolvedValue(undefined);
+    const page = mount();
+    act(() => page.current.attachToDraft([picture]));
+    load.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(load.mock.calls.length).toBeGreaterThan(2);
+
+    act(() => page.current.removeAttachment(NEW_THREAD, chips(page)[0].key));
+    load.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(load).not.toHaveBeenCalled();
+  });
 });
 
 describe("reload", () => {
-  it("waits for a file still being written", async () => {
-    const go = vi.fn();
+  const go = vi.fn();
+  beforeEach(() => {
+    go.mockClear();
     vi.stubGlobal("location", { reload: go });
+  });
+
+  it("goes at once with no files on the draft", () => {
+    reload();
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a file still being written", async () => {
     let written = () => {};
     slow.write = new Promise((done) => (written = done));
     const page = mount();
@@ -121,5 +195,19 @@ describe("reload", () => {
     written();
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect([...records.values()]).toEqual([picture]);
+  });
+
+  // Last: the store is one for the file, and its queue never moves again.
+  it("gives up on a write that never ends", async () => {
+    slow.write = new Promise(() => {});
+    const page = mount();
+    act(() => page.current.attachToDraft([picture]));
+    await waitFor(() => expect(draftFiles.get()).toBeDefined());
+    vi.useFakeTimers();
+    reload();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS - 1);
+    expect(go).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(go).toHaveBeenCalledTimes(1);
   });
 });

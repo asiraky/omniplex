@@ -6,7 +6,7 @@ import { holdFile, type Attachment } from "~/lib/attachments";
 import { toast } from "~/lib/toast";
 
 import { saveAttachments } from "./composerStorage";
-import { createDraftFileStore, LOST, SETTLE_MS, type FileDb } from "./draftFileStore";
+import { createDraftFileStore, LOST, type FileDb } from "./draftFileStore";
 import { NEW_THREAD } from "./threadKeys";
 
 vi.mock("~/lib/toast", () => ({ toast: { warning: vi.fn() } }));
@@ -41,7 +41,6 @@ beforeEach(() => {
   URL.revokeObjectURL = () => {};
 });
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -118,6 +117,32 @@ describe("saving a draft's files", () => {
     expect(vi.mocked(toast.warning).mock.calls[0][0]).toContain("shot.png");
   });
 
+  it("stores a file attached while it was storing another, and reports neither", async () => {
+    const { db, records } = memoryDb();
+    const store = createDraftFileStore(db);
+    const first = holding({ a: picture });
+    db.keys.mockImplementationOnce(async () => {
+      // The page's map of files is the same one throughout.
+      const both = holding({ a: picture, b: notes });
+      first.files.set("b", notes);
+      void store.save({ ...both, files: first.files });
+      return [];
+    });
+    await store.save(first);
+    await vi.waitFor(() => expect([...records.keys()]).toEqual(["a", "b"]));
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it("never writes a private chat's, and says nothing of it", async () => {
+    const { db } = memoryDb();
+    const held = holding({ a: picture });
+    const list = held.list.map((a) => ({ ...a, unsaved: true }));
+    saveAttachments({ [NEW_THREAD]: held.list }, { [NEW_THREAD]: list });
+    await createDraftFileStore(db).save({ ...held, list });
+    expect(db.put).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it("says nothing of a file taken off while it was being written", async () => {
     const { db } = memoryDb();
     const held = holding({ a: picture });
@@ -136,11 +161,16 @@ describe("bringing them back", () => {
     records.set("b", notes).set("a", picture);
     const files = new Map<string, File>();
 
-    const back = await createDraftFileStore(db).restore(holding({ a: picture, b: notes }).list, files);
+    const { list } = holding({ a: picture, b: notes });
+    const restoring = list.map((a) => ({ ...a, status: "restoring" as const }));
+    // One attached while they were being read stays after them.
+    const draft = [...restoring, holdFile(notes, "c")];
+    const back = (await createDraftFileStore(db).restore(restoring, files))(draft);
 
     expect(back.map((a) => [a.key, a.name, a.kind, a.status])).toEqual([
       ["a", "shot.png", "image", "staged"],
       ["b", "notes.zip", "file", "staged"],
+      ["c", "notes.zip", "file", "staged"],
     ]);
     expect([...files]).toEqual(expect.arrayContaining([["a", picture], ["b", notes]]));
   });
@@ -154,8 +184,8 @@ describe("bringing them back", () => {
     });
     const files = new Map<string, File>();
 
-    const { list } = holding({ a: picture, b: notes, c: picture });
-    const back = await createDraftFileStore(db).restore(list, files);
+    const list = holding({ a: picture, b: notes, c: picture }).list.map((a) => ({ ...a, status: "restoring" as const }));
+    const back = (await createDraftFileStore(db).restore(list, files))(list);
 
     expect(back.map((a) => [a.name, a.status, a.error])).toEqual([
       ["shot.png", "error", LOST],
@@ -164,28 +194,45 @@ describe("bringing them back", () => {
     ]);
     expect([...files.keys()]).toEqual(["b"]);
   });
+
+  it("holds on to nothing for one taken off while it was being read", async () => {
+    const { db, records } = memoryDb();
+    records.set("a", picture);
+    const store = createDraftFileStore(db);
+    const { list } = holding({ a: picture });
+    db.get.mockImplementation(async (key) => {
+      void store.save(holding({}));
+      return records.get(key);
+    });
+    const preview = vi.spyOn(URL, "createObjectURL");
+    const files = new Map<string, File>();
+    await store.restore(list, files);
+    expect(files.size).toBe(0);
+    expect(preview).not.toHaveBeenCalled();
+  });
 });
 
 describe("settled", () => {
-  it("waits for a file still being written, but not for ever", async () => {
-    vi.useFakeTimers();
-    const { db } = memoryDb();
-    let written = () => {};
-    db.put.mockImplementation(() => new Promise<undefined>((done) => (written = () => done(undefined))));
+  it("waits for a file still being written, and for one attached meanwhile", async () => {
+    const { db, records } = memoryDb();
+    const writes: (() => void)[] = [];
+    db.put.mockImplementation(
+      (key, file) =>
+        new Promise((done) => writes.push(() => done(void records.set(key, file)))),
+    );
     const store = createDraftFileStore(db);
     const done = vi.fn();
 
     void store.save(holding({ a: picture }));
     void store.settled().then(done);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    void store.save(holding({ a: picture, b: notes }));
+    writes[0]();
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
     expect(done).not.toHaveBeenCalled();
-    written();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(done).toHaveBeenCalledTimes(1);
 
-    void store.save(holding({ b: notes }));
-    void store.settled().then(done);
-    await vi.advanceTimersByTimeAsync(SETTLE_MS);
-    expect(done).toHaveBeenCalledTimes(2);
+    writes[1]();
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect([...records.keys()]).toEqual(["a", "b"]);
   });
 });

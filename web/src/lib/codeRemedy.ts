@@ -4,7 +4,7 @@ import type { CodeFailure } from "./fetchCode";
 
 /**
  * What to tell the user about code that did not load, and what its button
- * says. What is in the composer is kept on the device, so a reload is safe.
+ * says. A draft is kept on the device, so a reload does not lose it.
  */
 export const remedy: Record<CodeFailure, { hint: string; action: string }> = {
   offline: { hint: "Check your connection.", action: "Try again" },
