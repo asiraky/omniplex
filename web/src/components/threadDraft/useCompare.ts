@@ -35,7 +35,7 @@ export function useCompare(
   const extras = models.map((pick, i) => ({
     pick,
     agent: agents[i],
-    account: accounts.find((a) => a.id === pick.instance),
+    instance: accounts.find((a) => a.id === pick.instance),
     label: extraLabels[i],
   }));
 

@@ -40,8 +40,7 @@ export function LoginDialog({
   const isDesktop = useIsDesktop();
   const bodyRef = useRef<HTMLDivElement>(null);
   // The dialog focuses what it opens with, which may be before there is a
-  // terminal to type the code into. Not on a phone, where focus would raise
-  // the keyboard over the link to open first.
+  // terminal to type the code into.
   useEffect(() => {
     if (TerminalSurface && isDesktop) bodyRef.current?.querySelector("textarea")?.focus();
   }, [TerminalSurface, isDesktop]);
@@ -54,7 +53,16 @@ export function LoginDialog({
         onClose();
       }}
     >
-      <DialogContent className="flex h-[80dvh] max-h-[80dvh] w-[calc(100vw-1rem)] max-w-3xl flex-col gap-3 p-4 sm:w-full">
+      <DialogContent
+        className="flex h-[80dvh] max-h-[80dvh] w-[calc(100vw-1rem)] max-w-3xl flex-col gap-3 p-4 sm:w-full"
+        // On a phone, focus in the terminal would raise the keyboard over the
+        // link to open first.
+        onOpenAutoFocus={(e) => {
+          if (isDesktop) return;
+          e.preventDefault();
+          (e.currentTarget as HTMLElement | null)?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Sign in to {name}</DialogTitle>
           <DialogDescription>

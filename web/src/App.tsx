@@ -547,12 +547,15 @@ export function App() {
           onAddAccount={accountActions.addAccount}
           onContinue={screens.leaveSetup}
         />
-        <AppDialogs
-          wire={wire}
-          screens={screens}
-          auth={auth}
-          projects={projectActions}
-        />
+        {/* Settings opens over this, with model pickers of its own. */}
+        <AccountActionsContext.Provider value={accountActions}>
+          <AppDialogs
+            wire={wire}
+            screens={screens}
+            auth={auth}
+            projects={projectActions}
+          />
+        </AccountActionsContext.Provider>
         {overlays}
       </>
     );
