@@ -15,8 +15,6 @@ import type {
   PendingElicitation,
   PendingPermission,
   ThreadMeta,
-  WorkHistoryPage,
-  WorkHistoryTurn,
 } from "~/protocol";
 import { busy, unread, waitsOnUser } from "~/threadStatus";
 import { descendants, needsYou, needsYouUnder, type ThreadTree } from "~/threadTree";
@@ -528,27 +526,6 @@ export function dismissal(
     seq = Math.max(...open.map((j) => j.finishedSeq!));
   }
   return { seq, failedLeft: open.filter((j) => j.finishedSeq! > seq).length };
-}
-
-/**
- * History pages joined into one list of turns, newest first. A turn cut by
- * a page boundary is one turn again: the later page's jobs go after the
- * earlier page's, and a job already held is not repeated.
- */
-export function mergeHistory(turns: readonly WorkHistoryTurn[], page: WorkHistoryPage): WorkHistoryTurn[] {
-  const out = turns.map((t) => ({ ...t }));
-  const at = new Map(out.map((t, i) => [t.turnId, i]));
-  for (const t of page.turns) {
-    const i = at.get(t.turnId);
-    if (i === undefined) {
-      at.set(t.turnId, out.length);
-      out.push({ ...t, jobs: [...t.jobs] });
-      continue;
-    }
-    const have = new Set(out[i].jobs.map((j) => j.id));
-    out[i] = { ...out[i], turnSeq: out[i].turnSeq ?? t.turnSeq, jobs: [...out[i].jobs, ...t.jobs.filter((j) => !have.has(j.id))] };
-  }
-  return out;
 }
 
 /** Jobs by kind, for a history group's label ("3 agents · 2 shells"). */

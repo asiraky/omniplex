@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { emptyState } from "./apply";
-import { Client, CommandTimeout, fetchWork, fetchWorkHistory, type ClientEvents, type ConnectionStatus } from "./client";
+import { Client, CommandTimeout, fetchWork, type ClientEvents, type ConnectionStatus } from "./client";
+import { fetchWorkHistory } from "./lib/workHistory";
 import type { Event, Job, ThreadState, TurnStatus } from "./protocol";
 
 // A socket the test opens and closes by hand, recording what the client sends.

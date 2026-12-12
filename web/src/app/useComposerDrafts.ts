@@ -18,7 +18,7 @@ import {
   saveAttachments,
   saveMentions,
 } from "./composerStorage";
-import { draftFiles as draftFileStore } from "./draftFiles";
+import { draftFileChunk } from "./draftFiles";
 import { createDraftStore, PARAGRAPH, type Drafts } from "./draftStore";
 import { createOutbox, type Outbox, type OutboxSend } from "./outbox";
 import { createStashStore, pushStash, takeStash, type StashEntry, type Stashes } from "./stashStore";
@@ -36,7 +36,7 @@ export type ComposerDrafts = ReturnType<typeof useComposerDrafts>;
  * keyed by thread id, lets a half-typed message survive the swap and still be
  * there when you come back. The maps are pruned as threads go away.
  *
- * All of it is kept in localStorage too, along with the prompts still waiting
+ * All of it but the bytes of a new thread's files is kept in localStorage too, along with the prompts still waiting
  * for their ack (the outbox): a phone discards a backgrounded tab without
  * warning, and the reload that follows must bring back what was being typed
  * and send again what had not yet been confirmed sent.
@@ -50,7 +50,7 @@ export type ComposerDrafts = ReturnType<typeof useComposerDrafts>;
  * Drafts set aside to send something else first (the stash) live in a store
  * of their own for the same reason, many per thread.
  */
-export function useComposerDrafts(threads: ThreadMeta[]) {
+export function useComposerDrafts(threads: ThreadMeta[], ordinaryDraft = false) {
   const [restored] = useState(restoreSaved);
   const { draftStore, outbox, stashStore } = restored;
   // Images staged for the next message, per thread and for the same reason as
@@ -172,32 +172,42 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
   // back yet.
   const draftList = attachments[NEW_THREAD];
   const hasFiles = !!draftList?.length;
-  const stored = useSyncExternalStore(draftFileStore.subscribe, draftFileStore.get);
-  useIdlePrefetch(draftFileStore, imagePrep);
+  const fileStore = useSyncExternalStore(draftFileChunk.subscribe, draftFileChunk.get);
+  useIdlePrefetch(draftFileChunk, imagePrep);
   useEffect(() => {
-    if (!hasFiles || stored) return;
-    void draftFileStore.load();
-    const again = setInterval(draftFileStore.load, 5000);
+    if (!hasFiles || fileStore) return;
+    void draftFileChunk.load();
+    const again = setInterval(draftFileChunk.load, 5000);
     return () => clearInterval(again);
-  }, [hasFiles, stored]);
+  }, [hasFiles, fileStore]);
+  // A private chat's files stay on the draft when an ordinary one is opened
+  // next, as its text does, and from there are kept like any other's.
+  useEffect(() => {
+    if (!ordinaryDraft) return;
+    setAttachments((all) =>
+      all[NEW_THREAD]?.some((a) => a.unsaved)
+        ? { ...all, [NEW_THREAD]: all[NEW_THREAD].map((a) => ({ ...a, unsaved: false })) }
+        : all,
+    );
+  }, [ordinaryDraft]);
   const keepDraftFiles = useCallback(
     () =>
-      void draftFileStore.get()?.save({
+      void draftFileChunk.get()?.save({
         list: attachmentsNow.current[NEW_THREAD] ?? [],
         files: draftFiles.current,
         uploading: uploadFiles.current,
       }),
     [],
   );
-  useEffect(keepDraftFiles, [keepDraftFiles, stored, draftList]);
+  useEffect(keepDraftFiles, [keepDraftFiles, fileStore, draftList]);
   // Back again, for the draft the last page left.
   useEffect(() => {
     const left = restored.attachments[NEW_THREAD];
-    if (!stored || !left) return;
-    void stored.restore(left, draftFiles.current).then((back) =>
+    if (!fileStore || !left) return;
+    void fileStore.restore(left, draftFiles.current).then((back) =>
       setAttachments((all) => ({ ...all, [NEW_THREAD]: back(all[NEW_THREAD]) })),
     );
-  }, [restored, stored]);
+  }, [restored, fileStore]);
 
   // One file up to one thread. Resolves to what made it sendable; rejects when
   // it failed or was taken back, having already marked it in the composer.
@@ -335,7 +345,7 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
       if (going?.previewUrl) URL.revokeObjectURL(going.previewUrl);
       return { ...all, [threadId]: list.filter((a) => a.key !== key) };
     });
-    // A sent file whose upload failed is kept for a retry until it goes here.
+    // Its copy on the device too: a sent file that failed to upload still has one.
     keepDraftFiles();
   }, [keepDraftFiles]);
 

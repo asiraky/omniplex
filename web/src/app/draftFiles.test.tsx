@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { uploadStaged, type Attachment } from "~/lib/attachments";
 import type { ThreadMeta } from "~/protocol";
 
-import { draftFiles, reload, SETTLE_MS } from "./draftFiles";
+import { draftFileChunk, reload, SETTLE_MS } from "./draftFiles";
 import { NEW_THREAD } from "./threadKeys";
 import { useComposerDrafts } from "./useComposerDrafts";
 
@@ -98,7 +98,7 @@ describe("a new thread's files", () => {
       page.current.setAttachments(() => ({ [NEW_THREAD]: [], t1: [{ ...chip, status: "uploading" }] }));
       void page.current.uploadInto("t1", chip.key, picture);
     });
-    await act(async () => void (await draftFiles.get()!.settled()));
+    await act(async () => void (await draftFileChunk.get()!.settled()));
     expect(records.size).toBe(1);
 
     await act(async () => finish({ status: "ready", id: "att1" }));
@@ -117,7 +117,7 @@ describe("a new thread's files", () => {
       page.current.setAttachments(() => ({ [NEW_THREAD]: [], t1: [{ ...chip, status: "uploading" }] }));
       await page.current.uploadInto("t1", chip.key, picture).catch(() => {});
     });
-    await act(async () => void (await draftFiles.get()!.settled()));
+    await act(async () => void (await draftFileChunk.get()!.settled()));
     expect(records.size).toBe(1);
 
     act(() => page.current.removeAttachment("t1", chip.key));
@@ -137,7 +137,7 @@ describe("a new thread's files", () => {
     records.set("other", notes);
 
     await waitFor(() => expect(chips(tab).map((a) => a.status)).toEqual(["staged"]));
-    await act(async () => void (await draftFiles.get()!.settled()));
+    await act(async () => void (await draftFileChunk.get()!.settled()));
     expect(localStorage.getItem(key)).toBe(both);
     expect([...records.values()]).toEqual([picture, notes]);
   });
@@ -145,17 +145,28 @@ describe("a new thread's files", () => {
   it("are not left on the device by a private chat", async () => {
     const page = mount();
     act(() => page.current.attachToDraft([picture], true));
-    await act(async () => void (await (await draftFiles.load())!.settled()));
+    await act(async () => void (await (await draftFileChunk.load())!.settled()));
     expect(chips(page).map((a) => a.name)).toEqual(["shot.png"]);
     expect(records.size).toBe(0);
     cleanup();
     expect(chips(mount())).toEqual([]);
   });
 
+  it("are kept once a private chat's are on an ordinary draft", async () => {
+    const { result: page, rerender } = renderHook(({ ordinary }) => useComposerDrafts(threads, ordinary), {
+      initialProps: { ordinary: false },
+    });
+    act(() => page.current.attachToDraft([picture], true));
+    rerender({ ordinary: true });
+    await waitFor(() => expect(records.size).toBe(1));
+    cleanup();
+    await waitFor(() => expect(chips(mount()).map((a) => a.name)).toEqual(["shot.png"]));
+  });
+
   it("ask for the code that keeps them until it comes", async () => {
     vi.useFakeTimers();
-    vi.spyOn(draftFiles, "get").mockReturnValue(undefined);
-    const load = vi.spyOn(draftFiles, "load").mockResolvedValue(undefined);
+    vi.spyOn(draftFileChunk, "get").mockReturnValue(undefined);
+    const load = vi.spyOn(draftFileChunk, "load").mockResolvedValue(undefined);
     const page = mount();
     act(() => page.current.attachToDraft([picture]));
     load.mockClear();
@@ -186,7 +197,7 @@ describe("reload", () => {
     slow.write = new Promise((done) => (written = done));
     const page = mount();
     act(() => page.current.attachToDraft([picture]));
-    await waitFor(() => expect(draftFiles.get()).toBeDefined());
+    await waitFor(() => expect(draftFileChunk.get()).toBeDefined());
 
     reload();
     await act(async () => {});
@@ -202,7 +213,7 @@ describe("reload", () => {
     slow.write = new Promise(() => {});
     const page = mount();
     act(() => page.current.attachToDraft([picture]));
-    await waitFor(() => expect(draftFiles.get()).toBeDefined());
+    await waitFor(() => expect(draftFileChunk.get()).toBeDefined());
     vi.useFakeTimers();
     reload();
     await vi.advanceTimersByTimeAsync(SETTLE_MS - 1);

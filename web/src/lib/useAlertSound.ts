@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 
 import { ALERT_SOUND_KEY, alertSoundOn, storeAlertSound } from "./alertSound";
 
+// Apart from alertSound.ts, which is in the first load: only Settings needs this.
+
 // Every mounted switch moves together, including ones in other tabs.
 const listeners = new Set<(on: boolean) => void>();
 

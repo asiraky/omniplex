@@ -21,7 +21,6 @@ import type {
   ThreadMeta,
   ThreadState,
   TurnStatus,
-  WorkHistoryPage,
   WorkPayload,
 } from "./protocol";
 import { ThreadCache } from "./threadCache";
@@ -932,28 +931,6 @@ export async function fetchWork(threadId: string, signal?: AbortSignal): Promise
     lastViewedSeq: body.lastViewedSeq ?? 0,
     workAckSeq: body.workAckSeq ?? 0,
   };
-}
-
-/** How many finished jobs a history page asks for. */
-export const HISTORY_PAGE = 50;
-
-/**
- * One page of a thread's finished jobs, newest first, grouped by turn:
- * those that finished before `before` (a finishedSeq), or the newest when
- * absent. A turn can straddle two pages (mergeHistory joins it).
- */
-export async function fetchWorkHistory(
-  threadId: string,
-  before?: number,
-  signal?: AbortSignal,
-  limit = HISTORY_PAGE,
-): Promise<WorkHistoryPage> {
-  const q = new URLSearchParams({ limit: String(limit) });
-  if (before !== undefined) q.set("before", String(before));
-  const response = await fetch(`/api/threads/${encodeURIComponent(threadId)}/work/history?${q}`, { signal });
-  if (!response.ok) throw new Error(`work history failed (${response.status})`);
-  const body = (await response.json()) as Partial<WorkHistoryPage>;
-  return { turns: body.turns ?? [], ...(body.nextBefore ? { nextBefore: body.nextBefore } : {}) };
 }
 
 export function uuid(): string {

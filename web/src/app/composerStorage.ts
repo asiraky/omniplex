@@ -177,8 +177,8 @@ export function persistDrafts(store: DraftStore): () => void {
 
 // Attachments
 
-/** An attachment as stored: the server's reference to it, nothing tied to
-    this page. */
+/** An attachment as stored, without what is tied to this page: the server's
+    reference to it, or for a new thread's the key its file is kept under. */
 type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error" | "unsaved">;
 
 /**
@@ -186,7 +186,7 @@ type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error" | "unsaved
  * ready ones: an upload cut off by the reload would have to be picked again
  * anyway. All of a new thread's: the files themselves are in IndexedDB
  * (draftFileStore.ts), and this list of them is how one missing is noticed.
- * Those are stored the same whether they have been read back yet or not, so a
+ * Those are stored the same, as "ready", whether they have been read back yet or not, so a
  * tab reading its own back does not write over what another has added.
  */
 function storedRefs(list: readonly Attachment[] | undefined, threadId?: string): StoredRef[] {
@@ -200,7 +200,8 @@ function storedRefs(list: readonly Attachment[] | undefined, threadId?: string):
 }
 
 /** A stored ref back as an attachment, its thumbnail pointed at the server's
-    copy since the object URL died with the page. */
+    copy since the object URL died with the page. A new thread's has none until
+    its file is read back. */
 function revive(threadId: string, v: unknown): Attachment | undefined {
   if (!isRecord(v)) return undefined;
   const { key, name, kind, status, id, artefactId, mediaType, size } = v;

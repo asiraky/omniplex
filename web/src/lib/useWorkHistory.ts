@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { fetchWorkHistory } from "~/client";
 import type { WorkHistoryTurn } from "~/protocol";
 
-import { mergeHistory } from "./work";
+import { fetchWorkHistory, mergeHistory } from "./workHistory";
 
 export interface WorkHistory {
   /** Every page read so far, joined: newest turn first. */

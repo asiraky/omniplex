@@ -5,6 +5,7 @@ import {
   MAX_IMAGE_BYTES,
   MAX_PDF_BYTES,
   UPLOAD_STALLED,
+  imagePrep,
   sendPayload,
   stageFile,
   uploadStaged,
@@ -35,6 +36,15 @@ describe("uploadStaged", () => {
     const patch = await uploadStaged("s1", file("shot.png", "image/png"), {}, d);
     expect(patch).toEqual({ status: "ready", id: "img-1", size: 3 });
     expect(d.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it("fails a picture it has no code to shrink, rather than send it whole", async () => {
+    const load = vi.spyOn(imagePrep, "load").mockResolvedValue(undefined);
+    const fetch = vi.spyOn(XMLHttpRequest.prototype, "send");
+    await expect(uploadStaged("s1", file("photo.jpg", "image/jpeg", 8_000_000))).rejects.toThrow("Upload failed");
+    expect(fetch).not.toHaveBeenCalled();
+    load.mockRestore();
+    fetch.mockRestore();
   });
 
   it("sends anything else as an artefact, reporting progress", async () => {

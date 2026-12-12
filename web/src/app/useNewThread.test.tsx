@@ -62,15 +62,15 @@ describe("useCompareThreads", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("takes a lost file off the draft with its text", async () => {
+  it("takes a lost file off the draft with its text, and leaves one attached since", async () => {
     const { compare, calls, setAttachments } = setup();
     await act(async () => {
       const done = compare(runs.slice(0, 1));
       calls[0].resolve({ threadId: "t1" });
       await done;
     });
-    const draft = { [NEW_THREAD]: [{ key: "a", status: "error" }], t9: [{ key: "b" }] };
-    expect(setAttachments.mock.calls[0][0](draft)).toEqual({ ...draft, [NEW_THREAD]: [] });
+    const draft = { [NEW_THREAD]: [{ key: "a", status: "error" }, { key: "c", status: "staged" }], t9: [{ key: "b" }] };
+    expect(setAttachments.mock.calls[0][0](draft)).toEqual({ ...draft, [NEW_THREAD]: [{ key: "c", status: "staged" }] });
   });
 
   it("opens the first that started and names the ones that did not", async () => {

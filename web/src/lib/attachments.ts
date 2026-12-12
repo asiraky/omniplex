@@ -276,7 +276,7 @@ const defaultDeps: UploadDeps = {
     const prepare = await imagePrep.load();
     // Sent as it is, a photo would cost megabytes and could be too big for the
     // model to see. Failed, it can be tried again.
-    if (!prepare) throw new Error("Upload failed");
+    if (!prepare) throw new Error("Upload failed. Try again.");
     return prepare(file);
   },
   uploadImage: uploadAttachment,
