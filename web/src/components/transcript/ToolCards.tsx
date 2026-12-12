@@ -40,11 +40,15 @@ const LoadFullOutput = onDemand(
 );
 
 // A diff shows only once its card is opened, so its renderer stays out of the
-// initial bundle. Until it arrives, or if it never does, the patch shows as
-// plain text.
+// initial bundle. Until it arrives the patch shows as plain text.
 const ToolDiff = onDemand(
   () => import("./ToolDiff").then((m) => m.ToolDiff),
-  (_, { patch }) => <pre className={PRE}>{patch}</pre>,
+  (load, { patch }) => (
+    <>
+      <pre className={PRE}>{patch}</pre>
+      {load.failed && <ChunkFallback {...load} what="the diff view" className="min-h-11 flex-row text-[12px]" />}
+    </>
+  ),
 );
 
 // One icon per tool kind the protocol defines. Anything new falls through to

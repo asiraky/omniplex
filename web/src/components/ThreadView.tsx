@@ -19,8 +19,6 @@ import type { AckWork } from "~/app/workAcks";
 import type { Client, ConnectionStatus } from "~/client";
 import { ChunkFallback } from "~/components/ChunkFallback";
 import { onDemand } from "~/components/onDemand";
-import { chunk } from "~/lib/chunk";
-import { useIdlePrefetch } from "~/useChunk";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
 import { ThreadTreeContext } from "~/components/transcript/workLine";
@@ -36,7 +34,6 @@ import type { ThreadFindControls } from "~/lib/threadFind";
 import { mentionCandidates, OpenThreadContext } from "~/lib/threadMentions";
 import { threadTitle } from "~/lib/threadTitle";
 import { toast } from "~/lib/toast";
-import { whenLoaded } from "~/lib/whenLoaded";
 import { useLatchedViewedSeq } from "~/lib/useLatchedViewedSeq";
 import { cn } from "~/lib/utils";
 import { threadRollup, type WorkNode, type WorkRollup } from "~/lib/work";
@@ -64,6 +61,7 @@ import { useComposerSuggestion } from "./composer/useComposerSuggestion";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { StatusBar } from "./StatusBar";
 import { Transcript } from "./Transcript";
+import { ShowInChat } from "./work/ShowInChat";
 import { ThreadWork } from "./work/ThreadWork";
 
 // Both open on something the user or the agent does mid-thread, never on the
@@ -99,9 +97,6 @@ const RewindSheet = onDemand(() => import("./transcript/RewindSheet").then((m) =
   title: "Edit from here?",
   className: "mx-auto max-w-lg rounded-t-xl md:max-w-sm md:rounded-lg",
 });
-
-// Where the Work view's "show in chat" goes; fetched once the page is idle.
-const showInChatCode = chunk(() => import("./work/showInChat"));
 
 /** The card above the composer that something waiting on the user comes in. */
 function DockStandIn(props: ComponentProps<typeof ChunkFallback>) {
@@ -347,21 +342,19 @@ export function ThreadView({
   // transcript gets out of the way first.
   const { closeWorkSheet, close: closePanel } = panel;
   const panelNow = useLatest(panel);
-  useIdlePrefetch(showInChatCode);
+  const [sought, setSought] = useState<{ threadId: string; node: WorkNode } | null>(null);
+  if (sought && sought.threadId !== activeId) setSought(null);
   const showInChat = useCallback(
     (node: WorkNode) => {
       if (!activeId) return;
       closeWorkSheet();
       const { open, expanded } = panelNow.current;
       if (open && (expanded || !window.matchMedia(DOCKS_PANEL).matches)) closePanel();
-      void whenLoaded(
-        showInChatCode,
-        { id: "show-in-chat", waiting: "Finding it in chat…", failed: "Couldn't show it in chat" },
-        (code) => code.showInChat(activeId, threadStore.get(), node),
-      );
+      setSought({ threadId: activeId, node });
     },
-    [activeId, closeWorkSheet, closePanel, panelNow, threadStore],
+    [activeId, closeWorkSheet, closePanel, panelNow],
   );
+  const forgetSought = useCallback(() => setSought(null), []);
   const mentionable = useMemo(() => mentionCandidates(threads, meta), [threads, meta]);
   // What its direct children wait on the user for, answered from here.
   const childPrompts = useChildPrompts(tree, activeId, commands);
@@ -376,6 +369,14 @@ export function ThreadView({
           being cut by a border. */}
       <div className="from-background to-background/0 pointer-events-none absolute top-0 right-(--scrollbar-w,0px) left-0 z-10 h-8 bg-gradient-to-b" />
       <ConnectionStrip status={status} />
+      {activeId && (
+        <ShowInChat
+          threadId={activeId}
+          node={sought?.node ?? null}
+          getState={threadStore.get}
+          onDone={forgetSought}
+        />
+      )}
 
       <OpenPathContext.Provider value={panel.openPath}>
         <ReadAloudContext.Provider value={speech}>

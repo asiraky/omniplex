@@ -1,4 +1,4 @@
-import { ChevronDownIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -14,6 +14,7 @@ import { shallow, useThread, useThreadStore, type ThreadStore } from "~/app/thre
 import { ChunkFallback } from "~/components/ChunkFallback";
 import { onDemand } from "~/components/onDemand";
 import { IconButton } from "~/components/IconButton";
+import { LoadingBar } from "~/components/LoadingBar";
 import { Spinner } from "~/components/ui/spinner";
 import type { Artefact } from "~/lib/artefacts";
 import type { CardSignIn } from "~/lib/cards";
@@ -72,14 +73,7 @@ function FindBarSlot(props: ComponentProps<typeof import("./transcript/FindBar")
   const { loaded: Bar, ...load } = useChunk(findBar, props.controls.open);
   if (!props.controls.open) return null;
   if (Bar) return <Bar {...props} />;
-  return (
-    <div className="bg-background flex shrink-0 items-center gap-1 border-b px-2 py-1 md:px-3">
-      <ChunkFallback {...load} what="find" className="min-h-0 flex-1 flex-row text-[13px]" />
-      <IconButton label="Close find" onClick={props.controls.close}>
-        <XIcon />
-      </IconButton>
-    </div>
-  );
+  return <LoadingBar {...load} what="find" onClose={props.controls.close} />;
 }
 
 // Room reserved beneath the transcript's tail: the overlay's measured height

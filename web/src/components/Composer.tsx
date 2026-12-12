@@ -221,17 +221,19 @@ function NoMic({ controls, meter }: { controls: ReactNode; meter: ReactNode }) {
   );
 }
 
-// Until the recorder's code arrives the row is laid out as if there were no mic.
+// Until the recorder's code arrives the mic only holds its place.
 const DictationControls = onDemand(
   () => import("./composer/DictationControls").then((m) => m.default),
   ({ failed, retry }, { controls, meter }) => (
     <>
       <NoMic controls={controls} meter={meter} />
-      {failed && (
-        <IconButton label={`Couldn't load dictation. ${remedy[failed].action}`} onClick={retry}>
-          <MicIcon className="text-destructive" />
-        </IconButton>
-      )}
+      <IconButton
+        label={failed ? `Couldn't load dictation. ${remedy[failed].action}` : "Loading dictation"}
+        disabled={!failed}
+        onClick={retry}
+      >
+        <MicIcon className={cn(failed && "text-destructive")} />
+      </IconButton>
     </>
   ),
 );

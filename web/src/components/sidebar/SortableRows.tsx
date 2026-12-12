@@ -2,15 +2,18 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 
 import { chunk } from "~/lib/chunk";
-import { whenLoaded } from "~/lib/whenLoaded";
 import { dropPosition, type Orderable } from "~/threadOrder";
+import { useChunk } from "~/useChunk";
 import { useLatest } from "~/useLatest";
+
+import { ChunkFallback } from "../ChunkFallback";
 
 /**
  * What a row needs to be dragged. One object for the whole run, each handler
@@ -30,9 +33,8 @@ export interface RowDrag {
 // The pointer half of a drag, fetched once a sortable list is on screen
 // rather than with the first paint. Until it lands a press on a row is only
 // a click, which is all it would have been a second earlier anyway. The
-// reorder handle does nothing else, so a press on that says what it waits for.
+// reorder handle does nothing else, so a press on that shows what it waits for.
 const dragSession = chunk(() => import("./dragSession"));
-const REORDERING = { id: "reorder", waiting: "Getting reordering ready…", failed: "Couldn't load reordering" };
 
 /**
  * One run of rows the user can put in their own order: Pinned, a project's
@@ -62,10 +64,10 @@ export function SortableRows<T extends Orderable>({
   // Tears down whatever drag is live, if the list unmounts under it — the
   // sheet closing, the breakpoint swapping the sidebar's shape.
   const stop = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    void dragSession.load();
-    return () => stop.current?.();
-  }, []);
+  useEffect(() => () => stop.current?.(), []);
+  const { loaded: session, ...load } = useChunk(dragSession);
+  // Set by a press on a handle that could not start a drag.
+  const [asked, setAsked] = useState(false);
 
   // A drag holds the rows' indexes from when it began. A row arriving or
   // leaving under it (a thread made on another device) would hand the pointer
@@ -77,7 +79,7 @@ export function SortableRows<T extends Orderable>({
   // The handlers read the run as it was last committed rather than closing
   // over this render's, so the one `drag` below outlives every status change
   // and the rows under it stay memoised.
-  const latest = useLatest({ rows, enabled, onReorder });
+  const latest = useLatest({ rows, enabled, onReorder, session });
   const drag = useMemo((): RowDrag => {
     const move = (rowsAtStart: Orderable[], id: string, to: number) => {
       const position = dropPosition(rowsAtStart, id, to);
@@ -85,13 +87,11 @@ export function SortableRows<T extends Orderable>({
     };
 
     const start = (e: ReactPointerEvent, id: string, anyPointer: boolean) => {
-      const { rows: rowsAtStart, enabled } = latest.current;
+      const { rows: rowsAtStart, enabled, session } = latest.current;
       if (!enabled || e.button !== 0 || stop.current) return;
       if (!anyPointer && e.pointerType === "touch") return;
-      const session = dragSession.get();
       if (!session) {
-        // Nothing to run once it is in: by then the finger has left.
-        if (anyPointer) void whenLoaded(dragSession, REORDERING, () => {});
+        if (anyPointer) setAsked(true);
         return;
       }
       const el = container.current;
@@ -131,12 +131,17 @@ export function SortableRows<T extends Orderable>({
   }, [latest]);
 
   return (
-    <div ref={container}>
-      {rows.map((s) => (
-        <div key={s.id} data-reorder-id={s.id}>
-          {children(s, enabled ? drag : undefined)}
-        </div>
-      ))}
-    </div>
+    <>
+      {asked && !session && (
+        <ChunkFallback {...load} what="reordering" className="min-h-11 flex-row justify-between px-2 py-1 text-left text-[13px]" />
+      )}
+      <div ref={container}>
+        {rows.map((s) => (
+          <div key={s.id} data-reorder-id={s.id}>
+            {children(s, enabled ? drag : undefined)}
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

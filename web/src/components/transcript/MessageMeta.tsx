@@ -1,8 +1,9 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, Volume2Icon } from "lucide-react";
 import type { RefObject } from "react";
 
 import { onDemand } from "~/components/onDemand";
 import { useCopy } from "~/lib/clipboard";
+import { remedy } from "~/lib/codeRemedy";
 import { useReadAloud } from "~/lib/readAloud";
 import { useReply } from "~/lib/reply";
 import { cn } from "~/lib/utils";
@@ -11,8 +12,23 @@ import type { Item } from "~/protocol";
 import { ReplyButton } from "./ReplyButton";
 import { RewindButton } from "./RewindButton";
 
-// Nothing until it is in: an extra under the message, not something tapped for.
-const PlayButton = onDemand(() => import("./PlayButton").then((m) => m.default), () => null);
+// It comes with the message rather than being tapped for, so it only holds its
+// place until it is in.
+const PlayButton = onDemand(
+  () => import("./PlayButton").then((m) => m.default),
+  ({ failed, retry }, { className }) => (
+    <button
+      type="button"
+      disabled={!failed}
+      onClick={retry}
+      aria-label={failed ? `Couldn't load read aloud. ${remedy[failed].action}` : "Loading read aloud"}
+      className={cn(className, "disabled:opacity-50", failed && "text-destructive hover:text-destructive")}
+    >
+      <Volume2Icon className="size-3.5" />
+      play
+    </button>
+  ),
+);
 
 function receivedTime(ms?: number): string {
   if (!ms) return "";
