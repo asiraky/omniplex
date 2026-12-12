@@ -12,15 +12,12 @@ import { Chip } from "./parts";
 // opening it rarely waits; when it does, a spinner holds the popover's place.
 const choice = chunk(() => import("./GitChoice").then((m) => m.GitChoice));
 
-/**
- * The popover's body once its code is in. It mounts with each opening, so a
- * fetch that failed is asked for again then; whether that refetches is the
- * browser's call, which is why the failure offers a reload.
- */
+/** The popover's body once its code is in. It mounts with each opening, so a
+    fetch that failed is asked for again then. */
 function LazyGitChoice(props: GitChoiceProps) {
-  const { loaded: Loaded, failed } = useChunk(choice);
+  const { loaded: Loaded, ...load } = useChunk(choice);
   if (Loaded) return <Loaded {...props} />;
-  return <ChunkFallback failed={failed} className="p-3 text-[12px]" />;
+  return <ChunkFallback {...load} className="p-3 text-[12px]" />;
 }
 
 /** Which checkout of a git repo the thread works in. */

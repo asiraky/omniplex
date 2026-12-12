@@ -363,8 +363,7 @@ describe("thread actions on a phone", () => {
     });
     fireEvent.click(screen.getByRole("menuitem", { name: "Open panel" }));
 
-    const panel = await screen.findByRole("dialog", { name: "Thread panel" });
-    fireEvent.pointerDown(within(panel).getByRole("button", { name: "Open a surface" }), {
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Open a surface" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -2633,7 +2632,7 @@ describe("a draft on a signed-out account", () => {
     const message = await screen.findByText("zero8 is signed out");
 
     fireEvent.click(within(message.parentElement!).getByRole("button", { name: "Sign in" }));
-    const dialog = screen.getByRole("dialog", { name: "Sign in to zero8" });
+    const dialog = await screen.findByRole("dialog", { name: "Sign in to zero8" });
     expect(screen.getByText("zero8 is signed out")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -2693,7 +2692,7 @@ describe("keyboard shortcuts and the palette", () => {
   const palette = () => screen.queryByRole("dialog", { name: "Command palette" });
   const search = () => within(palette()!).getByRole("combobox");
   // The palette loads on first use, so it shows up a tick after the key.
-  const opened = () => screen.findByRole("dialog", { name: "Command palette" });
+  const opened = () => waitFor(search);
   const chip = (label: string) => screen.getByRole("button", { name: new RegExp(`^${label}:`) });
   const composer = () => screen.getByLabelText("Message") as HTMLTextAreaElement;
   const attached = () => attach.mock.calls.map(([id]) => id);

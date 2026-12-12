@@ -2,14 +2,13 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import { DeleteThreadDialog, useDeleteThread } from "./DeleteThreadDialog";
-import { loadDeleteThreadDialog } from "./loadDeleteThreadDialog";
+import { DeleteThreadConfirm, DeleteThreadDialog, useDeleteThread } from "./DeleteThreadDialog";
 import { render, viewport, wrap } from "~/test/harness";
 import type { ThreadMeta } from "~/protocol";
 
 // The dialog loads after the first paint in the app; here it is on hand from
 // the first render, so a test can open it and look straight away.
-beforeAll(() => loadDeleteThreadDialog());
+beforeAll(async () => void (await DeleteThreadConfirm.code.load()));
 
 const thread = (id: string, extra: Partial<ThreadMeta> = {}): ThreadMeta => ({
   id,

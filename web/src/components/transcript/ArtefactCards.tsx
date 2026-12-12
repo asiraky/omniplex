@@ -1,6 +1,8 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { ArtefactTile } from "~/components/artefacts/ArtefactTile";
+import { onDemand } from "~/components/onDemand";
 import { drawsInline, type Artefact } from "~/lib/artefacts";
 import type { Item } from "~/protocol";
 
@@ -8,8 +10,10 @@ import type { OpenArtefact } from "./Attachments";
 
 // A page drawn inline loads its own code: most threads never show one, and
 // those that do are waiting on the page itself anyway.
-const InlineArtefact = lazy(() =>
-  import("~/components/artefacts/InlineArtefact").then((m) => ({ default: m.InlineArtefact })),
+const InlineArtefact = onDemand(
+  () => import("~/components/artefacts/InlineArtefact").then((m) => m.InlineArtefact),
+  // Held at about the size the frame first takes, header included.
+  (load) => <ChunkFallback {...load} className="bg-card h-[404px] w-full rounded-xl border p-4 text-sm" />,
 );
 
 // What the agent showed in a turn, one card per artefact. The card opens the
@@ -46,12 +50,7 @@ export function ArtefactCards({
       {shown.map(({ it, a, inline }) => {
         const open = onOpen && it.artefactId ? () => onOpen(it.artefactId!) : undefined;
         if (inline && a)
-          return (
-            // Held at about the size the frame first takes, header included.
-            <Suspense key={it.id} fallback={<div className="bg-card h-[404px] w-full rounded-xl border" />}>
-              <InlineArtefact threadId={threadId} artefact={a} onOpen={open} />
-            </Suspense>
-          );
+          return <InlineArtefact key={it.id} threadId={threadId} artefact={a} onOpen={open} />;
         return (
           <ArtefactTile
             key={it.id}

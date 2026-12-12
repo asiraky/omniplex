@@ -1,5 +1,6 @@
+import { ChunkFallback } from "~/components/ChunkFallback";
 import { contextMeterDetail } from "~/components/lazyLists";
-import { Popover, PopoverTrigger } from "~/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { fmtPct, fmtTokens } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import type { Usage } from "~/protocol";
@@ -39,7 +40,7 @@ export function ContextMeter({
   const { open, setOpen, trigger, content } = useHoverPopover();
   // The ring is the first paint; what the popover says follows once idle.
   useIdlePrefetch(contextMeterDetail);
-  const { loaded: Detail } = useChunk(contextMeterDetail, open);
+  const { loaded: Detail, ...load } = useChunk(contextMeterDetail, open);
 
   const g = gauge(usage, compactAt);
   const { used, hasPct, pct, near, ringPct } = g;
@@ -82,7 +83,13 @@ export function ContextMeter({
         )}
       </PopoverTrigger>
 
-      {Detail && <Detail g={g} usage={usage} model={model} compactAt={compactAt} {...content} />}
+      {Detail ? (
+        <Detail g={g} usage={usage} model={model} compactAt={compactAt} {...content} />
+      ) : (
+        <PopoverContent side="top" align="end" sideOffset={8} {...content} className="w-64 p-3">
+          <ChunkFallback {...load} className="text-[12px]" />
+        </PopoverContent>
+      )}
     </Popover>
   );
 }

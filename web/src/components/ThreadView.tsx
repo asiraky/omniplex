@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from "react";
 
 import { appendDraft, useDraft } from "~/app/draftStore";
 import { useStash } from "~/app/stashStore";
@@ -17,6 +17,8 @@ import type { DraftPreset } from "~/app/useThreadSelection";
 import { useClearSeenFailures } from "~/app/seenFailures";
 import type { AckWork } from "~/app/workAcks";
 import type { Client, ConnectionStatus } from "~/client";
+import { ChunkFallback } from "~/components/ChunkFallback";
+import { onDemand } from "~/components/onDemand";
 import { PromptFocusContext, type PromptHandle, type PromptKind } from "~/components/transcript/promptFocus";
 import type { ScrollPosition } from "~/components/transcript/scrollAnchor";
 import { ThreadTreeContext } from "~/components/transcript/workLine";
@@ -59,26 +61,51 @@ import { useComposerSuggestion } from "./composer/useComposerSuggestion";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { StatusBar } from "./StatusBar";
 import { Transcript } from "./Transcript";
+import { ShowInChat } from "./work/ShowInChat";
 import { ThreadWork } from "./work/ThreadWork";
 
 // Both open on something the user or the agent does mid-thread, never on the
 // first paint, so they load on first use and stay out of the initial bundle.
-const ElicitationPrompt = lazy(() =>
-  import("./ElicitationPrompt").then((m) => ({ default: m.ElicitationPrompt })),
+const ElicitationPrompt = onDemand(
+  () => import("./ElicitationPrompt").then((m) => m.ElicitationPrompt),
+  (load) => <DockStandIn {...load} what="a question" />,
 );
 // Cards and their sign-ins come from an agent asking to change the setup,
 // which most threads never do.
-const PendingCard = lazy(() => import("./cards/PendingCard"));
-const FlowDialog = lazy(() =>
-  import("./AuthFlowDialog").then((m) => ({ default: m.FlowDialog })),
+const PendingCard = onDemand(
+  () => import("./cards/PendingCard").then((m) => m.default),
+  (load) => <DockStandIn {...load} what="a request" />,
 );
-const ScheduleDialog = lazy(() =>
-  import("./ScheduleDialog").then((m) => ({ default: m.ScheduleDialog })),
-);
+const FlowDialog = onDemand(() => import("./AuthFlowDialog").then((m) => m.FlowDialog), {
+  shape: "task",
+  title: "Sign in",
+  className: "md:max-w-md",
+});
+const ScheduleDialog = onDemand(() => import("./ScheduleDialog").then((m) => m.ScheduleDialog), {
+  shape: "bottom",
+  title: "Schedule message",
+  className: "mx-auto max-w-lg rounded-t-xl",
+});
 // Shows only while a delegated thread waits on the user.
-const ChildPrompt = lazy(() => import("./ChildPrompt"));
+const ChildPrompt = onDemand(
+  () => import("./ChildPrompt").then((m) => m.default),
+  (load) => <DockStandIn {...load} what="a question" />,
+);
 // Opens on "Edit from here", which most threads never see.
-const RewindSheet = lazy(() => import("./transcript/RewindSheet"));
+const RewindSheet = onDemand(() => import("./transcript/RewindSheet").then((m) => m.default), {
+  shape: "sheet",
+  title: "Edit from here?",
+  className: "mx-auto max-w-lg rounded-t-xl md:max-w-sm md:rounded-lg",
+});
+
+/** The card above the composer that something waiting on the user comes in. */
+function DockStandIn(props: ComponentProps<typeof ChunkFallback>) {
+  return (
+    <div className="mx-auto max-w-3xl px-4 pb-2.5 md:px-5">
+      <ChunkFallback {...props} className="bg-card rounded-2xl border p-4 text-sm shadow-lg" />
+    </div>
+  );
+}
 
 /**
  * The attached thread: its transcript, and floating over the tail of it the
@@ -315,19 +342,19 @@ export function ThreadView({
   // transcript gets out of the way first.
   const { closeWorkSheet, close: closePanel } = panel;
   const panelNow = useLatest(panel);
+  const [sought, setSought] = useState<{ threadId: string; node: WorkNode } | null>(null);
+  if (sought && sought.threadId !== activeId) setSought(null);
   const showInChat = useCallback(
     (node: WorkNode) => {
       if (!activeId) return;
       closeWorkSheet();
       const { open, expanded } = panelNow.current;
       if (open && (expanded || !window.matchMedia(DOCKS_PANEL).matches)) closePanel();
-      import("./work/showInChat").then(
-        (m) => m.showInChat(activeId, threadStore.get(), node),
-        () => toast.error("Could not show it in chat", { description: "Part of the app did not load. Reload to try again." }),
-      );
+      setSought({ threadId: activeId, node });
     },
-    [activeId, closeWorkSheet, closePanel, panelNow, threadStore],
+    [activeId, closeWorkSheet, closePanel, panelNow],
   );
+  const forgetSought = useCallback(() => setSought(null), []);
   const mentionable = useMemo(() => mentionCandidates(threads, meta), [threads, meta]);
   // What its direct children wait on the user for, answered from here.
   const childPrompts = useChildPrompts(tree, activeId, commands);
@@ -342,6 +369,14 @@ export function ThreadView({
           being cut by a border. */}
       <div className="from-background to-background/0 pointer-events-none absolute top-0 right-(--scrollbar-w,0px) left-0 z-10 h-8 bg-gradient-to-b" />
       <ConnectionStrip status={status} />
+      {activeId && (
+        <ShowInChat
+          threadId={activeId}
+          node={sought?.node ?? null}
+          getState={threadStore.get}
+          onDone={forgetSought}
+        />
+      )}
 
       <OpenPathContext.Provider value={panel.openPath}>
         <ReadAloudContext.Provider value={speech}>
@@ -398,33 +433,29 @@ export function ThreadView({
       </OpenPathContext.Provider>
 
       {rewinding && rewinding.threadId === activeId && (
-        <Suspense fallback={null}>
-          <RewindSheet
-            target={rewinding}
-            rewind={(restoreFiles) => rewind(rewinding.turnId, restoreFiles)}
-            onRewound={onRewound}
-            focusAfter={focusComposer}
-            onClose={closeRewind}
-          />
-        </Suspense>
+        <RewindSheet
+          target={rewinding}
+          rewind={(restoreFiles) => rewind(rewinding.turnId, restoreFiles)}
+          onRewound={onRewound}
+          focusAfter={focusComposer}
+          onClose={closeRewind}
+        />
       )}
 
       {signIn && (
-        <Suspense fallback={null}>
-          <FlowDialog
-            key={signIn.key}
-            wires={authWires}
-            title={signIn.title}
-            description={signIn.description}
-            begin={signIn.begin}
-            onFinished={() => {
-              if (signIn.reconnect) commands.reconnectMcp(signIn.reconnect.name, signIn.reconnect.project);
-              setSignIn(null);
-              toast.success("Signed in");
-            }}
-            onClose={() => setSignIn(null)}
-          />
-        </Suspense>
+        <FlowDialog
+          key={signIn.key}
+          wires={authWires}
+          title={signIn.title}
+          description={signIn.description}
+          begin={signIn.begin}
+          onFinished={() => {
+            if (signIn.reconnect) commands.reconnectMcp(signIn.reconnect.name, signIn.reconnect.project);
+            setSignIn(null);
+            toast.success("Signed in");
+          }}
+          onClose={() => setSignIn(null)}
+        />
       )}
 
       {/* The mirror of the header fade: content dissolves into the
@@ -629,17 +660,15 @@ function ComposerDock({
       )}
 
       {card && (
-        <Suspense fallback={null}>
-          <PendingCard
-            key={card.requestId}
-            request={card}
-            position={cards.length > 1 ? `1 of ${cards.length}` : undefined}
-            // Folded to its one line when something that does hold the turn
-            // needs the room.
-            defaultOpen={!pending && !elicitation && !childPrompt}
-            resolve={(action, edits) => commands.resolveCard(card.requestId, action, edits)}
-          />
-        </Suspense>
+        <PendingCard
+          key={card.requestId}
+          request={card}
+          position={cards.length > 1 ? `1 of ${cards.length}` : undefined}
+          // Folded to its one line when something that does hold the turn
+          // needs the room.
+          defaultOpen={!pending && !elicitation && !childPrompt}
+          resolve={(action, edits) => commands.resolveCard(card.requestId, action, edits)}
+        />
       )}
 
       {pending && (
@@ -653,47 +682,41 @@ function ComposerDock({
       )}
 
       {elicitation && (
-        <Suspense fallback={null}>
-          <ElicitationPrompt
-            // A fresh prompt per question, so one queued behind another does
-            // not open on the first one's answers.
-            key={elicitation.requestId}
-            ref={questionRef}
-            threadId={state.threadId}
-            request={elicitation}
-            onResolve={(action, value) =>
-              commands.resolveElicitation(elicitation.requestId, action, value)
-            }
-          />
-        </Suspense>
+        <ElicitationPrompt
+          // A fresh prompt per question, so one queued behind another does
+          // not open on the first one's answers.
+          key={elicitation.requestId}
+          ref={questionRef}
+          threadId={state.threadId}
+          request={elicitation}
+          onResolve={(action, value) =>
+            commands.resolveElicitation(elicitation.requestId, action, value)
+          }
+        />
       )}
 
       {childPrompt && (
-        <Suspense fallback={null}>
-          <ChildPrompt
-            // A fresh card per request, like the thread's own question.
-            key={`${childPrompt.child.id}:${childPrompt.request.requestId}`}
-            ref={childPromptRef}
-            prompt={childPrompt}
-            position={childPrompts.prompts.length > 1 ? `1 of ${childPrompts.prompts.length}` : undefined}
-            onOpen={onOpenThread}
-            onResolvePermission={childPrompts.resolvePermission}
-            onResolveElicitation={childPrompts.resolveElicitation}
-          />
-        </Suspense>
+        <ChildPrompt
+          // A fresh card per request, like the thread's own question.
+          key={`${childPrompt.child.id}:${childPrompt.request.requestId}`}
+          ref={childPromptRef}
+          prompt={childPrompt}
+          position={childPrompts.prompts.length > 1 ? `1 of ${childPrompts.prompts.length}` : undefined}
+          onOpen={onOpenThread}
+          onResolvePermission={childPrompts.resolvePermission}
+          onResolveElicitation={childPrompts.resolveElicitation}
+        />
       )}
 
       {editing && (
-        <Suspense fallback={null}>
-          <ScheduleDialog
-            key={`schedule:${editing.id}`}
-            initialText={editing.text}
-            imageCount={editing.imageIds.length}
-            schedule={editing.schedule}
-            onClose={schedule.close}
-            onSave={schedule.save}
-          />
-        </Suspense>
+        <ScheduleDialog
+          key={`schedule:${editing.id}`}
+          initialText={editing.text}
+          imageCount={editing.imageIds.length}
+          schedule={editing.schedule}
+          onClose={schedule.close}
+          onSave={schedule.save}
+        />
       )}
       <ThreadComposer
         key={activeId}

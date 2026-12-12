@@ -1,6 +1,8 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
-import { lazy, Suspense, type RefObject } from "react";
+import { CheckIcon, CopyIcon, Volume2Icon } from "lucide-react";
+import type { RefObject } from "react";
 
+import { ControlFallback } from "~/components/ChunkFallback";
+import { onDemand } from "~/components/onDemand";
 import { useCopy } from "~/lib/clipboard";
 import { useReadAloud } from "~/lib/readAloud";
 import { useReply } from "~/lib/reply";
@@ -10,7 +12,17 @@ import type { Item } from "~/protocol";
 import { ReplyButton } from "./ReplyButton";
 import { RewindButton } from "./RewindButton";
 
-const PlayButton = lazy(() => import("./PlayButton"));
+// It comes with the message rather than being tapped for, so it only holds its
+// place until it is in.
+const PlayButton = onDemand(
+  () => import("./PlayButton").then((m) => m.default),
+  ({ failed, retry }, { className }) => (
+    <ControlFallback failed={failed} retry={retry} what="Play" className={className}>
+      <Volume2Icon className="size-3.5" />
+      play
+    </ControlFallback>
+  ),
+);
 
 function receivedTime(ms?: number): string {
   if (!ms) return "";
@@ -95,15 +107,13 @@ export function MessageMeta({
       )}
       {editable && <RewindButton item={item} className={footerButton} />}
       {canSpeak && (
-        <Suspense fallback={null}>
-          <PlayButton
-            id={item.id}
-            speakRef={speakRef}
-            rawMarkdown={rawMarkdown}
-            readAloud={readAloud}
-            className={footerButton}
-          />
-        </Suspense>
+        <PlayButton
+          id={item.id}
+          speakRef={speakRef}
+          rawMarkdown={rawMarkdown}
+          readAloud={readAloud}
+          className={footerButton}
+        />
       )}
     </div>
   );

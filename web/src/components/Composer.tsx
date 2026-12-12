@@ -1,7 +1,5 @@
-import { PaperclipIcon, SparklesIcon } from "lucide-react";
+import { MicIcon, PaperclipIcon, SparklesIcon } from "lucide-react";
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -16,6 +14,8 @@ import {
 import type { StashEntry } from "~/app/stashStore";
 import { agentCompactAt } from "~/components/agents/compactAt";
 import { ContextMeter } from "~/components/ContextMeter";
+import { ControlFallback } from "~/components/ChunkFallback";
+import { onDemand } from "~/components/onDemand";
 import { Kbd } from "~/components/ui/kbd";
 import { useAgentNav } from "~/lib/agentNav";
 import type { Attachment } from "~/lib/attachments";
@@ -209,7 +209,34 @@ interface ComposerProps {
 
 const NO_HARNESSES: HarnessMeta[] = [];
 
-const DictationControls = lazy(() => import("./composer/DictationControls"));
+/** The toolbar's row with nothing to record with. */
+function NoMic({ controls, meter }: { controls: ReactNode; meter: ReactNode }) {
+  return (
+    <>
+      {controls}
+      <span className="flex-1" />
+      {meter}
+    </>
+  );
+}
+
+// Until the recorder's code arrives the mic only holds its place.
+const DictationControls = onDemand(
+  () => import("./composer/DictationControls").then((m) => m.default),
+  ({ failed, retry }, { controls, meter }) => (
+    <>
+      <NoMic controls={controls} meter={meter} />
+      <ControlFallback
+        failed={failed}
+        retry={retry}
+        what="Mic"
+        className="flex min-h-11 min-w-11 shrink-0 flex-col items-center justify-center text-xs md:min-h-8"
+      >
+        <MicIcon className="size-4" />
+      </ControlFallback>
+    </>
+  ),
+);
 
 /** Whether this browser can record at all. An insecure origin hides
     `mediaDevices`, so a plain-http LAN address answers no here. */
@@ -480,13 +507,7 @@ export function Composer({
     // A phone-width toolbar keeps the model's name over the agent's count.
     <ContextMeter usage={usage} model={model} compactAt={compactAt} bare={fit.compactTrigger} />
   );
-  const noMic = (
-    <>
-      {modelControls}
-      <span className="flex-1" />
-      {meter}
-    </>
-  );
+  const noMic = <NoMic controls={modelControls} meter={meter} />;
 
   useImperativeHandle(
     ref,
@@ -636,20 +657,16 @@ export function Composer({
           )}
 
           {showMic ? (
-            // Until the recorder's code arrives the row is laid out as if
-            // there were no mic.
-            <Suspense fallback={noMic}>
-              <DictationControls
-                thread={dictation?.thread}
-                textareaRef={textareaRef}
-                draftRef={draftRef}
-                changeDraft={changeDraft}
-                placeCaret={placeCaret}
-                disabled={disabled}
-                controls={modelControls}
-                meter={meter}
-              />
-            </Suspense>
+            <DictationControls
+              thread={dictation?.thread}
+              textareaRef={textareaRef}
+              draftRef={draftRef}
+              changeDraft={changeDraft}
+              placeCaret={placeCaret}
+              disabled={disabled}
+              controls={modelControls}
+              meter={meter}
+            />
           ) : (
             noMic
           )}

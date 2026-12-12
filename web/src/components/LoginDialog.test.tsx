@@ -1,74 +1,41 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { render, viewport } from "~/test/harness";
 
-// The terminal's code, held back so a test can say how the fetch goes.
-let settle: { resolve: (m: object) => void; reject: (e: Error) => void };
-const endTerminal = vi.fn();
+import { LoginDialog } from "./LoginDialog";
 
-beforeEach(() => {
-  vi.resetModules();
-  const fetch = new Promise<object>((resolve, reject) => {
-    settle = { resolve, reject };
-  });
-  vi.doMock("~/components/panel/TerminalSurface", () => fetch);
-  endTerminal.mockClear();
-  vi.doMock("~/lib/termSocket", () => ({ endTerminal }));
-});
+const endTerminal = vi.hoisted(() => vi.fn());
+vi.mock("~/lib/termSocket", () => ({ endTerminal }));
+vi.mock("~/components/panel/TerminalSurface", () => ({
+  TerminalSurface: ({ termId, target }: { termId: string; target: { login: string } }) => (
+    <textarea aria-label={`terminal for ${target.login}`} data-term={termId} />
+  ),
+}));
+beforeEach(() => endTerminal.mockClear());
 
-const TerminalSurface = ({ termId, target }: { termId: string; target: { login: string } }) => (
-  <textarea aria-label={`terminal for ${target.login}`} data-term={termId} />
-);
-
-async function open(onClose = () => {}) {
-  const { LoginDialog } = await import("./LoginDialog");
-  return render(<LoginDialog instanceId="zero8" name="zero8" onEnded={() => {}} onClose={onClose} />);
-}
+const open = (onClose = () => {}) =>
+  render(<LoginDialog instanceId="zero8" name="zero8" onEnded={() => {}} onClose={onClose} />);
+const terminal = () => screen.getByLabelText("terminal for zero8");
 
 describe("LoginDialog", () => {
-  it("is on screen before its terminal's code has arrived", async () => {
-    await open();
-    expect(screen.getByRole("dialog", { name: "Sign in to zero8" })).toBeTruthy();
+  it("opens ready to take the code on a desktop, and with the keyboard down on a phone", () => {
+    const desktop = open();
+    expect(document.activeElement).toBe(terminal());
+    desktop.unmount();
 
-    await act(async () => settle.resolve({ TerminalSurface }));
-    // Ready to take the code, though the dialog opened with nothing to type into.
-    expect(document.activeElement).toBe(await screen.findByLabelText("terminal for zero8"));
-  });
-
-  it("leaves the keyboard down on a phone, on the first sign-in and the next", async () => {
     viewport("phone");
-    const first = await open();
-    await act(async () => settle.resolve({ TerminalSurface }));
-    const terminal = await screen.findByLabelText("terminal for zero8");
-    expect(document.activeElement).not.toBe(terminal);
-    first.unmount();
-
-    await open();
+    open();
     expect(document.activeElement).toBe(screen.getByRole("dialog"));
   });
 
-  it("says so, inside the dialog, when the code cannot be fetched", async () => {
-    await open();
-    await act(async () => settle.reject(new Error("Importing a module script failed.")));
-    expect(await screen.findByText(/Couldn't load/)).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Sign in to zero8" })).toBeTruthy();
-  });
-
-  it("ends the sign-in it started when closed", async () => {
-    await open();
-    await act(async () => settle.resolve({ TerminalSurface }));
-    const { term } = (await screen.findByLabelText("terminal for zero8")).dataset;
+  it("ends the sign-in it started when closed", () => {
+    const onClose = vi.fn();
+    open(onClose);
+    const { term } = terminal().dataset;
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(endTerminal.mock.calls).toEqual([[term]]);
-  });
-
-  it("closes before its terminal has arrived", async () => {
-    const onClose = vi.fn();
-    await open(onClose);
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledOnce();
-    expect(endTerminal).not.toHaveBeenCalled();
   });
 });

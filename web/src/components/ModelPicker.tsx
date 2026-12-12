@@ -22,7 +22,7 @@ import { Switch } from "~/components/ui/switch";
 import { pickerInstances, resolveInstance, resolveModel, type PickerInstance } from "~/lib/models";
 import { formatEffort } from "~/lib/efforts";
 import { cn } from "~/lib/utils";
-import { useChunk, useIdlePrefetch } from "~/useChunk";
+import { useChunk, useIdlePrefetch, type LoadState } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
 import type { HarnessMeta, ModelMeta } from "~/protocol";
 
@@ -184,7 +184,7 @@ export function ModelPicker({
   // The list is cmdk, fetched once the page is idle; until it is in, a
   // stand-in search takes the typing.
   useIdlePrefetch(modelList);
-  const { loaded: LoadedList, failed } = useChunk(modelList, open);
+  const { loaded: LoadedList, ...load } = useChunk(modelList, open);
 
   const shown = instances.find((i) => i.id === browsing) ?? selectedInstance;
 
@@ -254,7 +254,7 @@ export function ModelPicker({
   const body = LoadedList ? (
     <LoadedList {...listProps} />
   ) : (
-    <ListStandIn {...listProps} failed={failed} onFocusedChange={setStandInFocused} />
+    <ListStandIn {...listProps} load={load} onFocusedChange={setStandInFocused} />
   );
 
   // Outside the list, where cmdk would claim Enter from its button. A search
@@ -575,10 +575,10 @@ function ListStandIn({
   placeholder,
   onSearchChange,
   searchRef,
-  failed,
+  load,
   onFocusedChange,
 }: Pick<ModelListProps, "search" | "placeholder" | "onSearchChange" | "searchRef"> & {
-  failed: boolean;
+  load: LoadState;
   onFocusedChange: (focused: boolean) => void;
 }) {
   return (
@@ -605,7 +605,7 @@ function ListStandIn({
           className="placeholder:text-muted-foreground flex h-full w-full rounded-md bg-transparent text-sm outline-hidden"
         />
       </div>
-      <ChunkFallback failed={failed} className="flex-1 p-3 text-[12px]" />
+      <ChunkFallback {...load} className="flex-1 p-3 text-[12px]" />
     </div>
   );
 }

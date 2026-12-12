@@ -3,6 +3,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { Markdown } from "./Markdown";
+import { CodeError } from "~/lib/fetchCode";
 import { renderMermaid } from "~/lib/mermaid";
 import { useTheme } from "~/lib/theme";
 import { render, wrap } from "~/test/harness";
@@ -335,6 +336,15 @@ it("debounces streaming text and renders an unfinished fence", async () => {
   await settle();
   expect(renderer).toHaveBeenCalledTimes(1);
   expect(renderer.mock.calls[0][0]).toBe("flowchart LR\nA --> B");
+  expect(screen.getByRole("img")).toBeTruthy();
+});
+
+it("offers another try when the renderer did not load, and draws the diagram once it has", async () => {
+  renderer.mockRejectedValueOnce(new CodeError("/mermaid.js", "offline"));
+  render(<Markdown text={diagram("flowchart LR\nA --> B")} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await settle();
   expect(screen.getByRole("img")).toBeTruthy();
 });
 

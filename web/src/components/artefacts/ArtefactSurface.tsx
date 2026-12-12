@@ -10,8 +10,10 @@ import {
   GlobeIcon,
   Share2Icon,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import { ChunkFallback } from "~/components/ChunkFallback";
+import { onDemand } from "~/components/onDemand";
 import { useArtefactText } from "~/components/artefacts/artefactText";
 import { TypeBadge } from "~/components/artefacts/ArtefactTile";
 import { usePreview } from "~/components/artefacts/usePreview";
@@ -65,7 +67,10 @@ import { useNow } from "~/useNow";
 
 // The browser chrome, its console and its device frames are only wanted once
 // an HTML artefact is on screen.
-const MiniBrowser = lazy(() => import("~/components/artefacts/MiniBrowser"));
+const MiniBrowser = onDemand(
+  () => import("~/components/artefacts/MiniBrowser").then((m) => m.default),
+  (load) => <ChunkFallback {...load} what="the preview" className="h-full p-6 text-sm" />,
+);
 
 /** Preview or source for this kind of file, remembered per kind. */
 function useViewMode(kind: ViewerKind): [ViewMode, (mode: ViewMode) => void] {
@@ -133,15 +138,13 @@ export function ArtefactSurface({ threadId, artefact: a }: { threadId: string; a
       if (preview.error) return <Failure message={preview.error} onRetry={preview.retry} />;
       if (!preview.preview) return <Loading label="Preparing the preview…" />;
       return (
-        <Suspense fallback={<Loading />}>
-          <MiniBrowser
-            key={locationKey}
-            title={a.name}
-            preview={preview.preview}
-            refreshPreview={preview.refresh}
-            onLocationChange={(url) => setLocation({ key: locationKey, url })}
-          />
-        </Suspense>
+        <MiniBrowser
+          key={locationKey}
+          title={a.name}
+          preview={preview.preview}
+          refreshPreview={preview.refresh}
+          onLocationChange={(url) => setLocation({ key: locationKey, url })}
+        />
       );
     }
     if (kind === "image" || (kind === "svg" && mode === "preview")) return <ImageView src={raw} name={a.name} />;

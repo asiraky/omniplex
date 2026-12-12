@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadDeleteThreadDialog } from "./loadDeleteThreadDialog";
+import { DeleteThreadConfirm } from "./DeleteThreadDialog";
 import { Sidebar } from "./Sidebar";
 import { loadThreadHoverCard } from "./sidebar/ThreadHoverCard";
 import { readKeyContext } from "~/app/useKeybindings";
@@ -15,7 +15,7 @@ import { sidebarOrder } from "~/sidebarOrder";
 
 // The dialog loads after the first paint in the app; here it is on hand from
 // the first render, so a test can open it and look straight away.
-beforeAll(() => loadDeleteThreadDialog());
+beforeAll(async () => void (await DeleteThreadConfirm.code.load()));
 
 const thread = (id: string, over: Partial<ThreadMeta> = {}): ThreadMeta =>
   ({

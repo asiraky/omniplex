@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import type { PanelRequest } from "~/components/panel/Panel";
 import type { DiffTurn } from "~/protocol";
@@ -22,12 +22,6 @@ export interface WorkFocus {
  */
 export function usePanel(threadStore: ThreadStore) {
   const [open, setOpen] = useState(false);
-  // The panel is lazy: nothing is fetched until it is first opened, and after
-  // that it stays mounted so closing and reopening it is instant.
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    if (open) setLoaded(true);
-  }, [open]);
   // One click takes the diff panel to the full content width; another brings
   // it back. There is no in-between state on purpose.
   const [expanded, setExpanded] = useState(false);
@@ -130,7 +124,6 @@ export function usePanel(threadStore: ThreadStore) {
 
   return {
     open,
-    loaded,
     expanded,
     request,
     requestRouted,

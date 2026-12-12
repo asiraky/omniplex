@@ -27,6 +27,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
+import { EnteredContext } from "~/components/ui/entered";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import { dragColumnEdge } from "~/lib/columnDrag";
 import { fileIconFor } from "~/lib/fileIcons";
@@ -45,6 +46,7 @@ import {
   type Surface,
 } from "~/lib/panel";
 import { endTerminal } from "~/lib/termSocket";
+import { MIN_WIDTH, storedPanelWidth, WIDTH_KEY } from "~/lib/panelWidth";
 import { fileName } from "~/lib/tree";
 import { cn } from "~/lib/utils";
 import type {
@@ -65,10 +67,6 @@ import { threadTree } from "~/threadTree";
 import { useDocksPanel } from "~/useMediaQuery";
 
 const NO_ARTEFACTS: Artefact[] = [];
-
-const WIDTH_KEY = "omniplex.changesWidth";
-const MIN_WIDTH = 320;
-const DEFAULT_WIDTH = 460;
 
 /** An imperative ask from outside: put this on screen. */
 export interface PanelRequest {
@@ -643,10 +641,7 @@ function PanelBody({
  */
 export function Panel(props: PanelProps) {
   const docked = useDocksPanel();
-  const [width, setWidth] = useState(() => {
-    const stored = Number(localStorage.getItem(WIDTH_KEY));
-    return Number.isFinite(stored) && stored >= MIN_WIDTH ? stored : DEFAULT_WIDTH;
-  });
+  const [width, setWidth] = useState(storedPanelWidth);
 
   // Escape closes the docked panel. The sheet does this for itself.
   useEffect(() => {
@@ -756,7 +751,10 @@ export function Panel(props: PanelProps) {
           className="hover:bg-primary/40 absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none"
         />
       )}
-      <PanelBody {...props} />
+      {/* Docked, it made no entrance for what opens inside it to skip. */}
+      <EnteredContext value={false}>
+        <PanelBody {...props} />
+      </EnteredContext>
     </aside>
   );
 }
