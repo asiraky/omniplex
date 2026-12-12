@@ -317,7 +317,7 @@ export function TerminalSurface({
  */
 function endedMessage(end: TermEnd, reason: string, login: boolean, box: boolean) {
   if (end === "failed" && reason && reason !== GENERIC_FAILURE) {
-    return `${login ? "The sign-in" : "The shell"} could not start: ${reason}.`;
+    return `${login ? "The sign-in" : "The shell"} could not start: ${reason.replace(/\.$/, "")}.`;
   }
   return (login ? LOGIN_ENDED : box ? BOX_ENDED : SHELL_ENDED)[end];
 }

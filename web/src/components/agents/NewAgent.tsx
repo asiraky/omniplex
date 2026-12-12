@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } f
 
 import { IconButton } from "~/components/IconButton";
 import { ModelPicker } from "~/components/ModelPicker";
+import { InstanceAlerts } from "~/components/threadDraft/InstanceAlerts";
 import { ErrorLine, Segmented } from "~/components/tools/parts";
 import { Button } from "~/components/ui/button";
 import {
@@ -20,6 +21,7 @@ import { Textarea } from "~/components/ui/textarea";
 import type { AgentApi } from "~/lib/agentApi";
 import { formatEffort } from "~/lib/efforts";
 import { fmtTokens } from "~/lib/format";
+import { pickerInstances, resolveInstance } from "~/lib/models";
 import { toast } from "~/lib/toast";
 import { cn, errorText } from "~/lib/utils";
 import type { Agent, HarnessMeta, Project, UserConfig } from "~/protocol";
@@ -95,6 +97,7 @@ export function NewAgent({
   const set = (patch: Partial<AgentDraft>) => setD((cur) => ({ ...cur, ...patch }));
   const project = projects.find((p) => p.id === d.projectId);
   const sel = { harness: d.harness, instance: d.instance, model: d.model };
+  const account = resolveInstance(pickerInstances(harnesses), sel.instance, sel.harness);
   const efforts = useMemo(() => modelEfforts(harnesses, sel), [harnesses, sel.harness, sel.instance, sel.model]); // eslint-disable-line react-hooks/exhaustive-deps
   const modes = harnessModes(harnesses, d.harness);
   const mode = modes.find((m) => m.id === d.mode);
@@ -214,6 +217,9 @@ export function NewAgent({
                 }
                 className="h-11 w-full md:h-9"
               />
+              <div className="mt-2 empty:hidden">
+                <InstanceAlerts harnesses={harnesses} instances={[account]} />
+              </div>
               {efforts.length > 0 && (
                 <Segmented
                   label="Effort"

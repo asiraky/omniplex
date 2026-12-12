@@ -44,10 +44,6 @@ export function AssistantDraft({
   attachments,
   onAttachFiles,
   onRemoveAttachment,
-  onRecheck,
-  onLogin,
-  onManageProviders,
-  onAddAccount,
   preset,
   composerRef,
   dictate = false,
@@ -60,10 +56,6 @@ export function AssistantDraft({
   attachments?: Attachment[];
   onAttachFiles?: (files: File[]) => void;
   onRemoveAttachment?: (key: string) => void;
-  onRecheck: () => void;
-  onLogin?: (instanceId: string) => void;
-  onManageProviders?: () => void;
-  onAddAccount?: (harnessId: string | null) => void;
   /** Read on mount only: the app keys the draft per request. */
   preset?: DraftPreset;
   composerRef?: RefObject<ComposerHandle | null>;
@@ -151,15 +143,8 @@ export function AssistantDraft({
         )}
       </div>
 
-      <div className="mx-auto w-full max-w-3xl space-y-2 px-4 md:px-5">
-        <InstanceAlerts
-          harnesses={harnesses}
-          instances={agent.instances}
-          onLogin={onLogin}
-          onRecheck={onRecheck}
-          onManageProviders={onManageProviders}
-          onAddAccount={onAddAccount}
-        />
+      <div className="mx-auto w-full max-w-3xl space-y-2 px-4 pb-1.5 empty:hidden md:px-5">
+        <InstanceAlerts harnesses={harnesses} instances={[agent.instance]} />
         {error && (
           <Alert variant="destructive">
             <AlertDescription className="text-[12px] break-words">{error}</AlertDescription>

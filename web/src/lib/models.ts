@@ -48,6 +48,18 @@ export function pickerInstances(harnesses: HarnessMeta[]): PickerInstance[] {
   return out;
 }
 
+/** Whether signing in is what the account needs, going by the harness's own remedy. */
+export function isSignedOut({ availability }: { availability: Availability }): boolean {
+  return availability.state !== "ready" && !!availability.remedy?.some((r) => r.action === "login");
+}
+
+/** Why an account cannot run, in a word or two for a list, or "" when it can. */
+export function accountTrouble(instance: PickerInstance): string {
+  if (instance.availability.state === "ready") return "";
+  if (!instance.enabled) return "Disabled";
+  return isSignedOut(instance) ? "Signed out" : "Unavailable";
+}
+
 /** The model a harness would pick for itself, and what the picker preselects. */
 export function defaultModel(instance: PickerInstance | undefined): ModelMeta | undefined {
   if (!instance) return undefined;

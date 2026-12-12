@@ -87,7 +87,6 @@ function open(over: Partial<Props> = {}) {
     onListComposerItems: vi.fn(async () => [] as ComposerItem[]),
     onAddProject: vi.fn(),
     onSettings: vi.fn(),
-    onRecheck: vi.fn(),
     ...over,
   };
   render(<ThreadDraft {...props} />);
@@ -111,7 +110,7 @@ function add(label: string) {
 function browse(account: string) {
   fireEvent.click(compareChip()!);
   const picker = within(document.querySelector("[cmdk-root]") as HTMLElement);
-  fireEvent.click(picker.getByRole("button", { name: new RegExp(`${account}$`) }));
+  fireEvent.click(picker.getByRole("button", { name: new RegExp(`${account}(Signed out)?$`) }));
 }
 
 async function send() {
@@ -192,6 +191,23 @@ describe("comparing models from the draft", () => {
       "fix the login · Opus 5 (Claude Code)",
       "fix the login · Opus 5 (Work)",
     ]);
+  });
+
+  it("says when an account added to compare is signed out", async () => {
+    const work = {
+      ...claude.instances![0],
+      id: "claude-work",
+      displayName: "Work",
+      availability: { state: "unavailable", remedy: [{ text: "Sign in", action: "login" }] },
+    };
+    open({ harnesses: [{ ...claude, instances: [...claude.instances!, work] } as HarnessMeta] });
+    await waitFor(() => compareChip());
+    for (const model of ["Opus 5", "Sonnet 5"]) {
+      browse("Work");
+      add(model);
+      await waitFor(() => expect(document.querySelector("[cmdk-list]")).toBeNull());
+    }
+    expect(screen.getAllByText("Work is signed out")).toHaveLength(1);
   });
 
   it("adds a model once, never the draft's own, and stops offering more at three", async () => {

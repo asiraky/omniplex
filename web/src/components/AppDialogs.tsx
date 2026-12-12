@@ -5,14 +5,14 @@ import type { ProviderAuth } from "~/app/useProviderAuth";
 import type { Screens } from "~/app/useScreens";
 import type { Wire } from "~/app/useWire";
 
+import { InstanceAuthDialog } from "./InstanceAuthDialog";
+import { LoginDialog } from "./LoginDialog";
+
 const AccessPanel = lazy(() => import("./Access").then((m) => ({ default: m.AccessPanel })));
 const NewProject = lazy(() => import("./NewProject").then((m) => ({ default: m.NewProject })));
 const SettingsScreen = lazy(() =>
   import("./SettingsScreen").then((m) => ({ default: m.SettingsScreen })),
 );
-// The sign-in dialog carries xterm; it stays out of the first load like the Panel does.
-const LoginDialog = lazy(() => import("./LoginDialog").then((m) => ({ default: m.LoginDialog })));
-const InstanceAuthDialog = lazy(() => import("./AuthFlowDialog"));
 
 /** The dialogs and sheets the app opens over everything else. */
 export function AppDialogs({
@@ -30,7 +30,7 @@ export function AppDialogs({
   const { settings, setSettings, setNewProject } = screens;
   const { authInstance, setAuthInstance, loginInstance, setLoginInstance, recheck } = auth;
   // After a login, in the background: a failure leaves the list as it was.
-  const refresh = () => void recheck()?.catch(() => {});
+  const refresh = () => void recheck().catch(() => {});
   return (
     <>
       {screens.showAccess && access && (
@@ -51,31 +51,27 @@ export function AppDialogs({
       )}
 
       {authInstance && (
-        <Suspense fallback={null}>
-          <InstanceAuthDialog
-            wires={auth.authWires}
-            instanceId={authInstance}
-            instanceName={auth.instanceName(authInstance)}
-            onOpenTerminal={() => {
-              setAuthInstance(null);
-              setLoginInstance(authInstance);
-            }}
-            onClose={() => setAuthInstance(null)}
-          />
-        </Suspense>
+        <InstanceAuthDialog
+          wires={auth.authWires}
+          instanceId={authInstance}
+          instanceName={auth.instanceName(authInstance)}
+          onOpenTerminal={() => {
+            setAuthInstance(null);
+            setLoginInstance(authInstance);
+          }}
+          onClose={() => setAuthInstance(null)}
+        />
       )}
       {loginInstance && (
-        <Suspense fallback={null}>
-          <LoginDialog
-            instanceId={loginInstance}
-            name={auth.instanceName(loginInstance)}
-            onEnded={refresh}
-            onClose={() => {
-              setLoginInstance(null);
-              refresh();
-            }}
-          />
-        </Suspense>
+        <LoginDialog
+          instanceId={loginInstance}
+          name={auth.instanceName(loginInstance)}
+          onEnded={refresh}
+          onClose={() => {
+            setLoginInstance(null);
+            refresh();
+          }}
+        />
       )}
       {screens.newProject && (
         <Suspense fallback={null}>

@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentApi } from "~/lib/agentApi";
+import { AccountActionsContext, type AccountActions } from "~/lib/accountActions";
 import type { Agent, HarnessMeta, Project } from "~/protocol";
 import { render, viewport, wrap } from "~/test/harness";
 
@@ -193,6 +194,33 @@ describe("NewAgent", () => {
     expect(create).toHaveProperty("disabled", true);
     type("System prompt", "# Triage");
     expect(create).toHaveProperty("disabled", false);
+  });
+
+  it("signs a signed-out account in without creating the filled-in agent", () => {
+    const signIn = vi.fn();
+    const availability = { state: "unavailable", reason: "Signed out.", remedy: [{ text: "Sign in", action: "login" }] };
+    const [claude] = harnesses;
+    const props = {
+      projects: [project],
+      harnesses: [{ ...claude, instances: [{ ...claude.instances![0], availability }] }] as HarnessMeta[],
+      userConfig: null,
+      api: mockApi(),
+      sidebarOpen: true,
+      onShowSidebar: vi.fn(),
+      onCancel: vi.fn(),
+      onCreated: vi.fn(),
+    };
+    render(
+      <AccountActionsContext.Provider value={{ signIn, recheck: async () => {} } as unknown as AccountActions}>
+        <NewAgent {...props} />
+      </AccountActionsContext.Provider>,
+    );
+    type("Name", "triage");
+    type("System prompt", "# Triage");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(signIn).toHaveBeenCalledWith("claude");
+    expect(props.api.create).not.toHaveBeenCalled();
   });
 
   it("creates the agent alone with no first message, and hands it back", async () => {

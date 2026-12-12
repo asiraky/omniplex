@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { AccountActionsContext } from "~/lib/accountActions";
 import { preloadLazyLists } from "~/test/lazyLists";
 
 import { ModelPicker } from "./ModelPicker";
@@ -278,6 +279,55 @@ describe("ModelPicker", () => {
     fireEvent.click(screen.getByRole("combobox"));
 
     expect(screen.queryByText("Codex Work")).toBeNull();
+  });
+});
+
+describe("ModelPicker with a signed-out account", () => {
+  const signedOut = {
+    state: "unavailable",
+    reason: "Codex is not signed in.",
+    remedy: [{ text: "Sign in", action: "login" }],
+  };
+  const harnesses = [
+    claude,
+    {
+      ...codex,
+      instances: codex.instances!.map((i) => (i.id === "codex_work" ? { ...i, availability: signedOut } : i)),
+    } as HarnessMeta,
+  ];
+
+  it("marks it among the accounts, and among search results", () => {
+    open({ harnesses });
+    const entry = (name: RegExp) => screen.getByRole("button", { name });
+    expect(entry(/Codex Work/).textContent).toContain("Signed out");
+    expect(entry(/Claude Code/).textContent).not.toContain("Signed out");
+
+    fireEvent.change(screen.getByPlaceholderText(/Search models/), { target: { value: "gpt" } });
+    expect(row("GPT-5.6-Terra")!.textContent).toContain("Signed out");
+    expect(row("GPT-5.6-Sol")!.textContent).not.toContain("Signed out");
+  });
+
+  it("signs in to the account being looked at, closing first", () => {
+    const signIn = vi.fn();
+    render(
+      <AccountActionsContext.Provider
+        value={{ signIn, recheck: async () => {}, manage: () => {}, addAccount: () => {} }}
+      >
+        <ModelPicker
+          harnesses={harnesses}
+          value={{ harness: "claude", instance: "claude", model: "" }}
+          onChange={() => {}}
+        />
+      </AccountActionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("combobox"));
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+
+    fireEvent.click(screen.getByText("Codex Work"));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(signIn).toHaveBeenCalledWith("codex_work");
+    expect(document.querySelector("[cmdk-list]")).toBeNull();
   });
 });
 

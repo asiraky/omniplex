@@ -171,6 +171,13 @@ export function SettingsScreen({
     setProvidersShow(undefined);
     setPicked(s);
   };
+  // Asked for another section while already open, as an account's notice in a
+  // model picker here can.
+  const [shownAt, setShownAt] = useState(at);
+  if (at !== shownAt) {
+    setShownAt(at);
+    if (at) goTo(at);
+  }
   const back = isDesktop ? undefined : () => goTo(null);
 
   const pick = (e: SettingEntry) => {

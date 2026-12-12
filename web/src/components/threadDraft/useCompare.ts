@@ -25,14 +25,19 @@ export function useCompare(
   // switched onto one already added is the same thread, so it drops out.
   const models = enabled ? picked.filter((m) => !sameModel(m, primary)) : NONE;
   const agents = models.map((pick) => compareAgent(sources, pick));
-  const primaryAccount =
-    pickerInstances(sources.harnesses).find((i) => i.id === primary.instance)?.name ?? "";
+  const accounts = pickerInstances(sources.harnesses);
+  const primaryAccount = accounts.find((i) => i.id === primary.instance)?.name ?? "";
   // One set of names for the chips, the titles and the toasts, the draft's own first.
   const [ownLabel, ...extraLabels] = compareLabels([
     { label: primaryLabel, account: primaryAccount },
     ...agents,
   ]);
-  const extras = models.map((pick, i) => ({ pick, agent: agents[i], label: extraLabels[i] }));
+  const extras = models.map((pick, i) => ({
+    pick,
+    agent: agents[i],
+    instance: accounts.find((a) => a.id === pick.instance),
+    label: extraLabels[i],
+  }));
 
   return {
     extras,

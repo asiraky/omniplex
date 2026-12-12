@@ -137,10 +137,6 @@ export function ThreadDraft({
   onListComposerItems,
   onAddProject,
   onSettings,
-  onRecheck,
-  onLogin,
-  onManageProviders,
-  onAddAccount,
   preset,
   composerRef,
   dictate = false,
@@ -184,13 +180,6 @@ export function ThreadDraft({
   ) => Promise<ComposerItem[]>;
   onAddProject: () => void;
   onSettings: (project: Project) => void;
-  onRecheck: () => void;
-  /** Open the harness's own sign-in for one instance; absent when the server cannot run one. */
-  onLogin?: (instanceId: string) => void;
-  /** Open the providers screen, for when signing in is not the fix. */
-  onManageProviders?: () => void;
-  /** Open adding an account: for this harness, or null to ask which. */
-  onAddAccount?: (harnessId: string | null) => void;
   /**
    * Where the draft was asked to open, over what was last used. Read on mount
    * only: the app keys the draft per request.
@@ -388,14 +377,10 @@ export function ThreadDraft({
         </div>
       )}
 
-      <div className="mx-auto w-full max-w-3xl space-y-2 px-4 md:px-5">
+      <div className="mx-auto w-full max-w-3xl space-y-2 px-4 pb-1.5 empty:hidden md:px-5">
         <InstanceAlerts
           harnesses={harnesses}
-          instances={agent.instances}
-          onLogin={onLogin}
-          onRecheck={onRecheck}
-          onManageProviders={onManageProviders}
-          onAddAccount={onAddAccount}
+          instances={[agent.instance, ...compare.extras.map((e) => e.instance)]}
         />
 
         {/* The placeholder that says why send is held is hidden under the

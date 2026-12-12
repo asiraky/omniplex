@@ -2597,6 +2597,47 @@ describe("the setup page", () => {
   });
 });
 
+describe("a draft on a signed-out account", () => {
+  const signedOut = {
+    ...harness,
+    instances: [
+      {
+        ...harness.instances[0],
+        displayName: "zero8",
+        auth: "terminal",
+        availability: {
+          state: "unavailable",
+          reason: "Claude is not signed in.",
+          remedy: [{ text: "Sign in", action: "login" }],
+        },
+      },
+    ],
+  };
+  const signedIn = { ...signedOut, instances: [{ ...signedOut.instances[0], availability: { state: "ready" } }] };
+
+  it("opens the sign-in over the draft, and drops the message once it is done", async () => {
+    command.mockImplementation(async (name: string) =>
+      name === "recheck_harnesses" ? { harnesses: [signedIn] } : {},
+    );
+    render(<App />);
+    await act(async () => {
+      events.onProjects([project]);
+      events.onHarnesses([signedOut]);
+      events.onThreads([]);
+    });
+    // Shift-click: straight to a draft, past the "New thread in…" step.
+    fireEvent.click(screen.getAllByRole("button", { name: /New thread/ })[0], { shiftKey: true });
+    const message = await screen.findByText("zero8 is signed out");
+
+    fireEvent.click(within(message.parentElement!).getByRole("button", { name: "Sign in" }));
+    const dialog = screen.getByRole("dialog", { name: "Sign in to zero8" });
+    expect(screen.getByText("zero8 is signed out")).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByText("zero8 is signed out")).toBeNull());
+  });
+});
+
 describe("a card the agent raised", () => {
   const card = {
     requestId: "c1",
