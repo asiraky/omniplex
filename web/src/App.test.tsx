@@ -2629,7 +2629,7 @@ describe("a draft on a signed-out account", () => {
     const message = await screen.findByText("zero8 is signed out");
 
     fireEvent.click(within(message.parentElement!).getByRole("button", { name: "Sign in" }));
-    const dialog = screen.getByRole("dialog", { name: "Sign in to zero8" });
+    const dialog = await screen.findByRole("dialog", { name: "Sign in to zero8" });
     expect(screen.getByText("zero8 is signed out")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));

@@ -78,6 +78,8 @@ export default defineConfig({
     outDir: "../cmd/omniplex/webdist",
     emptyOutDir: true,
     modulePreload: {
+      // index.html preloads nothing: the first load is one file.
+      polyfill: false,
       // Vite lists what a module needs but not the module itself, which
       // fetchCode has to download too. The page's own list stays as it is.
       resolveDependencies: (file, deps, { hostType }) =>

@@ -3,8 +3,6 @@ import type { ProviderAuth } from "~/app/useProviderAuth";
 import type { Screens } from "~/app/useScreens";
 import type { Wire } from "~/app/useWire";
 
-import { InstanceAuthDialog } from "./InstanceAuthDialog";
-import { LoginDialog } from "./LoginDialog";
 import { onDemand } from "./onDemand";
 
 const AccessPanel = onDemand(() => import("./Access").then((m) => m.AccessPanel), {
@@ -15,6 +13,16 @@ const AccessPanel = onDemand(() => import("./Access").then((m) => m.AccessPanel)
 const NewProject = onDemand(() => import("./NewProject").then((m) => m.NewProject), {
   shape: "task",
   title: "New project",
+});
+const InstanceAuthDialog = onDemand(() => import("./InstanceAuthDialog").then((m) => m.InstanceAuthDialog), {
+  shape: "task",
+  title: "Sign in",
+  className: "md:max-w-md",
+});
+const LoginDialog = onDemand(() => import("./LoginDialog").then((m) => m.LoginDialog), {
+  shape: "dialog",
+  title: "Sign in",
+  className: "h-[80dvh] max-h-[80dvh] w-[calc(100vw-1rem)] max-w-3xl sm:w-full",
 });
 const SettingsScreen = onDemand(() => import("./SettingsScreen").then((m) => m.SettingsScreen), {
   shape: "task",
