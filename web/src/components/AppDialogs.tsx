@@ -7,7 +7,7 @@ import { onDemand } from "./onDemand";
 
 const AccessPanel = onDemand(() => import("./Access").then((m) => m.AccessPanel), {
   shape: "sheet",
-  title: "Access",
+  title: "Reaching this server",
   className: "md:max-w-md",
 });
 const NewProject = onDemand(() => import("./NewProject").then((m) => m.NewProject), {
