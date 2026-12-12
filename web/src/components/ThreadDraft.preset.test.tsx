@@ -65,7 +65,6 @@ function open(over: Partial<Props> = {}) {
     onListComposerItems: vi.fn(async () => [] as ComposerItem[]),
     onAddProject: vi.fn(),
     onSettings: vi.fn(),
-    onRecheck: vi.fn(),
     ...over,
   };
   const view = render(<ThreadDraft {...base} />);

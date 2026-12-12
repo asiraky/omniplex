@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 
+import { AccountNotice } from "~/components/AccountNotice";
 import { ChunkFallback } from "~/components/ChunkFallback";
 import type { ModelListProps } from "~/components/ModelList";
 import { modelList } from "~/components/lazyLists";
@@ -256,6 +257,14 @@ export function ModelPicker({
     <ListStandIn {...listProps} failed={failed} onFocusedChange={setStandInFocused} />
   );
 
+  // Outside the list, where cmdk would claim Enter from its button. A search
+  // spans every account, so there it is the rows that say who is signed out.
+  const trouble = shown && shown.availability.state !== "ready" && !search.trim() && (
+    <div className="border-t p-2">
+      <AccountNotice instance={shown} onLeave={() => setOpen(false)} />
+    </div>
+  );
+
   const footer = (showEffort || showFast || contextLabel) && (
     <PickerFooter
       effortRef={effortRef}
@@ -313,6 +322,7 @@ export function ModelPicker({
             <SheetTitle>Model</SheetTitle>
           </SheetHeader>
           {body}
+          {trouble}
           {footer}
         </SheetContent>
       </Sheet>
@@ -328,6 +338,7 @@ export function ModelPicker({
         className="w-[min(34rem,calc(100vw-2rem))] p-0"
       >
         {body}
+        {trouble}
         {footer}
       </PopoverContent>
     </Popover>

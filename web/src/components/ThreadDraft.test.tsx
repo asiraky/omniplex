@@ -6,9 +6,13 @@ import { preloadLazyLists } from "~/test/lazyLists";
 
 import { createDraftStore } from "~/app/draftStore";
 import { NEW_THREAD } from "~/app/threadKeys";
+import { AccountActionsContext, type AccountActions } from "~/lib/accountActions";
 import { render, wrap } from "~/test/harness";
 import { ThreadDraft, type NewThreadInput } from "./ThreadDraft";
-import type { ComposerItem, HarnessMeta, Project, Workspace } from "~/protocol";
+import type { ComposerItem, HarnessMeta, Project, UserConfig, Workspace } from "~/protocol";
+
+const toast = vi.hoisted(() => ({ error: vi.fn() }));
+vi.mock("~/lib/toast", () => ({ toast }));
 
 const project = {
   id: "p1",
@@ -30,8 +34,8 @@ const harness = {
 
 type Props = React.ComponentProps<typeof ThreadDraft>;
 
-function open(over: Partial<Props> & { onCreate?: Props["onStart"] } = {}) {
-  const { onCreate, ...rest } = over;
+function open(over: Partial<Props> & { onCreate?: Props["onStart"]; accounts?: Partial<AccountActions> } = {}) {
+  const { onCreate, accounts, ...rest } = over;
   // The draft text lives in a store, as it does in the app. It starts with a
   // message typed so Send is live as soon as nothing else holds it back.
   const drafts = createDraftStore();
@@ -49,12 +53,17 @@ function open(over: Partial<Props> & { onCreate?: Props["onStart"] } = {}) {
     onListComposerItems: vi.fn(async () => [] as ComposerItem[]),
     onAddProject: vi.fn(),
     onSettings: vi.fn(),
-    onRecheck: vi.fn(),
     ...rest,
   };
-  const view = render(<ThreadDraft {...base} />);
+  const actions = { signIn: vi.fn(), recheck: vi.fn(async () => {}), manage: vi.fn(), addAccount: vi.fn(), ...accounts };
+  const draft = (props: Props) => (
+    <AccountActionsContext.Provider value={actions}>
+      <ThreadDraft {...props} />
+    </AccountActionsContext.Provider>
+  );
+  const view = render(draft(base));
   return {
-    rerender: (next: Partial<Props>) => view.rerender(wrap(<ThreadDraft {...base} {...next} />)),
+    rerender: (next: Partial<Props>) => view.rerender(wrap(draft({ ...base, ...next }))),
   };
 }
 
@@ -755,42 +764,64 @@ describe("the remembered project", () => {
   });
 });
 
-describe("a signed-out harness", () => {
+describe("an account that cannot run", () => {
   const signedOut = {
-    ...harness,
-    availability: {
-      state: "unavailable",
-      reason: "Claude is not signed in.",
-      remedy: [{ text: "Sign in", command: "claude auth login", action: "login" }],
-    },
-    instances: [
-      {
-        id: "claude",
-        driver: "claude",
-        displayName: "Claude Code",
-        enabled: true,
-        availability: {
-          state: "unavailable",
-          reason: "Claude is not signed in.",
-          remedy: [{ text: "Sign in", command: "claude auth login", action: "login" }],
-        },
-        models: [],
-      },
-    ],
-  } as unknown as HarnessMeta;
+    state: "unavailable",
+    reason: "Claude is not signed in.",
+    remedy: [{ text: "Sign in", command: "claude auth login", action: "login" }],
+  };
+  const account = (id: string, availability: object = { state: "ready" }) => ({
+    id,
+    driver: "claude",
+    displayName: id,
+    enabled: true,
+    availability,
+    models: [],
+  });
+  const harnessOf = (...instances: object[]) => ({ ...harness, instances }) as unknown as HarnessMeta;
+  const defaultsTo = (id: string) => ({ defaultInstance: id }) as unknown as UserConfig;
 
-  it("offers the harness's own sign-in", async () => {
-    const onLogin = vi.fn();
-    open({ harnesses: [signedOut], onLogin });
-    expect(screen.getByText("Claude is not signed in.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
-    expect(onLogin).toHaveBeenCalledWith("claude");
+  it("says nothing about an account that was not picked", () => {
+    open({ harnesses: [harnessOf(account("work"), account("zero8", signedOut))], userConfig: defaultsTo("work") });
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("does not offer a sign-in the server cannot run", () => {
-    open({ harnesses: [signedOut] });
-    expect(screen.queryByRole("button", { name: /sign in/i })).toBeNull();
-    expect(screen.getByRole("button", { name: /check again/i })).toBeTruthy();
+  it("names only the picked account, and opens its sign-in", () => {
+    const signIn = vi.fn();
+    open({
+      harnesses: [harnessOf(account("work", signedOut), account("zero8", signedOut))],
+      userConfig: defaultsTo("zero8"),
+      accounts: { signIn },
+    });
+    expect(screen.getAllByRole("status").map((s) => s.textContent)).toEqual([
+      expect.stringContaining("zero8 is signed out"),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledWith("zero8");
+  });
+
+  it("sends the user to Providers when signing in is not the fix", () => {
+    const manage = vi.fn();
+    const missing = { state: "unavailable", reason: "Claude Code is not installed." };
+    open({ harnesses: [harnessOf(account("work", missing))], accounts: { manage } });
+    expect(screen.getByRole("status").textContent).toContain("work: Claude Code is not installed.");
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Providers…" }));
+    expect(manage).toHaveBeenCalled();
+  });
+
+  it("checks again once at a time, and can be asked again after a failure", async () => {
+    let fail!: (e: Error) => void;
+    const recheck = vi.fn(() => new Promise<void>((_, reject) => (fail = reject)));
+    open({ harnesses: [harnessOf(account("zero8", signedOut))], accounts: { recheck } });
+    const again = screen.getByRole("button", { name: "Check again" }) as HTMLButtonElement;
+
+    fireEvent.click(again);
+    expect(again.disabled).toBe(true);
+    await act(async () => fail(new Error("offline")));
+
+    expect(again.disabled).toBe(false);
+    expect(toast.error).toHaveBeenCalled();
   });
 });
 
@@ -809,22 +840,22 @@ describe("no accounts yet", () => {
     }) as unknown as HarnessMeta;
 
   it("offers adding the one agent's first account", () => {
-    const onAddAccount = vi.fn();
-    open({ harnesses: [empty("claude", "Claude Code")], onAddAccount });
+    const addAccount = vi.fn();
+    open({ harnesses: [empty("claude", "Claude Code")], accounts: { addAccount } });
     expect(screen.getByText("No Claude Code account yet.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    expect(onAddAccount).toHaveBeenCalledWith("claude");
+    expect(addAccount).toHaveBeenCalledWith("claude");
   });
 
   it("asks which agent when several have no account", () => {
-    const onAddAccount = vi.fn();
-    open({ harnesses: [empty("claude", "Claude Code"), empty("codex", "Codex")], onAddAccount });
+    const addAccount = vi.fn();
+    open({ harnesses: [empty("claude", "Claude Code"), empty("codex", "Codex")], accounts: { addAccount } });
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    expect(onAddAccount).toHaveBeenCalledWith(null);
+    expect(addAccount).toHaveBeenCalledWith(null);
   });
 
   it("says nothing about agents without accounts while another has one", () => {
-    open({ harnesses: [harness, empty("codex", "Codex")], onAddAccount: vi.fn() });
+    open({ harnesses: [harness, empty("codex", "Codex")] });
     expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
   });
 });

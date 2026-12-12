@@ -19,7 +19,7 @@ import {
   CommandItem,
   CommandList,
 } from "~/components/ui/command";
-import { isLegacy, type PickerInstance } from "~/lib/models";
+import { accountTrouble, isLegacy, type PickerInstance } from "~/lib/models";
 import { rankModels, type ModelRow } from "~/lib/modelSearch";
 import { PROVIDER_LOGOS } from "~/lib/providerLogos";
 import { cn } from "~/lib/utils";
@@ -140,7 +140,7 @@ export function ModelList({
 /**
  * The rail of accounts. Instances, not products: a built-in Codex and a second
  * Codex account are two entries routing to their own model lists, and an
- * unavailable one still shows — dimmed, with the harness's own reason — since
+ * unavailable one still shows — marked, with the harness's own reason — since
  * a silently missing account reads as a bug.
  */
 function InstanceRail({
@@ -161,7 +161,7 @@ function InstanceRail({
   return (
     <div className="flex shrink-0 gap-1 overflow-x-auto border-b p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0">
       {instances.map((instance) => {
-        const ready = instance.availability?.state === "ready";
+        const trouble = accountTrouble(instance);
         return (
           <button
             key={instance.id}
@@ -169,9 +169,9 @@ function InstanceRail({
             onClick={() => onBrowse(instance.id)}
             aria-pressed={browsing === instance.id}
             title={
-              ready
-                ? instance.name
-                : `${instance.name} — ${instance.availability?.reason ?? "Unavailable"}`
+              trouble
+                ? `${instance.name} — ${instance.availability.reason ?? trouble}`
+                : instance.name
             }
             style={
               instance.accent
@@ -181,11 +181,15 @@ function InstanceRail({
             className={cn(
               "focus-visible:ring-ring flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] transition-colors outline-none focus-visible:ring-2 sm:min-h-9 sm:w-full",
               browsing === instance.id ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
-              !ready && "opacity-50",
             )}
           >
             <InstanceMark instance={instance} initials={duplicated.has(instance.driver)} />
-            <span className="truncate">{instance.name}</span>
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span className={cn("truncate", trouble && "text-muted-foreground")}>{instance.name}</span>
+              {trouble && (
+                <span className="text-attention-foreground text-[11px]">{trouble}</span>
+              )}
+            </span>
             {selected === instance.id && (
               <CheckIcon className="text-muted-foreground ml-auto size-3.5 shrink-0" />
             )}
@@ -324,6 +328,7 @@ function ModelRowItem({
   showInstance?: boolean;
   onChoose: (instance: PickerInstance, model: ModelMeta) => void;
 }) {
+  const trouble = showInstance ? accountTrouble(instance) : "";
   return (
     <CommandItem
       value={`${instance.id}:${model.id}`}
@@ -349,6 +354,7 @@ function ModelRowItem({
           <span className="text-muted-foreground/80 mt-0.5 flex items-center gap-1 text-[11px]">
             <ProviderLogo provider={instance.driver} className="size-3" />
             {instance.name}
+            {trouble && <span className="text-attention-foreground">· {trouble}</span>}
           </span>
         )}
       </span>

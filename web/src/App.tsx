@@ -54,6 +54,7 @@ import type { Command } from "./lib/agentApi";
 import { AgentNavContext, type AgentFocus, type AgentNav, type AgentTab } from "./lib/agentNav";
 import { useCopy } from "./lib/clipboard";
 import { navigate } from "./lib/history";
+import { AccountActionsContext, type AccountActions } from "./lib/accountActions";
 import { OpenSettingsContext } from "./lib/openSettings";
 import { isElectronApp } from "./lib/keybindings";
 import { loadLastProject } from "./lib/lastProject";
@@ -390,9 +391,6 @@ export function App() {
     startAssistant(isPrivate);
   };
   const toggleSidebar = () => nav.setSidebarOpen((open) => !open);
-  // Setup and the new-thread draft both send a driver with no account here;
-  // null lets Providers ask which driver.
-  const addAccount = (harnessId: string | null) => screens.setSettings({ at: { kind: "providers", addFor: harnessId } });
   // Settings and the new-project dialog live in the main view's dialogs, so
   // a full-page screen steps aside for them.
   const openSettings = () => {
@@ -408,6 +406,17 @@ export function App() {
       setSettings({ at });
     },
     [uncover, setSettings],
+  );
+  // Opened over whatever is on screen rather than clearing it: the New agent
+  // form is somewhere an account can turn out to be signed out too.
+  const accountActions = useMemo<AccountActions>(
+    () => ({
+      signIn: auth.openInstanceAuth,
+      recheck: auth.recheck,
+      manage: () => setSettings({ at: { kind: "providers" } }),
+      addAccount: (harnessId) => setSettings({ at: { kind: "providers", addFor: harnessId } }),
+    }),
+    [auth.openInstanceAuth, auth.recheck, setSettings],
   );
   const copyTranscript = () => void copy.copyAll();
   // The open thread's find bar: the header's phone menu, the palette and
@@ -535,7 +544,7 @@ export function App() {
         <SetupScreen
           harnesses={harnesses}
           auth={auth}
-          onAddAccount={addAccount}
+          onAddAccount={accountActions.addAccount}
           onContinue={screens.leaveSetup}
         />
         <AppDialogs
@@ -597,6 +606,7 @@ export function App() {
     <ThreadStoreContext.Provider value={threadStore}>
       <AgentNavContext.Provider value={agentNav}>
         <OpenSettingsContext.Provider value={openSettingsAt}>
+        <AccountActionsContext.Provider value={accountActions}>
         <div className="flex h-full overflow-hidden">
           <Sidebar
             threads={threads}
@@ -724,10 +734,6 @@ export function App() {
                   attachments={store.attachments[NEW_THREAD] ?? []}
                   onAttachFiles={store.attachToDraft}
                   onRemoveAttachment={(key) => store.removeAttachment(NEW_THREAD, key)}
-                  onRecheck={auth.recheck}
-                  onLogin={auth.openInstanceAuth}
-                  onManageProviders={() => screens.setSettings({ at: { kind: "providers" } })}
-                  onAddAccount={addAccount}
                   dictate={wire.hasElevenLabsKey}
                 />
               </Suspense>
@@ -754,10 +760,6 @@ export function App() {
                 onListComposerItems={projectActions.listDraftComposerItems}
                 onAddProject={() => screens.setNewProject(true)}
                 onSettings={(p) => screens.setSettings({ at: { kind: "project", id: p.id } })}
-                onRecheck={auth.recheck}
-                onLogin={auth.openInstanceAuth}
-                onManageProviders={() => screens.setSettings({ at: { kind: "providers" } })}
-                onAddAccount={addAccount}
                 dictate={wire.hasElevenLabsKey}
               />
             ) : (
@@ -879,6 +881,7 @@ export function App() {
           />
           {overlays}
         </div>
+        </AccountActionsContext.Provider>
         </OpenSettingsContext.Provider>
       </AgentNavContext.Provider>
     </ThreadStoreContext.Provider>
