@@ -2570,6 +2570,9 @@ describe("the setup page", () => {
   });
 
   it("opens adding an account for a harness that has none", async () => {
+    // Settings loads on demand, and its first load can outlast findByText's
+    // one second on a busy machine.
+    await import("./components/SettingsScreen");
     const noAccount = {
       ...setupReport,
       checks: [
