@@ -45,6 +45,10 @@ signing in or out from a terminal on the box changes nothing in Omniplex.
 Omniplex refuses an account whose home is the machine's own `~/.claude`,
 `~/.codex` or `~/.pi/agent`.
 
+The CLI's own updater is the exception. Codex's standalone install and Claude
+Code's npm-local one live inside a config home and are recognised only there, so
+`Update` in those two adapters points the overlay at the home the binary is in.
+
 A thread's process also gets the home of every other harness's primary
 account, so an agent that runs `codex exec` from a Claude thread, or `claude -p`
 from a Codex one, uses the login made in Omniplex rather than the machine's

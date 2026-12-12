@@ -39,6 +39,8 @@ type Executable interface {
 type Updater interface {
 	// Update runs the harness's own updater under an instance's environment
 	// overlay (nil means ambient) and reports the version before and after.
+	// A CLI that is installed inside a config home is updated in that home,
+	// not the one the overlay names: every account runs the same install.
 	// It must leave running sessions alone: a process already started keeps
 	// the binary it started with. An updater that fails returns an error
 	// that says why in terms a person can act on.
