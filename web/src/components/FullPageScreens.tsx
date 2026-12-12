@@ -30,7 +30,9 @@ const SetupPage = onDemand(
   () => import("./Setup").then((m) => m.SetupPage),
   (load) => <ChunkFallback {...load} className="h-dvh p-6 text-sm" />,
 );
-const ThemePreview = onDemand(
+
+/** The theme sample page at #themes. */
+export const ThemePreviewScreen = onDemand(
   () => import("./ThemePreview").then((m) => m.ThemePreview),
   (load) => <ChunkFallback {...load} className="h-dvh p-6 text-sm" />,
 );
@@ -106,13 +108,6 @@ export function ToolsScreen({
   );
   return (
     <ToolsPage wires={wires} scope={scope} projects={projects} tab={tab} onClose={onClose} />
-  );
-}
-
-/** The theme sample page at #themes. */
-export function ThemePreviewScreen() {
-  return (
-    <ThemePreview />
   );
 }
 

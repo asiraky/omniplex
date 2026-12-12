@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 
 import { render } from "~/test/harness";
 
-import { queuedCard } from "./loadQueuedCard";
+import { queuedCard } from "./queuedCard";
 import { QueuedPrompts } from "./QueuedPrompts";
 
 // Its own file: the lazy card settles once per module, and this is about the

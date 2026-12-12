@@ -19,7 +19,7 @@ import type {
   UserConfig,
   Workspace,
 } from "~/protocol";
-import { preloadQueuedCard } from "./transcript/loadQueuedCard";
+import { preloadQueuedCard } from "./transcript/queuedCard";
 import { SentPrompts } from "./transcript/SentPrompts";
 import { AgentTools } from "./threadDraft/AgentTools";
 import { CompareChips } from "./threadDraft/CompareChips";

@@ -21,6 +21,7 @@ import { useAgentNav } from "~/lib/agentNav";
 import type { Attachment } from "~/lib/attachments";
 import type { ArtefactRef } from "~/lib/artefacts";
 import type { PickerFocus } from "~/components/ModelPicker";
+import { remedy } from "~/lib/codeRemedy";
 import { isComposing } from "~/lib/ime";
 import { recentPrompts, stepHistory, type HistoryPosition } from "~/lib/promptHistory";
 import type { ThreadMention } from "~/lib/threadMentions";
@@ -209,16 +210,25 @@ interface ComposerProps {
 
 const NO_HARNESSES: HarnessMeta[] = [];
 
+/** The toolbar's row with nothing to record with. */
+function NoMic({ controls, meter }: { controls: ReactNode; meter: ReactNode }) {
+  return (
+    <>
+      {controls}
+      <span className="flex-1" />
+      {meter}
+    </>
+  );
+}
+
 // Until the recorder's code arrives the row is laid out as if there were no mic.
 const DictationControls = onDemand(
   () => import("./composer/DictationControls").then((m) => m.default),
   ({ failed, retry }, { controls, meter }) => (
     <>
-      {controls}
-      <span className="flex-1" />
-      {meter}
+      <NoMic controls={controls} meter={meter} />
       {failed && (
-        <IconButton label={`Couldn't load dictation. ${failed === "offline" ? "Try again" : "Reload"}`} onClick={retry}>
+        <IconButton label={`Couldn't load dictation. ${remedy[failed].action}`} onClick={retry}>
           <MicIcon className="text-destructive" />
         </IconButton>
       )}
@@ -495,13 +505,7 @@ export function Composer({
     // A phone-width toolbar keeps the model's name over the agent's count.
     <ContextMeter usage={usage} model={model} compactAt={compactAt} bare={fit.compactTrigger} />
   );
-  const noMic = (
-    <>
-      {modelControls}
-      <span className="flex-1" />
-      {meter}
-    </>
-  );
+  const noMic = <NoMic controls={modelControls} meter={meter} />;
 
   useImperativeHandle(
     ref,

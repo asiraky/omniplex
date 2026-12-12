@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { recover } from "~/lib/codeRemedy";
 import { CodeError, type CodeFailure } from "~/lib/fetchCode";
 import { codePreClass } from "~/lib/markdownPrefs";
 import { ThemeContext } from "~/lib/theme";
@@ -86,11 +87,11 @@ export function MermaidDiagram({
   } | null>(null);
 
   const [attempt, setAttempt] = useState(0);
-  const retry = () => {
-    if (result?.failed === "gone") return location.reload();
-    setResult(null);
-    setAttempt(attempt + 1);
-  };
+  const retry = () =>
+    recover(result?.failed, () => {
+      setResult(null);
+      setAttempt(attempt + 1);
+    });
 
   useEffect(() => {
     let cancelled = false;

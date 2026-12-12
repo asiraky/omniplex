@@ -38,4 +38,17 @@ describe("chunk", () => {
     }
     expect(failures).toEqual(["offline", "gone", "gone", undefined]);
   });
+
+  it("tells everyone waiting when it arrives, whoever fetched it, and not when it fails", async () => {
+    const c = chunk(vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce("code"));
+    const heard = vi.fn(() => c.get());
+    const left = vi.fn();
+    c.subscribe(heard);
+    c.subscribe(left)();
+    await c.load();
+    expect(heard).not.toHaveBeenCalled();
+    await c.load();
+    expect(heard).toHaveReturnedWith("code");
+    expect(left).not.toHaveBeenCalled();
+  });
 });

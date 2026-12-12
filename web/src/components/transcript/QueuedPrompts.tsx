@@ -8,7 +8,7 @@ import { ChunkFallback } from "~/components/ChunkFallback";
 import { Button } from "~/components/ui/button";
 import { useChunk } from "~/useChunk";
 
-import { queuedCard } from "./loadQueuedCard";
+import { queuedCard } from "./queuedCard";
 
 const NO_SENDS: readonly LocalSend[] = [];
 

@@ -36,6 +36,7 @@ import type { ThreadFindControls } from "~/lib/threadFind";
 import { mentionCandidates, OpenThreadContext } from "~/lib/threadMentions";
 import { threadTitle } from "~/lib/threadTitle";
 import { toast } from "~/lib/toast";
+import { whenLoaded } from "~/lib/whenLoaded";
 import { useLatchedViewedSeq } from "~/lib/useLatchedViewedSeq";
 import { cn } from "~/lib/utils";
 import { threadRollup, type WorkNode, type WorkRollup } from "~/lib/work";
@@ -353,24 +354,11 @@ export function ThreadView({
       closeWorkSheet();
       const { open, expanded } = panelNow.current;
       if (open && (expanded || !window.matchMedia(DOCKS_PANEL).matches)) closePanel();
-      const id = "show-in-chat";
-      const show = async () => {
-        if (!showInChatCode.get()) toast.info("Finding it in chat…", { id, duration: Infinity });
-        const code = await showInChatCode.load();
-        if (code) {
-          toast.dismiss(id);
-          return code.showInChat(activeId, threadStore.get(), node);
-        }
-        const offline = showInChatCode.failure() === "offline";
-        toast.error("Couldn't show it in chat", {
-          id,
-          description: offline ? "Check your connection." : "Omniplex may have been updated.",
-          action: offline
-            ? { label: "Try again", onClick: () => void show() }
-            : { label: "Reload", onClick: () => location.reload() },
-        });
-      };
-      void show();
+      void whenLoaded(
+        showInChatCode,
+        { id: "show-in-chat", waiting: "Finding it in chat…", failed: "Couldn't show it in chat" },
+        (code) => code.showInChat(activeId, threadStore.get(), node),
+      );
     },
     [activeId, closeWorkSheet, closePanel, panelNow, threadStore],
   );

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { Chunk } from "~/lib/chunk";
+import { recover } from "~/lib/codeRemedy";
 import type { CodeFailure } from "~/lib/fetchCode";
 
 /**
@@ -25,17 +26,17 @@ export function useIdlePrefetch(...chunks: Chunk<unknown>[]) {
 /**
  * A chunk's value while `active`, fetching it if it is not in yet. `loaded`
  * is there on the first render once the code has arrived, so a prefetched
- * chunk never shows its placeholder. A failure is forgotten, and the fetch
+ * chunk never shows its placeholder, and wherever else it is waited for, one
+ * successful fetch does for all. A failure is forgotten, and the fetch
  * tried again, each time `active` turns on and when the browser comes back
  * online. `retry` is for the user to do the same, or to reload the page when
  * only that can help.
  */
 export function useChunk<T>(chunk: Chunk<T>, active = true) {
-  const loaded = chunk.get();
+  const loaded = useSyncExternalStore(chunk.subscribe, chunk.get);
   const [seenActive, setSeenActive] = useState(active);
   const [failed, setFailed] = useState<CodeFailure>();
   const [attempt, setAttempt] = useState(0);
-  const [, setArrived] = useState(false);
   if (seenActive !== active) {
     setSeenActive(active);
     if (active) setFailed(undefined);
@@ -44,19 +45,20 @@ export function useChunk<T>(chunk: Chunk<T>, active = true) {
     if (!active || loaded) return;
     let live = true;
     void chunk.load().then((c) => {
-      if (!live) return;
-      if (c) setArrived(true);
-      else setFailed(chunk.failure() ?? "offline");
+      if (live && !c) setFailed(chunk.failure() ?? "offline");
     });
     return () => {
       live = false;
     };
   }, [active, loaded, chunk, attempt]);
-  const retry = useCallback(() => {
-    if (failed === "gone") return location.reload();
-    setFailed(undefined);
-    setAttempt((n) => n + 1);
-  }, [failed]);
+  const retry = useCallback(
+    () =>
+      recover(failed, () => {
+        setFailed(undefined);
+        setAttempt((n) => n + 1);
+      }),
+    [failed],
+  );
   useEffect(() => {
     if (failed !== "offline") return;
     window.addEventListener("online", retry);

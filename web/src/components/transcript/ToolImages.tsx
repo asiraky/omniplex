@@ -7,8 +7,9 @@ import { cn } from "~/lib/utils";
 
 // Opens on a tap, never on first paint, so it stays out of the initial bundle.
 const ImageViewer = onDemand(() => import("~/components/ImageViewer").then((m) => m.ImageViewer), {
-  shape: "dialog",
+  shape: "task",
   title: "Image",
+  className: "md:h-dvh md:max-w-none md:rounded-none",
 });
 
 // The box a thumbnail fits in. Small enough that a run of screenshots is one

@@ -7,6 +7,8 @@ export interface Chunk<T> {
   load(): Promise<T | undefined>;
   /** Why the last import failed, until another is under way. */
   failure(): CodeFailure | undefined;
+  /** Calls back when it arrives, whoever asked for it. Returns an unsubscribe. */
+  subscribe(listener: () => void): () => void;
 }
 
 /**
@@ -17,13 +19,22 @@ export function chunk<T>(importer: () => Promise<T>): Chunk<T> {
   let value: T | undefined;
   let loading: Promise<T | undefined> | undefined;
   let failure: CodeFailure | undefined;
+  const listeners = new Set<() => void>();
   return {
     get: () => value,
     failure: () => failure,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     load: () => {
       failure = undefined;
       return (loading ??= importer().then(
-        (v) => (value = v),
+        (v) => {
+          value = v;
+          for (const listener of listeners) listener();
+          return v;
+        },
         (e) => {
           loading = undefined;
           // Code that arrived and would not run is no better for asking again.

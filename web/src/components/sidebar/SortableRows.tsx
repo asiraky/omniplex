@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 
+import { chunk } from "~/lib/chunk";
+import { whenLoaded } from "~/lib/whenLoaded";
 import { dropPosition, type Orderable } from "~/threadOrder";
 import { useLatest } from "~/useLatest";
 
@@ -27,20 +29,10 @@ export interface RowDrag {
 
 // The pointer half of a drag, fetched once a sortable list is on screen
 // rather than with the first paint. Until it lands a press on a row is only
-// a click, which is all it would have been a second earlier anyway.
-let session: typeof import("./dragSession") | undefined;
-let loading: Promise<void> | undefined;
-function loadSession() {
-  loading ??= import("./dragSession").then(
-    (m) => {
-      session = m;
-    },
-    () => {
-      // Offline, most likely: the next list to mount tries again.
-      loading = undefined;
-    },
-  );
-}
+// a click, which is all it would have been a second earlier anyway. The
+// reorder handle does nothing else, so a press on that says what it waits for.
+const dragSession = chunk(() => import("./dragSession"));
+const REORDERING = { id: "reorder", waiting: "Getting reordering ready…", failed: "Couldn't load reordering" };
 
 /**
  * One run of rows the user can put in their own order: Pinned, a project's
@@ -71,7 +63,7 @@ export function SortableRows<T extends Orderable>({
   // sheet closing, the breakpoint swapping the sidebar's shape.
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => {
-    loadSession();
+    void dragSession.load();
     return () => stop.current?.();
   }, []);
 
@@ -94,8 +86,14 @@ export function SortableRows<T extends Orderable>({
 
     const start = (e: ReactPointerEvent, id: string, anyPointer: boolean) => {
       const { rows: rowsAtStart, enabled } = latest.current;
-      if (!enabled || !session || e.button !== 0 || stop.current) return;
+      if (!enabled || e.button !== 0 || stop.current) return;
       if (!anyPointer && e.pointerType === "touch") return;
+      const session = dragSession.get();
+      if (!session) {
+        // Nothing to run once it is in: by then the finger has left.
+        if (anyPointer) void whenLoaded(dragSession, REORDERING, () => {});
+        return;
+      }
       const el = container.current;
       const from = rowsAtStart.findIndex((s) => s.id === id);
       if (!el || from < 0) return;

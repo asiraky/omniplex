@@ -25,6 +25,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "./ui/sheet";
  */
 type Shape = "dialog" | "task" | "sheet" | "bottom" | "page" | "pane" | "panel";
 
+/** Takes a place in the layout or all of it, rather than sliding in over the app. */
+const isPage = (shape: Shape) => shape === "page" || shape === "pane";
+
 interface Surface<P> {
   shape: Shape;
   title: string;
@@ -67,7 +70,7 @@ export function onDemand<P extends object>(
     if (Loaded) {
       return (
         // Only over the app is there an entrance to skip.
-        <EnteredContext value={stoodIn && typeof placeholder !== "function" && !/^pa[gn]e$/.test(placeholder.shape)}>
+        <EnteredContext value={stoodIn && typeof placeholder !== "function" && !isPage(placeholder.shape)}>
           <Loaded {...props} />
         </EnteredContext>
       );
@@ -99,18 +102,18 @@ function StandIn({
   const isDesktop = useIsDesktop();
   const docked = useDocksPanel();
   const body = <ChunkFallback {...load} className="flex-1 p-6 text-sm" />;
-  if (shape === "page" || shape === "pane") {
+  if (isPage(shape)) {
     const page = shape === "page";
     return (
       <section
         aria-label={title}
-        className={cn("flex min-w-0 flex-1 flex-col", page && "bg-background fixed inset-0 z-50", className)}
+        className={cn("flex min-w-0 flex-1 flex-col", page && "bg-background fixed inset-0 z-50")}
       >
         <header className="flex items-center gap-2 px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 md:px-4">
           <IconButton label="Close" onClick={onClose}>
             {page ? <XIcon /> : <ArrowLeftIcon />}
           </IconButton>
-          {!bare && <h1 className="text-[15px] font-semibold">{title}</h1>}
+          <h1 className="text-[15px] font-semibold">{title}</h1>
         </header>
         {body}
       </section>

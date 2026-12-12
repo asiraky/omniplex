@@ -128,6 +128,25 @@ describe("onDemand", () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it("brings back every copy that failed when one of them is retried", async () => {
+    const { importer, attempts } = heldImport();
+    const Card = onDemand<Props>(importer, ({ failed, retry }) => (
+      <button type="button" onClick={retry}>
+        {failed ?? "waiting"}
+      </button>
+    ));
+    render(
+      <>
+        <Card />
+        <Card />
+      </>,
+    );
+    await act(async () => attempts[0].reject(offline));
+    fireEvent.click(screen.getAllByText("offline")[0]);
+    await act(async () => attempts[1].resolve((() => <p>here</p>) as typeof Real));
+    expect(screen.getAllByText("here")).toHaveLength(2);
+  });
+
   it("makes one entrance: the placeholder's, or its own when none was needed", async () => {
     const { open, attempts } = setup();
     const still = () => real()!.className.includes("animate-none");
