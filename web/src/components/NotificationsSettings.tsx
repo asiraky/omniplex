@@ -8,7 +8,7 @@ import { Button } from "~/components/ui/button";
 import { Label } from "~/components/ui/label";
 import { Separator } from "~/components/ui/separator";
 import { Switch } from "~/components/ui/switch";
-import { playAlertSound, useAlertSound } from "~/lib/alertSound";
+import { playAlertSound } from "~/lib/alertSound";
 import {
   deviceLabel,
   fetchPush,
@@ -24,6 +24,7 @@ import {
   type PushState,
   type PushSupport,
 } from "~/lib/push";
+import { useAlertSound } from "~/lib/useAlertSound";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

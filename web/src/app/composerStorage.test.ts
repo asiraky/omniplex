@@ -21,6 +21,7 @@ import {
 import { createDraftStore } from "./draftStore";
 import { createOutbox, type OutboxSend } from "./outbox";
 import { createStashStore, pushStash, takeStash, type StashEntry } from "./stashStore";
+import { NEW_THREAD } from "./threadKeys";
 
 beforeEach(() => {
   localStorage.clear();
@@ -151,6 +152,27 @@ describe("attachments", () => {
         { key: "k2", name: "notes.zip", kind: "file", status: "ready", artefactId: "art1", mediaType: "image/png", size: 10, previewUrl: "" },
       ],
     });
+  });
+
+  it("keep all of a new thread's, in order, each waiting for its file", () => {
+    const list = [
+      ready({ key: "k1", status: "staged", id: undefined }),
+      ready({ key: "k2", name: "notes.zip", kind: "file", status: "staged", id: undefined, previewUrl: "" }),
+      ready({ key: "k3", name: "lost.pdf", kind: "file", status: "error", error: "lost", id: undefined }),
+    ];
+    saveAttachments({}, { [NEW_THREAD]: list });
+
+    expect(loadAttachments()[NEW_THREAD].map((a) => [a.name, a.status, a.previewUrl])).toEqual([
+      ["shot.png", "restoring", ""],
+      ["notes.zip", "restoring", ""],
+      ["lost.pdf", "restoring", ""],
+    ]);
+  });
+
+  it("leave another tab's new thread its files when this one's had none", () => {
+    saveAttachments({}, { [NEW_THREAD]: [ready({ status: "staged", id: undefined })] });
+    saveAttachments({}, { [NEW_THREAD]: [] });
+    expect(loadAttachments()[NEW_THREAD]).toHaveLength(1);
   });
 
   it("forget a thread with none ready, or one that is gone", () => {

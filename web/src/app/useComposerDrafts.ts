@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { uuid } from "~/client";
-import { isImageAttachment, stageFile, uploadStaged, type Attachment } from "~/lib/attachments";
+import { holdFile, imagePrep, isImageAttachment, stageFile, uploadStaged, type Attachment } from "~/lib/attachments";
 import type { ThreadMention } from "~/lib/threadMentions";
 import type { ThreadMeta } from "~/protocol";
+import { useIdlePrefetch } from "~/useChunk";
 
 import {
   loadAttachments,
@@ -17,6 +18,7 @@ import {
   saveAttachments,
   saveMentions,
 } from "./composerStorage";
+import { draftFiles as draftFileStore } from "./draftFiles";
 import { createDraftStore, PARAGRAPH, type Drafts } from "./draftStore";
 import { createOutbox, type Outbox, type OutboxSend } from "./outbox";
 import { createStashStore, pushStash, takeStash, type StashEntry, type Stashes } from "./stashStore";
@@ -162,6 +164,41 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
   // for it and send what it resolves to.
   const uploads = useRef<Map<string, Promise<Partial<Attachment>>>>(new Map());
 
+  // Files picked for a thread that does not exist yet. Uploads belong to a
+  // thread, so these wait here as they were picked and go up once it does.
+  const draftFiles = useRef<Map<string, File>>(new Map());
+  // And on the device, in case the page goes first. The code for it is asked
+  // for again as the thread list moves, which it does on every reconnect.
+  const draftList = attachments[NEW_THREAD];
+  const stored = useSyncExternalStore(draftFileStore.subscribe, draftFileStore.get);
+  useIdlePrefetch(draftFileStore, imagePrep);
+  useEffect(() => {
+    if (draftList?.length) void draftFileStore.load();
+  }, [draftList, threads]);
+  const keepDraftFiles = useCallback(
+    () =>
+      void draftFileStore.get()?.save({
+        list: attachmentsNow.current[NEW_THREAD] ?? [],
+        files: draftFiles.current,
+        uploading: uploadFiles.current,
+      }),
+    [],
+  );
+  useEffect(keepDraftFiles, [keepDraftFiles, stored, draftList]);
+  // Back again, for the draft the last page left.
+  useEffect(() => {
+    const left = restored.attachments[NEW_THREAD];
+    if (!stored || !left) return;
+    void stored.restore(left, draftFiles.current).then((back) =>
+      setAttachments((all) => ({
+        ...all,
+        [NEW_THREAD]: (all[NEW_THREAD] ?? []).map((a) =>
+          a.status === "restoring" ? back.find((b) => b.key === a.key)! : a,
+        ),
+      })),
+    );
+  }, [restored, stored]);
+
   // One file up to one thread. Resolves to what made it sendable; rejects when
   // it failed or was taken back, having already marked it in the composer.
   const uploadInto = useCallback(
@@ -190,11 +227,14 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
             patchAttachment(threadId, key, { status: "error", error: e.message });
           throw e;
         })
-        .finally(() => uploadsInFlight.current.delete(key));
+        .finally(() => {
+          uploadsInFlight.current.delete(key);
+          keepDraftFiles();
+        });
       uploads.current.set(key, upload);
       return upload;
     },
-    [patchAttachment],
+    [keepDraftFiles, patchAttachment],
   );
 
   const uploadOf = useCallback((key: string) => uploads.current.get(key), []);
@@ -275,14 +315,11 @@ export function useComposerDrafts(threads: ThreadMeta[]) {
     [uploadInto],
   );
 
-  // Files picked for a thread that does not exist yet. Uploads belong to a
-  // thread, so these wait here as they were picked and go up once it does.
-  const draftFiles = useRef<Map<string, File>>(new Map());
   const attachToDraft = useCallback((files: File[]) => {
     for (const file of files) {
       const key = uuid();
       draftFiles.current.set(key, file);
-      const staged: Attachment = { ...stageFile(file, key), status: "staged", progress: undefined };
+      const staged = holdFile(file, key);
       setAttachments((all) => ({ ...all, [NEW_THREAD]: [...(all[NEW_THREAD] ?? []), staged] }));
     }
   }, []);

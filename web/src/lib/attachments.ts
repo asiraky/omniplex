@@ -8,6 +8,7 @@
  */
 
 import { MAX_ARTEFACT_BYTES, uploadArtefact, type ArtefactRef, type UploadedArtefact } from "~/lib/artefacts";
+import { chunk } from "~/lib/chunk";
 import { postFile, type UploadOpts } from "~/lib/postFile";
 
 export const PDF_TYPE = "application/pdf";
@@ -20,11 +21,6 @@ export const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "im
     the phone finds out before it spends the upload rather than after. */
 export const MAX_IMAGE_BYTES = 3_750_000;
 
-/** The longest edge worth sending. Anthropic resizes anything larger than this
-    before the model ever sees it, so uploading more is paying 4G for pixels
-    that get thrown away. */
-const MAX_EDGE = 1568;
-
 /** Matches internal/attachment.MaxPDFBytes. A PDF is sent as it was picked:
     there is no shrinking one in a browser. */
 export const MAX_PDF_BYTES = 10_000_000;
@@ -32,10 +28,6 @@ export const MAX_PDF_BYTES = 10_000_000;
 /** Matches internal/attachment.MaxPromptBytes: every image and PDF one message
     carries, together. Checked here because a refused send clears the composer. */
 export const MAX_PROMPT_BYTES = 20_000_000;
-
-/** Below this a picture is left exactly as it was picked: re-encoding a small
-    screenshot only costs it sharpness. */
-const REENCODE_OVER = 400 * 1024;
 
 export interface UploadedImage {
   id: string;
@@ -62,8 +54,9 @@ export interface Attachment {
       Empty for a file, which shows a tile instead. */
   previewUrl: string;
   /** "staged" is held in the browser, for a thread that does not exist yet:
-      it goes up once the thread does. */
-  status: "staged" | "uploading" | "ready" | "error";
+      it goes up once the thread does. "restoring" is one of those after a
+      reload, its file not yet read back from the device. */
+  status: "staged" | "restoring" | "uploading" | "ready" | "error";
   /** The attachment store's id, present once an image or PDF is uploaded. */
   id?: string;
   /** The artefact a file became, present once uploaded. */
@@ -223,48 +216,6 @@ export function dragHasFiles(data: DataTransfer | null): boolean {
   return Array.from(data?.types ?? []).includes("Files");
 }
 
-/**
- * Shrinks a picture to something worth sending.
- *
- * A phone camera produces several megabytes of image whose long edge is four
- * times what the model will look at, and the upload is the slow half of
- * attaching it. Anything oversized or heavy is redrawn at MAX_EDGE and
- * re-encoded as JPEG; anything already small, or a GIF (whose animation a
- * canvas would flatten), is handed back untouched.
- *
- * Best effort by design: a browser that cannot decode the file, or a canvas
- * that refuses, gives the original back and lets the server have the last word.
- */
-export async function prepareImage(file: File): Promise<File> {
-  if (file.type === "image/gif") return file;
-  try {
-    const bitmap = await createImageBitmap(file);
-    const longest = Math.max(bitmap.width, bitmap.height);
-    const scale = Math.min(1, MAX_EDGE / longest);
-    if (scale === 1 && file.size <= REENCODE_OVER) {
-      bitmap.close();
-      return file;
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.85),
-    );
-    // A picture that got bigger is not an improvement, and a flat colour PNG
-    // often does exactly that.
-    if (!blob || blob.size >= file.size) return file;
-    const name = file.name.replace(/\.[^.]+$/, "") || "image";
-    return new File([blob], `${name}.jpg`, { type: "image/jpeg" });
-  } catch {
-    return file;
-  }
-}
-
 // ---- staging any file ----
 
 /** Whether a file takes the image path. Anything else — including an image
@@ -293,6 +244,13 @@ export function stageFile(file: File, key: string): Attachment {
   };
 }
 
+/** The same for a thread that does not exist yet: nothing is going up. */
+export const holdFile = (file: File, key: string): Attachment => ({
+  ...stageFile(file, key),
+  status: "staged",
+  progress: undefined,
+});
+
 export interface UploadDeps {
   prepare: (file: File) => Promise<File>;
   uploadImage: (
@@ -307,8 +265,12 @@ export interface UploadDeps {
   ) => Promise<UploadedArtefact>;
 }
 
+/** Shrinks a picture before it goes up (prepareImage.ts). Only an upload needs
+    it, so it stays out of the first load; without it the picture goes as it is. */
+export const imagePrep = chunk(() => import("./prepareImage").then((m) => m.prepareImage));
+
 const defaultDeps: UploadDeps = {
-  prepare: prepareImage,
+  prepare: async (file) => (await imagePrep.load())?.(file) ?? file,
   uploadImage: uploadAttachment,
   uploadFile: uploadArtefact,
 };

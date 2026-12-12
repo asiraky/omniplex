@@ -77,14 +77,14 @@ function ImageThumb({
   return (
     <>
       <img
-        src={a.previewUrl}
+        src={a.previewUrl || undefined}
         alt={a.name}
         className={cn(
           "size-16 rounded-lg border object-cover",
           a.status === "error" && "opacity-40",
         )}
       />
-      {a.status === "uploading" && (
+      {(a.status === "uploading" || a.status === "restoring") && (
         <span className="bg-background/60 absolute inset-0 grid place-items-center rounded-lg">
           <Spinner className="size-5" />
         </span>
@@ -142,6 +142,8 @@ function FileChip({
       ) : (
         `Uploading ${pct}%`
       )
+    ) : a.status === "restoring" ? (
+      "Loading…"
     ) : a.status === "error" ? (
       <span className="text-destructive" title={a.error}>
         {a.error ?? "Upload failed"}

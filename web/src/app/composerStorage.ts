@@ -17,6 +17,7 @@ import type { Delivery } from "~/protocol";
 import type { DraftStore } from "./draftStore";
 import type { FailedSend, Outbox, OutboxEntry } from "./outbox";
 import { MAX_STASH, type StashEntry, type Stashes, type StashStore } from "./stashStore";
+import { NEW_THREAD } from "./threadKeys";
 
 const DRAFT_PREFIX = "omniplex.draft.v1:";
 const ATTACHMENTS_PREFIX = "omniplex.attachments.v1:";
@@ -178,14 +179,15 @@ export function persistDrafts(store: DraftStore): () => void {
 type StoredRef = Omit<Attachment, "previewUrl" | "progress" | "error">;
 
 /**
- * What of a composer's attachments survives a reload. Only ready ones are
- * kept: a staged File cannot be stored, and an upload cut off by the reload
- * would have to be picked again anyway.
+ * What of a composer's attachments survives a reload. In a thread's, only the
+ * ready ones: an upload cut off by the reload would have to be picked again
+ * anyway. All of a new thread's: the files themselves are in IndexedDB
+ * (draftFileStore.ts), and this list of them is how one missing is noticed.
  */
-function storedRefs(list: readonly Attachment[] | undefined): StoredRef[] {
+function storedRefs(list: readonly Attachment[] | undefined, threadId?: string): StoredRef[] {
   const refs: StoredRef[] = [];
   for (const a of list ?? []) {
-    if (a.status !== "ready" || !(a.id || a.artefactId)) continue;
+    if (threadId !== NEW_THREAD && (a.status !== "ready" || !(a.id || a.artefactId))) continue;
     const { previewUrl, progress, error, ...ref } = a;
     refs.push(ref);
   }
@@ -197,15 +199,16 @@ function storedRefs(list: readonly Attachment[] | undefined): StoredRef[] {
 function revive(threadId: string, v: unknown): Attachment | undefined {
   if (!isRecord(v)) return undefined;
   const { key, name, kind, status, id, artefactId, mediaType, size } = v;
-  if (typeof key !== "string" || typeof name !== "string" || status !== "ready") return undefined;
+  const held = threadId === NEW_THREAD;
+  if (typeof key !== "string" || typeof name !== "string" || (!held && status !== "ready")) return undefined;
   if (kind !== undefined && kind !== "image" && kind !== "file") return undefined;
   if (!optional(id, "string") || !optional(artefactId, "string")) return undefined;
   if (!optional(mediaType, "string") || !optional(size, "number")) return undefined;
-  if (!id && !artefactId) return undefined;
+  if (!held && !id && !artefactId) return undefined;
   const a: Attachment = {
     key,
     name,
-    status,
+    status: held ? "restoring" : "ready",
     previewUrl: kind !== "file" && typeof id === "string" ? attachmentUrl(threadId, id) : "",
   };
   if (kind !== undefined) a.kind = kind;
@@ -239,9 +242,9 @@ export function saveAttachments(
   for (const [threadId, list] of Object.entries(next)) {
     const before = prev[threadId];
     if (before === list) continue;
-    const refs = storedRefs(list);
+    const refs = storedRefs(list, threadId);
     const json = JSON.stringify(refs);
-    if (before && JSON.stringify(storedRefs(before)) === json) continue;
+    if (JSON.stringify(storedRefs(before, threadId)) === json) continue;
     if (refs.length) write(ATTACHMENTS_PREFIX + threadId, json);
     else remove(ATTACHMENTS_PREFIX + threadId);
   }
