@@ -21,7 +21,8 @@ export class CodeError extends Error {
 /** How long every download can stand still before it counts as a dead connection. */
 export const STALL_MS = 20_000;
 
-const ready = new Map<string, Promise<void>>();
+// Every file asked for, whether here or still on its way. A failed one is taken out.
+const asked = new Map<string, Promise<void>>();
 // When any byte last arrived. Shared, so a file queued behind others on a slow
 // link is not taken for a stalled one.
 let progressed = 0;
@@ -47,7 +48,7 @@ async function download(url: string) {
   }
 }
 
-const styled = (href: string) =>
+const applyStylesheet = (href: string) =>
   new Promise<void>((resolve, reject) => {
     const link = document.createElement("link");
     link.rel = "stylesheet";
@@ -60,21 +61,21 @@ const styled = (href: string) =>
     document.head.append(link);
   });
 
-function fetched(file: string): Promise<void> {
+function ensureFetched(file: string): Promise<void> {
   const url = `/${file}`;
-  let wait = ready.get(url);
+  let wait = asked.get(url);
   if (!wait) {
     // What the page itself was served with is already here.
     if (document.querySelector(`[href="${url}"],[src="${url}"]`)) return Promise.resolve();
-    wait = download(url).then(() => (url.endsWith(".css") ? styled(url) : undefined));
-    ready.set(url, wait);
-    wait.catch(() => ready.delete(url));
+    wait = download(url).then(() => (url.endsWith(".css") ? applyStylesheet(url) : undefined));
+    asked.set(url, wait);
+    wait.catch(() => asked.delete(url));
   }
   return wait;
 }
 
 /** Imports a module once it and every file it needs have arrived. */
 export async function fetchCode<T>(importModule: () => Promise<T>, files: string[] = []): Promise<T> {
-  await Promise.all(files.map(fetched));
+  await Promise.all(files.map(ensureFetched));
   return importModule();
 }

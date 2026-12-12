@@ -1,9 +1,9 @@
 import { CheckIcon, CopyIcon, Volume2Icon } from "lucide-react";
 import type { RefObject } from "react";
 
+import { ControlFallback } from "~/components/ChunkFallback";
 import { onDemand } from "~/components/onDemand";
 import { useCopy } from "~/lib/clipboard";
-import { remedy } from "~/lib/codeRemedy";
 import { useReadAloud } from "~/lib/readAloud";
 import { useReply } from "~/lib/reply";
 import { cn } from "~/lib/utils";
@@ -17,16 +17,10 @@ import { RewindButton } from "./RewindButton";
 const PlayButton = onDemand(
   () => import("./PlayButton").then((m) => m.default),
   ({ failed, retry }, { className }) => (
-    <button
-      type="button"
-      disabled={!failed}
-      onClick={retry}
-      aria-label={failed ? `Couldn't load read aloud. ${remedy[failed].action}` : "Loading read aloud"}
-      className={cn(className, "disabled:opacity-50", failed && "text-destructive hover:text-destructive")}
-    >
+    <ControlFallback failed={failed} retry={retry} what="Play" className={className}>
       <Volume2Icon className="size-3.5" />
       play
-    </button>
+    </ControlFallback>
   ),
 );
 

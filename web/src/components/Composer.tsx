@@ -14,14 +14,13 @@ import {
 import type { StashEntry } from "~/app/stashStore";
 import { agentCompactAt } from "~/components/agents/compactAt";
 import { ContextMeter } from "~/components/ContextMeter";
-import { IconButton } from "~/components/IconButton";
+import { ControlFallback } from "~/components/ChunkFallback";
 import { onDemand } from "~/components/onDemand";
 import { Kbd } from "~/components/ui/kbd";
 import { useAgentNav } from "~/lib/agentNav";
 import type { Attachment } from "~/lib/attachments";
 import type { ArtefactRef } from "~/lib/artefacts";
 import type { PickerFocus } from "~/components/ModelPicker";
-import { remedy } from "~/lib/codeRemedy";
 import { isComposing } from "~/lib/ime";
 import { recentPrompts, stepHistory, type HistoryPosition } from "~/lib/promptHistory";
 import type { ThreadMention } from "~/lib/threadMentions";
@@ -227,13 +226,14 @@ const DictationControls = onDemand(
   ({ failed, retry }, { controls, meter }) => (
     <>
       <NoMic controls={controls} meter={meter} />
-      <IconButton
-        label={failed ? `Couldn't load dictation. ${remedy[failed].action}` : "Loading dictation"}
-        disabled={!failed}
-        onClick={retry}
+      <ControlFallback
+        failed={failed}
+        retry={retry}
+        what="Mic"
+        className="flex min-h-11 min-w-11 shrink-0 flex-col items-center justify-center text-xs md:min-h-8"
       >
-        <MicIcon className={cn(failed && "text-destructive")} />
-      </IconButton>
+        <MicIcon className="size-4" />
+      </ControlFallback>
     </>
   ),
 );

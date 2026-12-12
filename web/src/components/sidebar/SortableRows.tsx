@@ -133,7 +133,12 @@ export function SortableRows<T extends Orderable>({
   return (
     <>
       {asked && !session && (
-        <ChunkFallback {...load} what="reordering" className="min-h-11 flex-row justify-between px-2 py-1 text-left text-[13px]" />
+        <ChunkFallback
+          {...load}
+          what="reordering"
+          // Sticky: the handle pressed may be far down a long list.
+          className="bg-sidebar sticky top-0 z-10 min-h-11 flex-row justify-between px-2 py-1 text-left text-[13px]"
+        />
       )}
       <div ref={container}>
         {rows.map((s) => (

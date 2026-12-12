@@ -100,34 +100,28 @@ function StandIn({
   ...load
 }: LoadState & Omit<Surface<never>, "close"> & { open: boolean; onClose: () => void }) {
   const isDesktop = useIsDesktop();
-  const docked = useDocksPanel();
+  const beside = useDocksPanel() && shape === "panel";
   const body = <ChunkFallback {...load} className="flex-1 p-6 text-sm" />;
-  if (isPage(shape)) {
-    const page = shape === "page";
+  if (isPage(shape) || beside) {
+    if (!open) return null;
     return (
       <section
         aria-label={title}
-        className={cn("flex min-w-0 flex-1 flex-col", page && "bg-background fixed inset-0 z-50")}
+        style={beside ? { width: storedPanelWidth() } : undefined}
+        className={cn(
+          "flex min-w-0 flex-col",
+          beside ? "border-l" : "flex-1",
+          shape === "page" && "bg-background fixed inset-0 z-50",
+        )}
       >
         <header className="flex items-center gap-2 px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 md:px-4">
           <IconButton label="Close" onClick={onClose}>
-            {page ? <XIcon /> : <ArrowLeftIcon />}
+            {shape === "pane" ? <ArrowLeftIcon /> : <XIcon />}
           </IconButton>
           <h1 className="text-[15px] font-semibold">{title}</h1>
         </header>
         {body}
       </section>
-    );
-  }
-  if (shape === "panel" && docked) {
-    if (!open) return null;
-    return (
-      <aside aria-label={title} style={{ width: storedPanelWidth() }} className="flex min-w-0 shrink flex-col border-l">
-        <IconButton label="Close" onClick={onClose} className="m-1 self-end">
-          <XIcon />
-        </IconButton>
-        {body}
-      </aside>
     );
   }
   const onOpenChange = (o: boolean) => !o && onClose();

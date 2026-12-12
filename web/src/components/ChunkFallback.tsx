@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { remedy } from "~/lib/codeRemedy";
@@ -47,5 +49,36 @@ export function ChunkFallback({
         <Spinner />
       )}
     </div>
+  );
+}
+
+/**
+ * The same for a control that comes with the screen and has no room for a
+ * sentence: its face, dimmed, until the code is in. A failure is spelled out on
+ * the button, since a phone shows no tooltip and the press may reload the page.
+ */
+export function ControlFallback({
+  failed,
+  retry,
+  what,
+  className,
+  children,
+}: LoadState & { what: string; className: string; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      disabled={!failed}
+      onClick={retry}
+      aria-label={failed ? undefined : `Loading ${what}`}
+      className={cn(className, "disabled:animate-pulse", failed && "text-destructive hover:text-destructive")}
+    >
+      {failed ? (
+        <>
+          <span>{what} failed</span> <span className="underline">{remedy[failed].action}</span>
+        </>
+      ) : (
+        children
+      )}
+    </button>
   );
 }

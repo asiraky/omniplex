@@ -5,8 +5,8 @@ import { toast } from "~/lib/toast";
 import { jobPath, type WorkNode } from "~/lib/work";
 import type { ThreadState } from "~/protocol";
 
-// "Show in chat": the transcript row that started a piece of work. Loaded when
-// it is first asked for.
+// "Show in chat": the transcript row that started a piece of work. Loaded by
+// ShowInChat.tsx once the page is idle.
 
 /**
  * The row that started `node`, when the loaded window holds it. A subagent's
