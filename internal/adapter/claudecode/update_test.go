@@ -99,7 +99,7 @@ func TestUpdateRunsInTheConfigDirAnNpmLocalInstallLivesIn(t *testing.T) {
 }
 
 // A global npm install under a prefix called local is not in a config dir.
-func TestLocalInstallHomeIgnoresAGlobalInstall(t *testing.T) {
+func TestLocalInstallConfigDirIgnoresAGlobalInstall(t *testing.T) {
 	prefix := filepath.Join(t.TempDir(), "local")
 	bin := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
@@ -108,7 +108,7 @@ func TestLocalInstallHomeIgnoresAGlobalInstall(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if home := localInstallHome(bin); home != "" {
-		t.Errorf("localInstallHome(%q) = %q; want none", bin, home)
+	if dir := localInstallConfigDir(bin); dir != "" {
+		t.Errorf("localInstallConfigDir(%q) = %q; want none", bin, dir)
 	}
 }

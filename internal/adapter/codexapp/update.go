@@ -3,14 +3,13 @@ package codexapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/asiraky/omniplex/internal/adapter"
 )
@@ -36,7 +35,11 @@ func (a *Adapter) Update(ctx context.Context, env map[string]string) (adapter.Up
 	if !ok {
 		return adapter.UpdateResult{}, errors.New("the Codex CLI was not found on this machine")
 	}
-	cmdEnv := codexEnv(updateOverlay(bin, env))
+	overlay, err := updateOverlay(bin, env)
+	if err != nil {
+		return adapter.UpdateResult{}, err
+	}
+	cmdEnv := codexEnv(overlay)
 	version := func(ctx context.Context) string {
 		path, ok := a.Executable()
 		if !ok {
@@ -51,40 +54,76 @@ func (a *Adapter) Update(ctx context.Context, env map[string]string) (adapter.Up
 // when unset.
 const installDirEnv = "CODEX_INSTALL_DIR"
 
+// The standalone install's layout inside its CODEX_HOME: every release in its
+// own directory, and a `current` link to the one in use.
+const (
+	standaloneReleases = "/packages/standalone/releases/"
+	standaloneCurrent  = "/packages/standalone/current/"
+)
+
 // updateOverlay is the instance's overlay with CODEX_HOME pointed at the home
 // the standalone install bin belongs to. Codex keeps that install inside a
 // CODEX_HOME and recognises it only there, while an account's CODEX_HOME holds
-// its login and not the CLI. The installer also rewrites the `codex` link on
-// every run, so it is told which link bin came through: left to its default it
-// would take over ~/.local/bin/codex from whatever install owns that.
+// its login and not the CLI.
+//
+// The installer also rewrites a `codex` link on every run, so it is told to
+// rewrite the one bin came through. When there is none it can write, it falls
+// back to its default, as `codex update` in a terminal would; if the `codex`
+// there belongs to another install, the update is refused, not run over it.
 //
 // Any other install (npm, Homebrew, bun) does not look at CODEX_HOME to update,
 // and keeps the overlay as it is.
-func updateOverlay(bin string, env map[string]string) map[string]string {
-	resolved, err := filepath.EvalSymlinks(bin)
-	if err != nil {
-		return env
-	}
-	home, _, ok := strings.Cut(resolved, "/packages/standalone/releases/")
-	if !ok {
-		return env
+func updateOverlay(bin string, env map[string]string) (map[string]string, error) {
+	home := standaloneHome(bin)
+	if home == "" {
+		return env, nil
 	}
 	out := make(map[string]string, len(env)+2)
 	maps.Copy(out, env)
 	out[codexHomeEnv] = home
-	// A link someone made as root in /usr/local/bin follows the install without
-	// being rewritten, and telling the installer to rewrite it would fail the
-	// update.
-	if dir := installDir(bin); dir != "" && unix.Access(dir, unix.W_OK) == nil {
+	if dir := installerLinkDir(bin); dir != "" && writable(dir) {
 		out[installDirEnv] = dir
+		return out, nil
 	}
-	return out
+	dir, err := defaultInstallDir(env)
+	if err != nil {
+		return nil, err
+	}
+	link := filepath.Join(dir, "codex")
+	if _, err := os.Lstat(link); err == nil && standaloneHome(link) != home {
+		return nil, fmt.Errorf("updating the Codex CLI in %s would replace %s, which is a different install; "+
+			"start Codex through a `codex` link to it in a folder this server can write to", home, link)
+	}
+	return out, nil
 }
 
-// installDir is the directory of the link the installer made, the one that
-// points into the install's `current` release. bin may reach it through links
-// of the user's own. Empty when bin does not go through one.
-func installDir(bin string) string {
+// standaloneHome is the CODEX_HOME whose standalone install bin leads to, or
+// empty when it leads anywhere else.
+func standaloneHome(bin string) string {
+	bin, err := filepath.Abs(bin)
+	if err != nil {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return ""
+	}
+	// The last match: a home may itself sit inside another one's releases.
+	i := strings.LastIndex(resolved, standaloneReleases)
+	if i < 0 {
+		return ""
+	}
+	return resolved[:i]
+}
+
+// installerLinkDir is the directory of the link the installer made: the one
+// named `codex` that points into the install's `current` release. bin may reach
+// it through links of the user's own. Empty when bin does not go through one.
+func installerLinkDir(bin string) string {
+	bin, err := filepath.Abs(bin)
+	if err != nil {
+		return ""
+	}
 	// The caller has resolved bin, so the links end; the bound is only so that
 	// one changing underneath cannot make this spin.
 	for range 40 {
@@ -95,12 +134,39 @@ func installDir(bin string) string {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(bin), target)
 		}
-		if strings.Contains(target, "/packages/standalone/current/") {
+		if filepath.Base(bin) == "codex" && strings.Contains(target, standaloneCurrent) {
 			return filepath.Dir(bin)
 		}
 		bin = target
 	}
 	return ""
+}
+
+// defaultInstallDir is where the installer puts its link when not told.
+func defaultInstallDir(env map[string]string) (string, error) {
+	if dir := env[installDirEnv]; dir != "" {
+		return dir, nil
+	}
+	if dir := os.Getenv(installDirEnv); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("could not tell where Codex's installer would put its link: %w", err)
+	}
+	return filepath.Join(home, ".local", "bin"), nil
+}
+
+// writable says whether the installer could replace a link in dir. It makes a
+// file there, which is what the installer does, under a name the installer
+// clears up itself.
+func writable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".codex.*")
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return os.Remove(f.Name()) == nil
 }
 
 // versionOutput is what `codex --version` prints, or nothing if it did not

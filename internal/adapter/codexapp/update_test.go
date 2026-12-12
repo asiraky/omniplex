@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,6 +81,7 @@ func link(t *testing.T, target, path string) {
 func TestUpdateRunsInTheHomeAStandaloneInstallLivesIn(t *testing.T) {
 	// The fake compares paths as strings, so the temp dir must be canonical.
 	canonicalTemp := func(t *testing.T) string {
+		t.Helper()
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -135,12 +137,34 @@ func TestUpdateRunsInTheHomeAStandaloneInstallLivesIn(t *testing.T) {
 		}
 	})
 
+	t.Run("in a home inside another install's releases", func(t *testing.T) {
+		dir := canonicalTemp(t)
+		home := filepath.Join(dir, "packages", "standalone", "releases", "inner")
+		update(t, standaloneInstall(t, home, filepath.Join(dir, "bin")), home, filepath.Join(dir, "account"))
+	})
+
+	// The installer always writes a link named `codex`, so one by another name
+	// says nothing about who owns the `codex` beside it.
+	t.Run("through a link by another name", func(t *testing.T) {
+		dir := canonicalTemp(t)
+		t.Setenv("HOME", dir)
+		t.Setenv("CODEX_INSTALL_DIR", "")
+		home := filepath.Join(dir, "codex-home")
+		standaloneInstall(t, home, filepath.Join(dir, "bin"))
+		alt := filepath.Join(dir, "alt", "codex-alt")
+		link(t, filepath.Join(home, "packages", "standalone", "current", "bin", "codex"), alt)
+		if got := update(t, alt, home, filepath.Join(dir, "account")); got != "" {
+			t.Errorf("CODEX_INSTALL_DIR = %q; want the installer's default", got)
+		}
+	})
+
 	t.Run("through a link the server cannot rewrite", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root can write anywhere")
 		}
-		t.Setenv("CODEX_INSTALL_DIR", "")
 		dir := canonicalTemp(t)
+		t.Setenv("HOME", dir)
+		t.Setenv("CODEX_INSTALL_DIR", "")
 		home, binDir := filepath.Join(dir, "codex-home"), filepath.Join(dir, "bin")
 		bin := standaloneInstall(t, home, binDir)
 		if err := os.Chmod(binDir, 0o555); err != nil {
@@ -151,4 +175,35 @@ func TestUpdateRunsInTheHomeAStandaloneInstallLivesIn(t *testing.T) {
 			t.Errorf("CODEX_INSTALL_DIR = %q; the installer would fail to write there", got)
 		}
 	})
+}
+
+// With no link of its own to rewrite, the installer rewrites ~/.local/bin/codex.
+func TestUpdateWillNotReplaceAnotherInstallsLink(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("CODEX_INSTALL_DIR", "")
+	home := filepath.Join(dir, "codex-home")
+	standaloneInstall(t, home, filepath.Join(dir, "bin"))
+	current := filepath.Join(home, "packages", "standalone", "current", "bin", "codex")
+	other := standaloneInstall(t, filepath.Join(dir, "other-home"), filepath.Join(dir, ".local", "bin"))
+
+	_, err := New(current).Update(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), other) {
+		t.Errorf("error = %v; want one naming %s", err, other)
+	}
+	if _, err := os.Stat(filepath.Join(home, "install-dir")); err == nil {
+		t.Error("the update ran")
+	}
+}
+
+func TestStandaloneHomeOfARelativePath(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	standaloneInstall(t, home, filepath.Join(home, "bin"))
+	t.Chdir(home)
+	if got := standaloneHome("./packages/standalone/releases/0.169.0/bin/codex"); got != home {
+		t.Errorf("home = %q; want %q", got, home)
+	}
 }

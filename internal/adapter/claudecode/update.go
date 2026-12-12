@@ -46,27 +46,35 @@ func (a *Adapter) Update(ctx context.Context, env map[string]string) (adapter.Up
 // and leaves the copy that sessions run where it was. Every other install is
 // found without the config dir and keeps the overlay as it is.
 func (a *Adapter) updateOverlay(bin string, env map[string]string) map[string]string {
-	home := localInstallHome(bin)
-	if home == "" {
+	configDir := localInstallConfigDir(bin)
+	if configDir == "" {
 		return env
 	}
 	out := make(map[string]string, len(env)+1)
 	maps.Copy(out, env)
-	out["CLAUDE_CONFIG_DIR"] = home
-	if userHome, err := os.UserHomeDir(); err == nil {
-		if def, err := filepath.EvalSymlinks(a.DefaultHome(userHome)); err == nil && def == home {
-			// Naming the default dir is not the same as leaving it unset: it
-			// moves .claude.json from beside the dir to inside it.
-			delete(out, "CLAUDE_CONFIG_DIR")
-		}
+	if a.isDefaultConfigDir(configDir) {
+		// Naming the default dir is not the same as leaving it unset: it moves
+		// .claude.json from beside the dir to inside it.
+		delete(out, "CLAUDE_CONFIG_DIR")
+	} else {
+		out["CLAUDE_CONFIG_DIR"] = configDir
 	}
 	return out
 }
 
-// localInstallHome is the config dir whose local/ holds bin, or empty when bin
+func (a *Adapter) isDefaultConfigDir(dir string) bool {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	def, err := filepath.EvalSymlinks(a.DefaultHome(userHome))
+	return err == nil && def == dir
+}
+
+// localInstallConfigDir is the config dir whose local/ holds bin, or empty when bin
 // is not an npm-local install. bin is either the `claude` wrapper script in
 // local/ or the package's own binary under local/node_modules.
-func localInstallHome(bin string) string {
+func localInstallConfigDir(bin string) string {
 	resolved, err := filepath.EvalSymlinks(bin)
 	if err != nil {
 		return ""
