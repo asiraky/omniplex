@@ -2940,7 +2940,7 @@ describe("keyboard shortcuts and the palette", () => {
 
 // A running subagent reports progress, and a turn its token counts, far more
 // often than the conversation changes. Those frames are for what shows them:
-// the spawn's line, the jobs strip, the context meter. The app around them and
+// the spawn's line, the bar above the composer, the context meter. The app around them and
 // the transcript they sit in have nothing new to draw.
 describe("a job or usage tick", () => {
   const running = (): any => ({

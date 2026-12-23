@@ -20,7 +20,9 @@ import (
 // waits for the whole request to settle, which is more than one turn can see.
 //
 // delegated is a thread a parent delegated to. Its prose goes to the parent,
-// so a question in it is the parent's to answer, not the person's.
+// so a question in it is the parent's to answer, not the person's. So is a
+// failure: the parent is woken with it and decides what to do. Only a turn
+// the person started there themselves failed them.
 func TurnSignals(s *State, turnID string, delegated bool) []proto.SignalPayload {
 	i := s.TurnIndex(turnID)
 	if i < 0 || !s.Turns[i].Done {
@@ -32,7 +34,7 @@ func TurnSignals(s *State, turnID string, delegated bool) []proto.SignalPayload 
 		// Somebody stopped it, so somebody already knows.
 		return nil
 	case proto.StopError:
-		if s.Failing {
+		if s.Failing || !failsPerson(&t, delegated) {
 			return nil
 		}
 		return []proto.SignalPayload{{Kind: proto.SignalFailed, Text: t.Error}}
@@ -51,6 +53,31 @@ func TurnSignals(s *State, turnID string, delegated bool) []proto.SignalPayload 
 		out = append(out, proto.SignalPayload{Kind: proto.SignalUpdate})
 	}
 	return out
+}
+
+// failsPerson reports whether t failed the person rather than a parent.
+func failsPerson(t *Turn, delegated bool) bool {
+	return t.Done && t.StopReason == proto.StopError && (!delegated || t.Origin == proto.OriginHuman)
+}
+
+// FailureOwed reports whether the thread is in a failure episode the person
+// has to know about, by the rule TurnSignals raises them by. A server checks a
+// stored failure against it when it starts: one raised under older rules may
+// have been a parent's to deal with.
+func (s *State) FailureOwed(delegated bool) bool {
+	if !s.Failing {
+		return false
+	}
+	for i := len(s.Turns) - 1; i >= 0; i-- {
+		t := &s.Turns[i]
+		if failsPerson(t, delegated) {
+			return true
+		}
+		if t.Done && t.StopReason != proto.StopCancelled && t.StopReason != proto.StopError {
+			break
+		}
+	}
+	return false
 }
 
 // previousFinal is the final message of the latest turn before Turns[i] that
@@ -269,7 +296,7 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 	}
 	since = min(since, n-1)
 	from := s.Turns[since].StartedAt
-	ended := s.Turns[n-1].FinishedAt
+	began, ended := s.Turns[n-1].StartedAt, s.Turns[n-1].FinishedAt
 	var h ResultHold
 	for _, j := range s.Jobs {
 		if j.StartedAt < from || j.Hidden || !holds(j.Kind) {
@@ -277,7 +304,9 @@ func HoldResult(s *State, since int, now int64) ResultHold {
 		}
 		var d int64
 		if proto.JobDone(j.Status) {
-			if j.FinishedAt < ended {
+			// The latest turn opened on it, or after it: a turn can start and
+			// end in the millisecond its job finished.
+			if j.FinishedAt < ended || j.FinishedAt <= began {
 				continue
 			}
 			d = j.FinishedAt + WakeGrace.Milliseconds()

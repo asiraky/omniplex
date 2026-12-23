@@ -381,7 +381,7 @@ func (a *Actor) dispatchScheduled(now int64) ([]scheduleFiring, error) {
 		// is counted from when this one goes out.
 		behindContinuation := a.state.QueueHeld() && p.Kind != proto.ScheduleLimit && a.limitArmed()
 		queued := slices.ContainsFunc(a.state.Queued, func(q projection.QueuedPrompt) bool { return !q.Held && !a.state.HeldByLimit(q) })
-		if a.turnActive != "" || len(a.state.Pending) > 0 || a.state.Questions() > 0 || queued || behindContinuation {
+		if a.running() || len(a.state.Pending) > 0 || a.state.Questions() > 0 || queued || behindContinuation {
 			continue
 		}
 		a.mu.Lock()
@@ -429,6 +429,10 @@ func (a *Actor) dispatchScheduled(now int64) ([]scheduleFiring, error) {
 			origin = proto.OriginRecovery
 		}
 		_, err := a.startTurn(context.Background(), p.Prompt, images, nil, p.ID, origin, "", nil)
+		if errors.As(err, new(*putBackError)) {
+			// In the queue, which starts it once the harness is done.
+			return fired, nil
+		}
 		if err != nil {
 			// A durable turn already records a provider failure. Never resend it.
 			if current := a.scheduled(p.ID); current != nil && current.TurnID != "" {

@@ -668,16 +668,6 @@ export class Client {
     });
   }
 
-  /**
-   * Dismiss a thread's failed jobs up to `seq`: failures that finished at or
-   * before it stop counting, on every device. One watermark per thread, kept
-   * at its maximum by the server, so acking a later failure dismisses every
-   * earlier one with it.
-   */
-  ackWork(threadId: string, seq: number): Promise<unknown> {
-    return this.command("ack_work", { threadId, seq });
-  }
-
   /** Stop a delegated thread and everything under it, as the parent's
       interrupt tool does: its parent is not woken with the stopped result. */
   interruptChild(threadId: string): Promise<unknown> {
@@ -916,8 +906,8 @@ export class Client {
 }
 
 /**
- * A thread's work as its Work view shows it: live jobs, failures not yet
- * dismissed, what finished since lastViewedSeq, and its pending permissions.
+ * A thread's work as its Work view shows it: live jobs,
+ * what finished since lastViewedSeq, and its pending permissions.
  * For any thread, attached or not; it does not start a stopped one.
  */
 export async function fetchWork(threadId: string, signal?: AbortSignal): Promise<WorkPayload> {
@@ -929,7 +919,6 @@ export async function fetchWork(threadId: string, signal?: AbortSignal): Promise
     pending: body.pending ?? [],
     historyCount: body.historyCount ?? 0,
     lastViewedSeq: body.lastViewedSeq ?? 0,
-    workAckSeq: body.workAckSeq ?? 0,
   };
 }
 

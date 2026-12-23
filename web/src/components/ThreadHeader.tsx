@@ -29,7 +29,6 @@ import type { PanelControls } from "~/app/usePanel";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { TranscriptCopy } from "~/app/useTranscriptCopy";
 import { useAgentNav } from "~/lib/agentNav";
-import { liveJobCount } from "~/lib/jobs";
 import type { CommandId } from "~/lib/keybindings";
 import { threadTitle } from "~/lib/threadTitle";
 import { cn } from "~/lib/utils";
@@ -244,7 +243,7 @@ function idleAwaiting(meta: ThreadMeta | undefined): number {
 /**
  * A phone's way into the Work sheet when nothing runs (spec 6.4, mockup A):
  * "3 new", what finished since the reader last looked. While anything runs
- * the strip above the composer is the way in, and this is not shown.
+ * the bar above the composer is the way in, and this is not shown.
  */
 function WorkNewsChip({ threadId, onOpen }: { threadId: string | null; onOpen: () => void }) {
   const count = useWorkNews(threadId);
@@ -578,8 +577,6 @@ function DesktopActions({ actions }: { actions: Actions }) {
         className={cn("relative", panel.open && "bg-accent")}
       >
         <PanelRightIcon />
-        {/* A live agent-count badge: work is happening off-transcript. */}
-        <JobsBadge className="-top-0.5 -right-0.5" />
       </IconButton>
 
       {actions.agent && (
@@ -616,7 +613,6 @@ function PhoneActions({ actions }: { actions: Actions }) {
           className="relative size-11 shrink-0"
         >
           <EllipsisIcon />
-          <JobsBadge className="top-0.5 right-0.5" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -694,27 +690,6 @@ function ItemShortcut({ command }: { command: CommandId }) {
   return label ? <DropdownMenuShortcut>{label}</DropdownMenuShortcut> : null;
 }
 
-// Selects the count itself, so a job's progress rerenders the badge only when
-// it changes how many are live, and never the header around it.
-function JobsBadge({ className }: { className: string }) {
-  const live = useThread(useThreadStore(), liveJobsOf);
-  if (live === 0) return null;
-  return (
-    <span
-      className={cn(
-        "bg-primary text-primary-foreground absolute flex size-3.5 items-center justify-center rounded-full text-[9px] tabular-nums",
-        className,
-      )}
-    >
-      {live}
-    </span>
-  );
-}
-
 function headerFields(state: ThreadState | null) {
   return state && { title: state.title, closed: state.closed, extensionStatuses: state.extensionStatuses };
-}
-
-function liveJobsOf(state: ThreadState | null) {
-  return state ? liveJobCount(state.jobs) : 0;
 }

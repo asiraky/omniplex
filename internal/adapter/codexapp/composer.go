@@ -2,7 +2,6 @@ package codexapp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -181,7 +180,7 @@ func (s *session) RunComposerAction(ctx context.Context, in adapter.ComposerActi
 	// session would read as working forever.
 	if s.turnID != "" && s.turnID != in.TurnID {
 		s.mu.Unlock()
-		return nil, errors.New("the harness resumed work on its own; wait for it to finish")
+		return nil, adapter.ErrResumed
 	}
 	s.turnID = in.TurnID
 	s.resetTurn = ""

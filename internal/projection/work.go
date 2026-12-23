@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"os"
 	"slices"
-	"sort"
 
 	"github.com/asiraky/omniplex/internal/proto"
 )
@@ -18,12 +17,6 @@ const (
 	// WorkHistoryPage is WorkHistory's page size when asked for none.
 	WorkHistoryPage = 50
 )
-
-// jobSeq is one failed subagent filed under the seq that finished it.
-type jobSeq struct {
-	seq int64
-	at  int
-}
 
 // indexJobs builds the job indexes if a clone or a decoded snapshot left
 // them unbuilt.
@@ -39,50 +32,13 @@ func (s *State) indexJobs() {
 // web/src/lib/work.ts.
 func listed(j *Job) bool { return !j.Hidden && j.Kind != proto.JobInert }
 
-// failedAgent: the job is a failure the user is shown, counted and kept until
-// dismissed. Only a listed subagent that failed is one. A shell or monitor
-// that fails is finished work like any other: the agent that started it has
-// its result, and the user can do nothing with it. Mirrored in
-// web/src/lib/work.ts.
-func failedAgent(j *Job) bool {
-	return j.Status == proto.JobFailed && j.Kind == proto.JobAgent && listed(j)
-}
-
-// trackJob files the job at position i in the live set and, if it is a
-// failed subagent, the failed list, as its status now says. Idempotent; the
-// indexes must be built. A job row re-runs it, so a kind or hidden flag a row
-// changes refiles the job; deriveJob's shell-to-monitor turn needs no refile,
-// as neither kind is ever filed.
+// trackJob files the job at position i in the live set, or takes it out, as
+// its status now says. Idempotent; the indexes must be built.
 func (s *State) trackJob(i int) {
-	j := &s.Jobs[i]
-	if proto.JobDone(j.Status) {
+	if proto.JobDone(s.Jobs[i].Status) {
 		delete(s.liveJobs, i)
 	} else {
 		s.liveJobs[i] = struct{}{}
-	}
-	var want int64
-	if failedAgent(j) {
-		want = j.FinishedSeq
-	}
-	had, filed := s.failedAt[i]
-	if filed && had == want {
-		return
-	}
-	if filed {
-		k := sort.Search(len(s.failedJobs), func(k int) bool { return s.failedJobs[k].seq >= had })
-		for ; k < len(s.failedJobs); k++ {
-			if s.failedJobs[k].at == i {
-				s.failedJobs = slices.Delete(s.failedJobs, k, k+1)
-				break
-			}
-		}
-		delete(s.failedAt, i)
-	}
-	if want > 0 {
-		// Almost always the newest finish, so the insert is an append.
-		k := sort.Search(len(s.failedJobs), func(k int) bool { return s.failedJobs[k].seq > want })
-		s.failedJobs = slices.Insert(s.failedJobs, k, jobSeq{seq: want, at: i})
-		s.failedAt[i] = want
 	}
 }
 
@@ -163,14 +119,13 @@ func (s *State) askingJob(call string) string {
 	return ""
 }
 
-// OwnWork is the thread's own running work by kind — never its children's —
-// and how many of its subagents failed after workAckSeq, the failures the
-// user has not dismissed (see failedAgent). Interrupted and stopped jobs are
-// not failures. Only listed jobs count: what is counted is what the work view
-// shows. It reads the live
-// set and the failed list, never the roster, so it is cheap on every event of
-// a thread with thousands of jobs.
-func (s *State) OwnWork(workAckSeq int64) (agents, shells, monitors, failed int) {
+// OwnWork is the thread's own running work by kind, never its children's.
+// Only listed jobs count: what is counted is what the work view shows. A
+// subagent that failed is not counted anywhere: the agent that started it has
+// its result, and either starts it again or says so in its reply. It reads
+// the live set, never the roster, so it is cheap on every event of a thread
+// with thousands of jobs.
+func (s *State) OwnWork() (agents, shells, monitors int) {
 	s.indexJobs()
 	for i := range s.liveJobs {
 		j := &s.Jobs[i]
@@ -186,16 +141,7 @@ func (s *State) OwnWork(workAckSeq int64) (agents, shells, monitors, failed int)
 			monitors++
 		}
 	}
-	k := sort.Search(len(s.failedJobs), func(k int) bool { return s.failedJobs[k].seq > workAckSeq })
-	return agents, shells, monitors, len(s.failedJobs) - k
-}
-
-// WireWindow is what a client's view of the thread's work is measured
-// against: the seq it was last viewed at, and the seq its failures were
-// dismissed up to.
-type WireWindow struct {
-	LastViewedSeq int64
-	WorkAckSeq    int64
+	return agents, shells, monitors
 }
 
 // WireCopyWindow returns a copy of s for a client: Items windowed to maxTop
@@ -204,16 +150,14 @@ type WireWindow struct {
 // what is kept is copied. maxTop <= 0 keeps every top-level item; the other
 // trims still apply.
 //
-// Jobs is the work window: the live jobs, the failed subagents
-// after w.WorkAckSeq, the newest WorkSinceViewed others finished after
-// w.LastViewedSeq, the jobs a kept item spawned, and every ancestor of
-// those. A finished shell is never sent otherwise. Only listed jobs count
-// toward the window; HistoryCount is how many listed finished jobs were left
-// out.
-func (s *State) WireCopyWindow(maxTop int, w WireWindow) *State {
+// Jobs is the work window: the live jobs, the newest WorkSinceViewed finished
+// after lastViewedSeq, the jobs a kept item spawned, and every ancestor of
+// those. Only listed jobs count toward the window; HistoryCount is how many
+// listed finished jobs were left out.
+func (s *State) WireCopyWindow(maxTop int, lastViewedSeq int64) *State {
 	out := s.wireBase(maxTop)
 	keep := s.jobsSpawnedBy(out.Items)
-	s.markWork(keep, w)
+	s.markWork(keep, lastViewedSeq)
 	out.Jobs = s.keptJobs(keep)
 	out.HistoryCount = s.leftOut(keep)
 	return out
@@ -222,31 +166,26 @@ func (s *State) WireCopyWindow(maxTop int, w WireWindow) *State {
 // WorkJobs is the thread's work window alone, as GET …/work serves it: the
 // jobs WireCopyWindow keeps apart from those the transcript spawned, and how
 // many finished jobs it left out.
-func (s *State) WorkJobs(lastViewedSeq, workAckSeq int64) (jobs []Job, historyCount int) {
+func (s *State) WorkJobs(lastViewedSeq int64) (jobs []Job, historyCount int) {
 	keep := make([]bool, len(s.Jobs))
-	s.markWork(keep, WireWindow{LastViewedSeq: lastViewedSeq, WorkAckSeq: workAckSeq})
+	s.markWork(keep, lastViewedSeq)
 	jobs = s.keptJobs(keep)
 	return jobs, s.leftOut(keep)
 }
 
 // markWork marks, by position, the listed jobs a work window holds (see
 // WireCopyWindow).
-func (s *State) markWork(keep []bool, w WireWindow) {
+func (s *State) markWork(keep []bool, lastViewedSeq int64) {
 	s.indexJobs()
 	for i := range s.liveJobs {
 		if listed(&s.Jobs[i]) {
 			keep[i] = true
 		}
 	}
-	k := sort.Search(len(s.failedJobs), func(k int) bool { return s.failedJobs[k].seq > w.WorkAckSeq })
-	for _, f := range s.failedJobs[k:] {
-		keep[f.at] = true
-	}
 	var since []int
 	for i := range s.Jobs {
 		j := &s.Jobs[i]
-		if listed(j) && proto.JobDone(j.Status) && j.FinishedSeq > w.LastViewedSeq &&
-			!(failedAgent(j) && j.FinishedSeq > w.WorkAckSeq) {
+		if listed(j) && proto.JobDone(j.Status) && j.FinishedSeq > lastViewedSeq {
 			since = append(since, i)
 		}
 	}

@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import { ringBusy, threadRollup, type WorkRollup } from "~/lib/work";
 import type { ThreadMeta } from "~/protocol";
-import { needsYou, rowOf, type ThreadTree } from "~/threadTree";
+import { hasFailed, needsYou, needsYouUnder, rowOf, type ThreadTree } from "~/threadTree";
 
 /** A listed child's state, as its dot draws it: the worst of its own and
     everything under it. Done children are not listed. */
@@ -38,15 +38,18 @@ export interface RowWork {
 }
 
 export const NO_ROW_WORK: RowWork = Object.freeze({
-  rollup: Object.freeze({ running: 0, watching: 0, needsYou: 0, failed: 0 }),
+  rollup: Object.freeze({ running: 0, watching: 0, needsYou: 0 }),
   ring: false,
   kids: Object.freeze([]) as unknown as ChildEntry[],
   done: 0,
 });
 
 function childState(tree: ThreadTree, c: ThreadMeta, r: WorkRollup): ChildState | null {
+  // The rollup is of what is under the child, so its own state is asked apart.
+  const asking = [...needsYouUnder(tree, c.id), ...(needsYou(c) ? [c] : [])];
+  // Red only when a failure is all it needs you for, wherever under it.
+  if (asking.length > 0) return asking.every(hasFailed) ? "failed" : "waiting";
   if (r.needsYou > 0) return "waiting";
-  if (needsYou(c) || r.failed > 0) return "failed";
   if (r.running > 0 || ringBusy(tree, c.id)) return "running";
   if (r.watching > 0) return "watching";
   return null;
@@ -71,7 +74,7 @@ export function rowWork(tree: ThreadTree, id: string): RowWork {
 }
 
 function sameRollup(a: WorkRollup, b: WorkRollup) {
-  return a.running === b.running && a.watching === b.watching && a.needsYou === b.needsYou && a.failed === b.failed;
+  return a.running === b.running && a.watching === b.watching && a.needsYou === b.needsYou;
 }
 
 function sameRowWork(a: RowWork, b: RowWork) {

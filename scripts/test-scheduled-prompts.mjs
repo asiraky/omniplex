@@ -93,13 +93,25 @@ async function hitLimit(pages, id, prompt, queued) {
   assert.ok(!(await deliveries()).includes(queued), "held queue was sent");
   return armed[0];
 }
-// The cards sit in the status bar's panel, closed until the bar is tapped. A
-// failed schedule opens it by itself, so it is only tapped while closed.
+// Schedules are rows of the Work view, which the bar above the composer opens:
+// beside the conversation on a desktop, a sheet over it on a phone.
 async function showSchedules(page) {
-  const bar = page.locator("[data-status-bar]");
-  await bar.waitFor();
-  if ((await bar.getAttribute("aria-expanded")) !== "true") await bar.click();
-  await page.getByRole("region", { name: "Scheduled messages" }).waitFor();
+  const rows = page.locator("[data-schedule-id]");
+  if (!(await rows.first().isVisible()))
+    await page.locator("[data-status-bar]").click();
+  await rows.first().waitFor();
+}
+// A row holds one line until it is pressed.
+async function expand(card) {
+  await card.waitFor();
+  const row = card.locator("button[aria-expanded]");
+  if ((await row.getAttribute("aria-expanded")) !== "true") await row.click();
+}
+async function closeSheet(page) {
+  const sheet = page.getByRole("dialog").filter({ hasText: "Scheduled" });
+  if (!(await sheet.count())) return;
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
 }
 // Scheduling sits in the send button's menu.
 async function scheduleSend(page) {
@@ -120,7 +132,7 @@ async function create(page, text, minutes = "60") {
   await dialog.waitFor({ state: "hidden" });
   await showSchedules(page);
   const card = page.locator("[data-schedule-id]").filter({ hasText: text });
-  await card.waitFor();
+  await expand(card);
   return card;
 }
 try {
@@ -157,14 +169,14 @@ try {
     .filter({ hasText: "Edited overnight work" });
   await card.waitFor();
   await page.reload();
-  // Open or closed is not kept: a reload starts closed.
+  // Which row is open is not kept: a reload starts with none.
   await showSchedules(page);
-  await card.waitFor();
+  await expand(card);
   await page.screenshot({
     animations: "disabled",
     path: `${artifacts}/scheduled-prompts-desktop.png`,
   });
-  await card.getByRole("button", { name: "Cancel", exact: true }).click();
+  await card.getByRole("button", { name: "Delete", exact: true }).click();
   await card.waitFor({ state: "hidden" });
   card = await create(page, "Send this now");
   await card.getByRole("button", { name: "Send now", exact: true }).click();
@@ -195,7 +207,8 @@ try {
   card = page
     .locator("[data-schedule-id]")
     .filter({ hasText: "Absolute timezone check" });
-  await card.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expand(card);
+  await card.getByRole("button", { name: "Delete", exact: true }).click();
   await card.waitFor({ state: "hidden" });
   await context.close();
   ({ context, page } = await open(390));
@@ -237,10 +250,12 @@ try {
     path: `${artifacts}/schedule-dialog-mobile.png`,
   });
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await closeSheet(page);
   card = await create(page, "FAIL scheduled delivery");
   await card.getByRole("button", { name: "Send now", exact: true }).click();
   await card.getByText("test provider is out of tokens").waitFor();
-  await card.getByRole("button", { name: "Cancel", exact: true }).click();
+  await card.getByRole("button", { name: "Delete", exact: true }).click();
   await card.waitFor({ state: "hidden" });
   await context.close();
   // A usage limit arms a continuation and holds the queue behind it.

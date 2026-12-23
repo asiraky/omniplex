@@ -342,9 +342,10 @@ function applyJob(s: ThreadState, ev: Event, p: JobPayload, row: "started" | "up
   j.lastActivityAt = Math.max(j.lastActivityAt ?? 0, ts);
   if (p.status) {
     // A finished job reported running again was reopened (a Codex subagent
-    // taking a new turn): its elapsed clock runs again, and it has no finish
-    // or exit status until it ends again.
+    // taking a new turn): its elapsed clock runs again, and it has no finish,
+    // exit status or error until it ends again.
     if (row !== "finished" && !jobDone(p.status)) {
+      if (jobDone(j.status)) j.error = p.error || undefined;
       j.finishedAt = undefined;
       j.finishedSeq = undefined;
       j.exitCode = undefined;

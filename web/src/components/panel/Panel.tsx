@@ -31,7 +31,7 @@ import { EnteredContext } from "~/components/ui/entered";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import { dragColumnEdge } from "~/lib/columnDrag";
 import { fileIconFor } from "~/lib/fileIcons";
-import { tabBadge, threadRollup } from "~/lib/work";
+import { beside, tabBadge } from "~/lib/work";
 import type { Artefact } from "~/lib/artefacts";
 import {
   artefactSurface,
@@ -415,12 +415,12 @@ function PanelBody({
     setPanel((p) => openSurface(p, fileSurface(path)));
   }, []);
 
-  // What the tabs show of the thread. The Work tab's badge is the strip's
-  // count, off the same rollup: the list rows, never the jobs themselves, so
-  // a job's progress does not rerender the panel.
+  // What the tabs show of the thread. The Work tab's badge counts
+  // what the bar above the composer does, off the list rows, never the jobs
+  // themselves, so a job's progress does not rerender the panel.
   const { artefacts } = useThread(useThreadStore(), panelFields, shallow);
   const badge = useMemo(
-    () => (threads ? tabBadge(threadRollup(threadTree(threads), threadId)) : null),
+    () => (threads ? tabBadge(beside(threadTree(threads), threadId)) : null),
     [threads, threadId],
   );
   const openArtefact = useCallback(
@@ -482,7 +482,6 @@ function PanelBody({
                       className={cn(
                         "rounded-full px-1.5 text-[10px] tabular-nums",
                         badge.tone === "amber" && "bg-attention font-semibold text-[color:oklch(0.2_0.02_70)]",
-                        badge.tone === "red" && "bg-destructive font-semibold text-white",
                         badge.tone === "plain" && "bg-muted text-muted-foreground",
                       )}
                     >

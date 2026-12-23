@@ -52,7 +52,9 @@ function Thread() {
         lastViewedSeq={0}
         panel={panel}
         clientRef={{ current: null }}
-        onAckWork={() => {}}
+        schedulesDisabled={false}
+        onEditSchedule={() => {}}
+        onScheduleAction={async () => {}}
         resolvePermissionIn={() => {}}
         focusQuestion={() => {}}
         childPrompts={{ prompts: [], resolvePermission: () => {}, resolveElicitation: () => {} }}

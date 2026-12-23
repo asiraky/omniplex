@@ -45,6 +45,7 @@ function mount(
       phone={false}
       actions={opts.actions ?? [STOP]}
       onAction={onAction}
+      back="All work"
       onBack={() => {}}
       onCopy={onCopy}
       canJump={opts.canJump ?? true}
@@ -167,6 +168,7 @@ describe("TailView", () => {
         phone={false}
         actions={[STOP]}
         onAction={() => {}}
+        back="All work"
         onBack={() => {}}
         onCopy={() => {}}
         canJump={false}

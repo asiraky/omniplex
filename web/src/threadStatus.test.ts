@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { attentionLabel, newCount, rowStatus } from "./threadStatus";
+import { attentionLabel, newCount, rowStatus, wantsYou } from "./threadStatus";
 import type { ThreadMeta } from "~/protocol";
 
 const thread = (over: Partial<ThreadMeta>): ThreadMeta =>
@@ -48,8 +48,14 @@ describe("rowStatus", () => {
   it("says it needs you over any work still running", () => {
     for (const attention of ["working", "background"] as const) {
       expect(rowStatus(thread({ attention, lastViewedSeq: 1, askSeq: 9 }))).toBe("new");
-      expect(rowStatus(thread({ attention, lastViewedSeq: 1, failSeq: 9 }))).toBe("new");
     }
+  });
+
+  it("holds a failure against a thread only until it is working again, or closed", () => {
+    const failing = { lastViewedSeq: 1, failSeq: 9 };
+    expect(rowStatus(thread({ ...failing, attention: "needs_prompt" }))).toBe("new");
+    expect(rowStatus(thread({ ...failing, attention: "working" }))).toBe("busy");
+    expect(wantsYou(thread({ ...failing, attention: "closed" }))).toBe(false);
   });
 
   it("shows a done raised past background work from before the request", () => {
@@ -84,9 +90,15 @@ describe("newCount", () => {
 
 describe("attentionLabel", () => {
   it("tells a stopped thread whose last turn failed from one that finished", () => {
-    expect(attentionLabel(thread({ attention: "needs_prompt", turnFailed: true }))?.tone).toBe(
-      "failed",
-    );
+    expect(attentionLabel(thread({ attention: "needs_prompt", turnFailed: true, failSeq: 9 }))).toEqual({
+      label: "Last turn failed",
+      tone: "failed",
+    });
+    // A failure that is its parent's to deal with is a fact, not an alarm.
+    expect(attentionLabel(thread({ attention: "needs_prompt", turnFailed: true }))).toEqual({
+      label: "Last turn failed",
+      tone: "quiet",
+    });
     expect(attentionLabel(thread({ attention: "needs_prompt" }))?.tone).toBe("quiet");
   });
 

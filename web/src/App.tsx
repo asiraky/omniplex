@@ -732,8 +732,6 @@ export function App() {
                 find={find}
                 onOpenThread={showThread}
                 clientRef={clientRef}
-                onAckWork={wire.ackWork}
-                pageVisible={pageVisible}
               />
             ) : nav.creating?.assistant ? (
               <AssistantDraft

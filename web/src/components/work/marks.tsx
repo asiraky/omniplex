@@ -1,11 +1,11 @@
 import { BotIcon, EyeIcon, MessageSquareIcon, TerminalIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
-import type { LiveRow, WorkNode, WorkState } from "~/lib/work";
+import type { WorkNode, WorkState } from "~/lib/work";
 
 type Kind = WorkNode["kind"];
 
-/** A node's state as an 8px dot (design 2.7). Shells and monitors that run
+/** A node's state as an 8px dot . Shells and monitors that run
     are a steady grey: shown, never a reason to look. */
 export function StateDot({ state, kind, className }: { state: WorkState; kind: Kind; className?: string }) {
   const watch = kind === "shell" || kind === "monitor";
@@ -27,11 +27,6 @@ export function StateDot({ state, kind, className }: { state: WorkState; kind: K
       />
     </span>
   );
-}
-
-/** A strip row's dot: grey for work nobody waits on. */
-export function RowDot({ row }: { row: LiveRow }) {
-  return <StateDot state={row.state} kind={row.muted ? "shell" : row.node.kind} />;
 }
 
 export function KindIcon({ kind, className }: { kind: Kind; className?: string }) {

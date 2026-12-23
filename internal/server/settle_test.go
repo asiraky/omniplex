@@ -204,7 +204,10 @@ func TestAnOlderChildSentWorkDuringARequestHoldsItsDone(t *testing.T) {
 	eventually(t, "done", func() bool { return r.dones(parent) == 1 })
 }
 
-func TestADelegatedThreadsFailuresArePushedOncePerEpisode(t *testing.T) {
+// A delegated thread's failure is the parent's to deal with, and it is woken
+// with it. Only a turn the person sent there themselves is pushed to them when
+// it fails, once per episode.
+func TestADelegatedThreadsFailuresArePushedOnlyForThePersonsTurns(t *testing.T) {
 	r := newOrchRig(t)
 	parent, _ := r.parent()
 	failures := func(id string) int {
@@ -220,21 +223,39 @@ func TestADelegatedThreadsFailuresArePushedOncePerEpisode(t *testing.T) {
 	}
 	child := r.delegate(parent, "FAIL one")
 	r.idleAfter(child, 1)
-	eventually(t, "the failure is pushed", func() bool { return failures(child) == 1 })
+	eventually(t, "the parent is woken with the failure", func() bool { return len(r.wakes(parent)) == 1 })
+	time.Sleep(3 * wakeWindow)
+	if n := failures(child); n != 0 {
+		t.Fatalf("%d failure pushes for the parent's own turn, want none", n)
+	}
+	if m, err := r.st.Thread(context.Background(), child); err != nil || m.FailSeq != 0 {
+		t.Fatalf("the row holds failure %d (%v), want none", m.FailSeq, err)
+	}
+
+	a, err := r.mgr.Get(context.Background(), child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := func(prompt string, turns int) {
+		t.Helper()
+		if _, err := a.Prompt(context.Background(), prompt, nil, proto.OriginHuman); err != nil {
+			t.Fatal(err)
+		}
+		r.idleAfter(child, turns)
+	}
+	mine("FAIL two", 2)
+	eventually(t, "the person's failure is pushed", func() bool { return failures(child) == 1 })
 
 	// It fails again before any turn succeeds: the same episode.
-	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "FAIL two"})
-	r.idleAfter(child, 2)
+	mine("FAIL three", 3)
 	time.Sleep(3 * wakeWindow)
 	if n := failures(child); n != 1 {
 		t.Fatalf("%d failure pushes after a second failure in a row, want 1", n)
 	}
 
 	// A turn that succeeds ends the episode; the next failure is news.
-	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "fine"})
-	r.idleAfter(child, 3)
-	r.ok(parent, "thread_send", map[string]any{"id": child, "prompt": "FAIL three"})
-	r.idleAfter(child, 4)
+	mine("fine", 4)
+	mine("FAIL four", 5)
 	eventually(t, "the new failure is pushed", func() bool { return failures(child) == 2 })
 }
 

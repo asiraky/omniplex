@@ -30,11 +30,7 @@ export function isLive(j: Job): boolean {
   return !jobDone(j.status) && j.kind !== "inert";
 }
 
-/** How many agents, shells and monitors are running or paused. */
-export function liveJobCount(jobs: Job[]): number {
-  return jobs.filter((j) => !jobDone(j.status) && j.kind !== "inert").length;
-}
-
+/** A job whose start never came has no name, only what it last said. */
 export function jobLabel(j: Job): string {
-  return j.name || j.workflowName || j.role || j.taskType || j.id;
+  return j.name || j.workflowName || j.role || j.taskType || j.activity || j.id;
 }

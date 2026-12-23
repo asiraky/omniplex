@@ -27,16 +27,16 @@ const threadNode = (over: Partial<ThreadMeta>): WorkNode => ({
   moreDone: 0,
 });
 
-const own: Parameters<typeof nodeActions>[1] = { rootId: "s1", ownerId: "s1", workAckSeq: 0 };
-const keys = (n: WorkNode, ctx = own) => nodeActions(n, ctx).map((a) => a.key);
+const keys = (n: WorkNode, harness?: string) => nodeActions(n, "s1", harness).map((a) => a.key);
 
 describe("nodeActions", () => {
   it("lets a running shell of this thread be tailed, stopped, copied and found", () => {
     expect(keys(jobNode(job()))).toEqual(["tail", "stop", "copy", "jump"]);
   });
 
-  it("finds no call for a job of another thread, whose transcript is not on screen", () => {
-    expect(keys(jobNode(job()), { rootId: "s1", ownerId: "c1", workAckSeq: 0 })).toEqual(["tail", "stop", "copy"]);
+  it("finds a job the chat can place, by its call or by the agent it ran under, and no other", () => {
+    expect(keys(jobNode(job({ toolCallId: undefined, parentJobId: "a1" })))).toContain("jump");
+    expect(keys(jobNode(job({ toolCallId: undefined })))).not.toContain("jump");
   });
 
   it("opens an agent rather than tailing it, and has no command to copy", () => {
@@ -54,19 +54,13 @@ describe("nodeActions", () => {
   });
 
   it("offers no stop for a job of a Pi thread, whose harness cannot stop one", () => {
-    expect(keys(jobNode(job()), { ...own, harness: "pi" })).toEqual(["tail", "copy", "jump"]);
-    expect(keys(jobNode(job()), { ...own, harness: "claude" })).toContain("stop");
+    expect(keys(jobNode(job()), "pi")).toEqual(["tail", "copy", "jump"]);
+    expect(keys(jobNode(job()), "claude")).toContain("stop");
   });
 
-  it("dismisses a failed subagent until it is acknowledged", () => {
-    const failed = jobNode(job({ kind: "agent", status: "failed", finishedSeq: 5 }));
-    expect(keys(failed, { ...own, workAckSeq: 4 })).toEqual(["open", "jump", "dismiss"]);
-    expect(keys(failed, { ...own, workAckSeq: 5 })).toEqual(["open", "jump"]);
-  });
-
-  it("never dismisses a failed shell or monitor: there is nothing to dismiss", () => {
-    for (const kind of ["shell", "monitor"] as const)
-      expect(keys(jobNode(job({ kind, status: "failed", finishedSeq: 5 })), { ...own, workAckSeq: 0 })).not.toContain("dismiss");
+  it("offers nothing more for a failed job than for one that finished", () => {
+    for (const kind of ["agent", "shell", "monitor"] as const)
+      expect(keys(jobNode(job({ kind, status: "failed", finishedSeq: 5 })))).toEqual(keys(jobNode(job({ kind, status: "completed" }))));
   });
 
   it("interrupts a child thread that is working, or still has work running", () => {

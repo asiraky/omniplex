@@ -1200,15 +1200,16 @@ describe("delegated threads", () => {
     expect(chips("a")).toBe("4 watching");
   });
 
-  it("counts a delegated thread's failures and questions on the parent, worst first", () => {
+  it("counts the delegated threads that failed or ask on the parent", () => {
     renderSidebar({
       threads: [
         thread("a"),
-        thread("k1", { parentId: "a", work: { f: 1 } }),
+        thread("k1", { parentId: "a", turnFailed: true, failSeq: 2, lastViewedSeq: 1 }),
+        thread("recovered", { parentId: "a", failSeq: 0, lastViewedSeq: 1 }),
         thread("k2", { parentId: "a", attention: "needs_answer" }),
       ],
     });
-    expect(chips("a")).toBe("1 needs you, 1 failed");
+    expect(chips("a")).toBe("2 needs you");
   });
 
   describe("children disclosure", () => {

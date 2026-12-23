@@ -15,8 +15,8 @@ import (
 
 // seedWorkThread writes thread w1: turn u1 starts agent a1 (left running),
 // 25 shells that complete and a subagent, f1, that fails; turn u2 runs 5 more
-// shells to completion. It returns the head seq and f1's finishing seq.
-func seedWorkThread(t *testing.T, st *store.Store) (head, failedAt int64) {
+// shells to completion. It returns the head seq.
+func seedWorkThread(t *testing.T, st *store.Store) (head int64) {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
@@ -43,14 +43,14 @@ func seedWorkThread(t *testing.T, st *store.Store) (head, failedAt int64) {
 	for i := 1; i <= 25; i++ {
 		shell(fmt.Sprintf("s%d", i), proto.JobCompleted)
 	}
-	failedAt = job("f1", proto.JobAgent, proto.JobFailed)
+	job("f1", proto.JobAgent, proto.JobFailed)
 	add(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "u1", StopReason: "end_turn"}))
 	add(proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "u2", Prompt: "more"}))
 	for i := 26; i <= 30; i++ {
 		shell(fmt.Sprintf("s%d", i), proto.JobCompleted)
 	}
 	add(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "u2", StopReason: "end_turn"}))
-	return head, failedAt
+	return head
 }
 
 type workReply struct {
@@ -58,7 +58,6 @@ type workReply struct {
 	Pending       []projection.PendingPermission `json:"pending"`
 	HistoryCount  int                            `json:"historyCount"`
 	LastViewedSeq int64                          `json:"lastViewedSeq"`
-	WorkAckSeq    int64                          `json:"workAckSeq"`
 }
 
 func jobIDs(jobs []projection.Job) map[string]bool {
@@ -70,11 +69,11 @@ func jobIDs(jobs []projection.Job) map[string]bool {
 }
 
 // /work answers for a thread nothing has loaded, and its window narrows as
-// the reader views and dismisses: unread finishes (newest 20), unacked
-// failures and live jobs, with the rest counted as history.
-func TestWorkWindowFollowsTheReadAndAckCursors(t *testing.T) {
+// the reader views: unread finishes (newest 20, failed ones included) and
+// live jobs, with the rest counted as history.
+func TestWorkWindowFollowsTheReadCursor(t *testing.T) {
 	handler, _, st := testServerWithStore(t)
-	head, failedAt := seedWorkThread(t, st)
+	head := seedWorkThread(t, st)
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 	url := ts.URL + "/api/threads/w1/work"
@@ -85,11 +84,11 @@ func TestWorkWindowFollowsTheReadAndAckCursors(t *testing.T) {
 		t.Fatalf("work on an unloaded thread: status %d", code)
 	}
 	ids := jobIDs(w.Jobs)
-	if len(w.Jobs) != 22 || !ids["a1"] || !ids["f1"] || !ids["s30"] || !ids["s11"] || ids["s10"] {
-		t.Fatalf("unread window = %v, want a1, f1 and s11..s30", ids)
+	if len(w.Jobs) != 21 || !ids["a1"] || !ids["f1"] || !ids["s30"] || !ids["s12"] || ids["s11"] {
+		t.Fatalf("unread window = %v, want a1, f1 and s12..s30", ids)
 	}
-	if w.HistoryCount != 10 || w.Pending == nil || w.LastViewedSeq != 0 || w.WorkAckSeq != 0 {
-		t.Fatalf("unread window: history %d, pending %v, cursors %d/%d; want 10, [], 0/0", w.HistoryCount, w.Pending, w.LastViewedSeq, w.WorkAckSeq)
+	if w.HistoryCount != 11 || w.Pending == nil || w.LastViewedSeq != 0 {
+		t.Fatalf("unread window: history %d, pending %v, cursor %d; want 11, [], 0", w.HistoryCount, w.Pending, w.LastViewedSeq)
 	}
 
 	if err := st.MarkThreadViewed(ctx, "w1", head); err != nil {
@@ -97,25 +96,16 @@ func TestWorkWindowFollowsTheReadAndAckCursors(t *testing.T) {
 	}
 	w = workReply{}
 	getJSON(t, url, &w)
-	if ids := jobIDs(w.Jobs); len(w.Jobs) != 2 || !ids["a1"] || !ids["f1"] || w.HistoryCount != 30 || w.LastViewedSeq != head {
-		t.Fatalf("viewed window = %v, history %d, viewed %d; want a1 and f1, 30, %d", ids, w.HistoryCount, w.LastViewedSeq, head)
-	}
-
-	if err := st.AckWork(ctx, "w1", failedAt); err != nil {
-		t.Fatal(err)
-	}
-	w = workReply{}
-	getJSON(t, url, &w)
-	if len(w.Jobs) != 1 || w.Jobs[0].ID != "a1" || w.HistoryCount != 31 || w.WorkAckSeq != failedAt {
-		t.Fatalf("acked window = %v, history %d, ack %d; want a1 alone, 31, %d", jobIDs(w.Jobs), w.HistoryCount, w.WorkAckSeq, failedAt)
+	if ids := jobIDs(w.Jobs); len(w.Jobs) != 1 || !ids["a1"] || w.HistoryCount != 31 || w.LastViewedSeq != head {
+		t.Fatalf("viewed window = %v, history %d, viewed %d; want a1 alone, 31, %d", ids, w.HistoryCount, w.LastViewedSeq, head)
 	}
 }
 
 // The snapshot carries the same window: a thread read to its head sends no
-// finished shell but the failure nobody dismissed.
+// finished job, a failed one included.
 func TestSnapshotLeavesReadFinishedShellsToHistory(t *testing.T) {
 	handler, _, st := testServerWithStore(t)
-	head, _ := seedWorkThread(t, st)
+	head := seedWorkThread(t, st)
 	if err := st.MarkThreadViewed(context.Background(), "w1", head); err != nil {
 		t.Fatal(err)
 	}
@@ -126,8 +116,8 @@ func TestSnapshotLeavesReadFinishedShellsToHistory(t *testing.T) {
 	if code := getJSON(t, ts.URL+"/api/threads/w1", &snap); code != http.StatusOK {
 		t.Fatalf("snapshot: status %d", code)
 	}
-	if ids := jobIDs(snap.Jobs); len(snap.Jobs) != 2 || !ids["a1"] || !ids["f1"] || snap.HistoryCount != 30 {
-		t.Fatalf("snapshot jobs = %v, history %d; want a1 and f1, 30", ids, snap.HistoryCount)
+	if ids := jobIDs(snap.Jobs); len(snap.Jobs) != 1 || !ids["a1"] || snap.HistoryCount != 31 {
+		t.Fatalf("snapshot jobs = %v, history %d; want a1 alone, 31", ids, snap.HistoryCount)
 	}
 }
 

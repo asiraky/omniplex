@@ -38,7 +38,7 @@ describe("a background shell's card", () => {
     );
     expect(screen.getByText("cmd a")).toBeTruthy();
     expect(screen.getByText("running")).toBeTruthy();
-    // What it is doing ticks in the strip, not here.
+    // What it is doing ticks in the Work view, not here.
     expect(screen.queryByText("ok pkg/a")).toBeNull();
 
     act(() =>

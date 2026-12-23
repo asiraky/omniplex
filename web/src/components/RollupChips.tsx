@@ -1,3 +1,5 @@
+import { BellIcon, SquareTerminalIcon } from "lucide-react";
+
 import { cn } from "~/lib/utils";
 import type { WorkRollup } from "~/lib/work";
 
@@ -10,11 +12,10 @@ function Chip({ kind, count }: { kind: ChipKind; count: number }) {
   switch (kind) {
     case "needsYou":
       // Dark ink on amber in both themes: the amber is light in both.
-      return <span className={`${CHIP} bg-attention font-semibold text-[color:oklch(0.2_0.02_70)]`}>!{count}</span>;
-    case "failed":
       return (
-        <span className={`${CHIP} bg-[color-mix(in_oklch,var(--destructive)_85%,black)] font-semibold text-white`}>
-          ✕{count}
+        <span className={`${CHIP} bg-attention font-semibold text-[color:oklch(0.2_0.02_70)]`}>
+          <BellIcon className="size-2.5" />
+          {count}
         </span>
       );
     case "running":
@@ -26,14 +27,19 @@ function Chip({ kind, count }: { kind: ChipKind; count: number }) {
       );
     case "watching":
       // Ghost: shells and monitors are shown, never a reason to look.
-      return <span className={`${CHIP} border-border text-muted-foreground border`}>▸{count}</span>;
+      return (
+        <span className={`${CHIP} border-border text-muted-foreground border`}>
+          <SquareTerminalIcon className="size-2.5" />
+          {count}
+        </span>
+      );
   }
 }
 
 /**
- * What a thread's work amounts to, as chips: `!N` needs you, `✕N` failed,
- * `●N` running (agents and delegated threads), `▸N` watching (shells and
- * monitors). Nothing at all when there is nothing.
+ * What a thread's work amounts to, as chips: what needs you
+ * (amber), what runs (agents and delegated threads), and the shells and
+ * monitors in the background. Nothing at all when there is nothing.
  */
 export function RollupChips({ rollup, className }: { rollup: WorkRollup; className?: string }) {
   const chips = rollupChips(rollup);

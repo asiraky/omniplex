@@ -226,3 +226,43 @@ func TestAStoppedRequestClearsTheRowsRequest(t *testing.T) {
 		t.Fatalf("request after a stop: request %d at %d, want %d at %d", m.RequestSeq, m.RequestAt, next.Seq, next.Timestamp)
 	}
 }
+
+// A failure stays on the row while the thread is failing and goes once it is
+// not: a turn that ended well, or the failed turn rewound away. An interrupt
+// and another failure leave it.
+func TestTheRowsFailureGoesOnceTheThreadIsPastIt(t *testing.T) {
+	finished := func(stop string) proto.Emission {
+		return proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t2", StopReason: stop})
+	}
+	for name, tc := range map[string]struct {
+		next proto.Emission
+		kept bool
+	}{
+		"a turn ended well":   {finished(proto.StopEndTurn), false},
+		"a turn ran long":     {finished(proto.StopMaxTokens), false},
+		"a turn was stopped":  {finished(proto.StopCancelled), true},
+		"a turn failed again": {finished(proto.StopError), true},
+		"a turn started":      {proto.Emit(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t2"}), true},
+		"it was rewound":      {proto.Emit(proto.ThreadRewound, proto.ThreadRewoundPayload{TurnID: "t1"}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			ctx := context.Background()
+			mustCreateThread(t, s, "s1")
+			fail, err := s.Append(ctx, "s1", proto.Emit(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalFailed}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Append(ctx, "s1", tc.next); err != nil {
+				t.Fatal(err)
+			}
+			want := int64(0)
+			if tc.kept {
+				want = fail.Seq
+			}
+			if m, err := s.Thread(ctx, "s1"); err != nil || m.FailSeq != want {
+				t.Fatalf("fail seq = %d (%v), want %d", m.FailSeq, err, want)
+			}
+		})
+	}
+}

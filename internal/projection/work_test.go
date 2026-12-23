@@ -325,47 +325,62 @@ func TestPendingPermissionNamesItsJob(t *testing.T) {
 	}
 }
 
-// OwnWork counts live jobs by kind, and failed subagents after the ack seq.
-// A stop or interrupt is not a failure, a reopened failure stops counting,
-// and the counts follow a snapshot and a rewind.
+// OwnWork counts live jobs by kind and nothing that has finished, however it
+// ended. The counts follow a snapshot, a reopen and a rewind.
 func TestOwnWork(t *testing.T) {
 	th := subagent(t)
 	th.startJob("a2", "", "local_agent")
 	th.startJob("sh1", "", "local_bash")
 	th.apply(proto.JobStarted, proto.JobPayload{JobID: "m1", Kind: proto.JobMonitor})
 	th.startJob("p1", "", "plan")
-	check := func(ack int64, a, sh, m, f int) {
+	check := func(a, sh, m int) {
 		t.Helper()
-		ga, gs, gm, gf := th.s.OwnWork(ack)
-		if ga != a || gs != sh || gm != m || gf != f {
-			t.Fatalf("OwnWork(%d) = %d,%d,%d,%d, want %d,%d,%d,%d", ack, ga, gs, gm, gf, a, sh, m, f)
+		if ga, gs, gm := th.s.OwnWork(); ga != a || gs != sh || gm != m {
+			t.Fatalf("OwnWork = %d,%d,%d, want %d,%d,%d", ga, gs, gm, a, sh, m)
 		}
 	}
-	check(0, 2, 1, 1, 0)
+	check(2, 1, 1)
 
-	f1 := th.finishJob("a1", proto.JobFailed)
+	th.finishJob("a1", proto.JobFailed)
 	th.finishJob("m1", proto.JobStopped)
 	th.finishJob("sh1", proto.JobInterrupted)
-	f2 := th.apply(proto.JobUpdated, proto.JobPayload{JobID: "a2", Status: proto.JobFailed})
-	check(0, 0, 0, 0, 2)
-	check(f1, 0, 0, 0, 1)
-	check(f2, 0, 0, 0, 0)
+	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "a2", Status: proto.JobFailed})
+	check(0, 0, 0)
 
 	th.s = roundTrip(t, th.s)
-	check(f1, 0, 0, 0, 1)
+	check(0, 0, 0)
 
-	// A failure reported running again is not a failure any more.
 	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "a2", Status: proto.JobRunning})
-	check(0, 1, 0, 0, 1)
+	check(1, 0, 0)
 
 	// A rewind past the turn takes its jobs and their counts with it.
 	th.apply(proto.ThreadRewound, proto.ThreadRewoundPayload{TurnID: "t1", At: 0})
-	check(0, 0, 0, 0, 0)
+	check(0, 0, 0)
+}
+
+// A subagent that hit a usage limit and was then restarted is running again,
+// with nothing left over from the attempt that failed. Its next finish says
+// how that attempt ended.
+func TestReopenedJobDropsItsError(t *testing.T) {
+	th := newThread(t)
+	th.startJob("a1", "", "local_agent")
+	th.apply(proto.JobFinished, proto.JobPayload{JobID: "a1", Status: proto.JobFailed, Error: "weekly limit"})
+	if j := th.s.job("a1"); j.Error != "weekly limit" {
+		t.Fatalf("failed job error = %q", j.Error)
+	}
+	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "a1", Status: proto.JobRunning})
+	if j := th.s.job("a1"); j.Error != "" || j.Status != proto.JobRunning {
+		t.Fatalf("reopened job = %q %q, want running with no error", j.Status, j.Error)
+	}
+	th.finishJob("a1", proto.JobCompleted)
+	if j := th.s.job("a1"); j.Error != "" || j.Status != proto.JobCompleted {
+		t.Fatalf("finished job = %q %q, want completed with no error", j.Status, j.Error)
+	}
 }
 
 // A job the harness hides, and its own housekeeping, are never listed in
-// the work view, so they are never counted either: no running count, no
-// failure to dismiss, nothing in the window, the history or its count.
+// the work view, so they are never counted either: nothing running, in the
+// window, in the history or in its count.
 func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -379,26 +394,26 @@ func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
 			th.apply(proto.JobStarted, tc.start)
 			th.startJob("y", "", "local_agent")
 			th.finishJob("y", proto.JobCompleted)
-			if a, sh, m, f := th.s.OwnWork(0); a+sh+m+f != 0 {
-				t.Fatalf("live: OwnWork = %d,%d,%d,%d, want nothing", a, sh, m, f)
+			if a, sh, m := th.s.OwnWork(); a+sh+m != 0 {
+				t.Fatalf("live: OwnWork = %d,%d,%d, want nothing", a, sh, m)
 			}
-			if jobs, _ := th.s.WorkJobs(0, 0); !reflect.DeepEqual(jobIDs(jobs), []string{"y"}) {
+			if jobs, _ := th.s.WorkJobs(0); !reflect.DeepEqual(jobIDs(jobs), []string{"y"}) {
 				t.Fatalf("live: WorkJobs = %v, want y alone", jobIDs(jobs))
 			}
 
 			th.finishJob("x", proto.JobFailed)
 			for _, s := range []*State{th.s, roundTrip(t, th.s)} {
-				if a, sh, m, f := s.OwnWork(0); a+sh+m+f != 0 {
-					t.Fatalf("failed: OwnWork = %d,%d,%d,%d, want nothing", a, sh, m, f)
+				if a, sh, m := s.OwnWork(); a+sh+m != 0 {
+					t.Fatalf("failed: OwnWork = %d,%d,%d, want nothing", a, sh, m)
 				}
-				jobs, history := s.WorkJobs(0, 0)
+				jobs, history := s.WorkJobs(0)
 				if !reflect.DeepEqual(jobIDs(jobs), []string{"y"}) || history != 0 {
 					t.Fatalf("failed: WorkJobs = %v history %d, want y and 0", jobIDs(jobs), history)
 				}
-				if _, history := s.WorkJobs(th.seq, th.seq); history != 1 {
+				if _, history := s.WorkJobs(th.seq); history != 1 {
 					t.Fatalf("failed, viewed: history = %d, want 1 (y)", history)
 				}
-				if w := s.WireCopyWindow(0, WireWindow{LastViewedSeq: th.seq, WorkAckSeq: 0}); len(w.Jobs) != 0 || w.HistoryCount != 1 {
+				if w := s.WireCopyWindow(0, th.seq); len(w.Jobs) != 0 || w.HistoryCount != 1 {
 					t.Fatalf("failed: window = %v history %d, want none and 1", jobIDs(w.Jobs), w.HistoryCount)
 				}
 				turns, _ := s.WorkHistory(0, 0)
@@ -408,27 +423,12 @@ func TestUnlistedJobsAreLeftOutOfWork(t *testing.T) {
 			}
 		})
 	}
-
-	// Hidden on a later row takes back a failure already counted.
-	th := newThread(t)
-	th.startJob("x", "", "local_agent")
-	th.finishJob("x", proto.JobFailed)
-	if _, _, _, f := th.s.OwnWork(0); f != 1 {
-		t.Fatalf("failed = %d, want 1", f)
-	}
-	th.apply(proto.JobUpdated, proto.JobPayload{JobID: "x", Hidden: true})
-	if _, _, _, f := th.s.OwnWork(0); f != 0 {
-		t.Fatalf("failed after hidden = %d, want 0", f)
-	}
 }
 
-// A shell or monitor that fails is finished work, not a failure: at any depth
-// it adds nothing to the failed count and is never held in the window as one.
-// It is in the window while it finished since the thread was last viewed, and
-// in history after. A failed subagent beside them counts until acked. Neither
-// a shell turning out to be a monitor after it failed nor a later row hiding
-// it brings a count back.
-func TestFailedShellsAndMonitorsAreFinishedWork(t *testing.T) {
+// A job that fails is finished work like any other, whatever its kind and
+// depth: it is in the window while it finished since the thread was last
+// viewed, and in history after. Nothing holds it there for having failed.
+func TestFailedJobsAreFinishedWork(t *testing.T) {
 	th := subagent(t)
 	th.startJob("sh", "", "local_bash")
 	th.apply(proto.JobStarted, proto.JobPayload{JobID: "m", Kind: proto.JobMonitor})
@@ -457,16 +457,13 @@ func TestFailedShellsAndMonitorsAreFinishedWork(t *testing.T) {
 	finished := []string{"sh", "m", "sub-sh", "sub-mon", "late-mon"}
 
 	for _, s := range []*State{th.s, roundTrip(t, th.s)} {
-		if _, _, _, f := s.OwnWork(0); f != 0 {
-			t.Fatalf("failed = %d, want 0", f)
-		}
-		// Since viewed, with nothing acked: in the window as finished work.
-		jobs, history := s.WorkJobs(viewed, 0)
+		// Since viewed: in the window as finished work.
+		jobs, history := s.WorkJobs(viewed)
 		if got, want := jobIDs(jobs), append([]string{"a1"}, finished...); !reflect.DeepEqual(got, want) || history != 0 {
 			t.Fatalf("since viewed: WorkJobs = %v history %d, want %v and 0", got, history, want)
 		}
 		// Viewed since: out of the window, and in history.
-		jobs, history = s.WorkJobs(th.seq, 0)
+		jobs, history = s.WorkJobs(th.seq)
 		if got := jobIDs(jobs); !reflect.DeepEqual(got, []string{"a1"}) || history != len(finished) {
 			t.Fatalf("viewed: WorkJobs = %v history %d, want a1 and %d", got, history, len(finished))
 		}
@@ -483,24 +480,18 @@ func TestFailedShellsAndMonitorsAreFinishedWork(t *testing.T) {
 		}
 	}
 
-	// The subagent that ran them failing is a failure, until it is acked.
-	f := th.finishJob("a1", proto.JobFailed)
-	if _, _, _, n := th.s.OwnWork(0); n != 1 {
-		t.Fatalf("agent failed: failed = %d, want 1", n)
+	// The subagent that ran them failing is no different.
+	seen := th.seq
+	th.finishJob("a1", proto.JobFailed)
+	if jobs, _ := th.s.WorkJobs(seen); !reflect.DeepEqual(jobIDs(jobs), []string{"a1"}) {
+		t.Fatalf("agent failed: WorkJobs = %v, want a1", jobIDs(jobs))
 	}
-	if jobs, _ := th.s.WorkJobs(th.seq, 0); !reflect.DeepEqual(jobIDs(jobs), []string{"a1"}) {
-		t.Fatalf("agent failed, viewed: WorkJobs = %v, want a1 held", jobIDs(jobs))
-	}
-	if _, _, _, n := th.s.OwnWork(f); n != 0 {
-		t.Fatalf("agent failed, acked: failed = %d, want 0", n)
-	}
-	if jobs, _ := th.s.WorkJobs(th.seq, f); len(jobs) != 0 {
-		t.Fatalf("agent failed, acked and viewed: WorkJobs = %v, want none", jobIDs(jobs))
+	if jobs, _ := th.s.WorkJobs(th.seq); len(jobs) != 0 {
+		t.Fatalf("agent failed, viewed: WorkJobs = %v, want none", jobIDs(jobs))
 	}
 }
 
-// The snapshot's work window holds live jobs, failed subagents not yet dismissed,
-// the newest jobs finished since the thread was last viewed, the jobs the
+// The snapshot's work window holds live jobs, the newest jobs finished since the thread was last viewed, the jobs the
 // transcript window spawned, and their ancestors. Everything else finished
 // is counted as history, never sent.
 func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
@@ -513,7 +504,7 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 	th.startJob("old-shell", "", "local_bash")
 	th.finishJob("old-shell", proto.JobCompleted)
 	th.startJob("old-fail", "", "local_agent")
-	acked := th.finishJob("old-fail", proto.JobFailed)
+	th.finishJob("old-fail", proto.JobFailed)
 	th.apply(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: "t0", StopReason: proto.StopEndTurn})
 	th.apply(proto.TurnStarted, proto.TurnStartedPayload{TurnID: "t1", Prompt: "more"})
 	th.tool("c-parent", "", "Task: parent")
@@ -527,11 +518,10 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 	th.finishJob("new-shell", proto.JobCompleted)
 	th.tool("b-live", "c-parent", "sleep")
 	th.startJob("live", "b-live", "local_bash")
-	// A failure after the ack.
 	th.startJob("fail2", "", "local_agent")
 	th.finishJob("fail2", proto.JobFailed)
 
-	w := th.s.WireCopyWindow(1, WireWindow{LastViewedSeq: viewed, WorkAckSeq: acked})
+	w := th.s.WireCopyWindow(1, viewed)
 	// The transcript window is turn t1, so the only job it spawned is
 	// parent's (b-live, a settled call's child, is left out).
 	want := []string{"parent", "new-fail", "new-shell", "live", "fail2"}
@@ -547,18 +537,17 @@ func TestWireCopyWindowHoldsTheWorkWindow(t *testing.T) {
 
 	// GET …/work has no transcript window: only the work rules and the
 	// ancestors of what they keep.
-	jobs, history := th.s.WorkJobs(17, 21)
-	if got := jobIDs(jobs); !reflect.DeepEqual(got, []string{"parent", "live", "fail2"}) {
-		t.Fatalf("WorkJobs = %v, want parent live fail2", got)
+	jobs, history := th.s.WorkJobs(th.seq)
+	if got := jobIDs(jobs); !reflect.DeepEqual(got, []string{"parent", "live"}) {
+		t.Fatalf("WorkJobs = %v, want parent live", got)
 	}
-	if history != 5 {
-		t.Fatalf("WorkJobs history = %d, want 5", history)
+	if history != 6 {
+		t.Fatalf("WorkJobs history = %d, want 6", history)
 	}
 }
 
 // Jobs finished since the thread was last viewed are capped at the newest
-// WorkSinceViewed; the rest are history. Unacked failed subagents are not
-// capped.
+// WorkSinceViewed; the rest are history. How they ended does not change that.
 func TestWorkJobsCapsWhatFinishedSince(t *testing.T) {
 	th := newThread(t)
 	for i := range WorkSinceViewed + 5 {
@@ -571,12 +560,12 @@ func TestWorkJobsCapsWhatFinishedSince(t *testing.T) {
 		th.startJob(id, "", "local_agent")
 		th.finishJob(id, proto.JobFailed)
 	}
-	jobs, history := th.s.WorkJobs(0, 0)
-	if len(jobs) != WorkSinceViewed+3 || history != 5 {
-		t.Fatalf("jobs = %d, history = %d; want %d and 5", len(jobs), history, WorkSinceViewed+3)
+	jobs, history := th.s.WorkJobs(0)
+	if len(jobs) != WorkSinceViewed || history != 8 {
+		t.Fatalf("jobs = %d, history = %d; want %d and 8", len(jobs), history, WorkSinceViewed)
 	}
-	if jobs[0].ID != "j5" {
-		t.Fatalf("oldest kept = %s, want j5", jobs[0].ID)
+	if jobs[0].ID != "j8" {
+		t.Fatalf("oldest kept = %s, want j8", jobs[0].ID)
 	}
 }
 

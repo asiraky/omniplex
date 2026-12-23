@@ -181,6 +181,54 @@ func TestTurnSignalsDelegatedNeverAsks(t *testing.T) {
 	wantKinds(t, "delegated", h.signals("t1", true), proto.SignalUpdate)
 }
 
+// A failure in a delegated thread goes to the parent, which is woken with it,
+// so only a turn the person sent there themselves raises one. A parent's
+// failures before it do not swallow it, and the parent getting its own turn
+// through ends it.
+func TestADelegatedFailureIsTheParentsUnlessThePersonSentTheTurn(t *testing.T) {
+	h := newThread(t)
+	h.turn("t1", proto.OriginKickoff, "", proto.StopError, "usage limit")
+	wantKinds(t, "the kickoff failing", h.signals("t1", true))
+	if h.s.FailureOwed(true) {
+		t.Fatal("a kickoff that failed is owed to the person")
+	}
+	// What an older server logged, which told the person about it anyway.
+	old := newThread(t)
+	old.turn("t1", proto.OriginKickoff, "", proto.StopError, "usage limit")
+	old.add(proto.SignalRaised, proto.SignalPayload{Kind: proto.SignalFailed})
+	if old.s.FailureOwed(true) || !old.s.FailureOwed(false) {
+		t.Fatal("a raised failure is owed only where nobody delegated the thread")
+	}
+
+	h.turn("t2", proto.OriginHuman, "", proto.StopError, "usage limit")
+	wantKinds(t, "the person's own turn failing", h.signals("t2", true), proto.SignalFailed)
+	h.turn("t3", proto.OriginKickoff, "", proto.StopError, "usage limit")
+	wantKinds(t, "the parent failing after", h.signals("t3", true))
+	if !h.s.FailureOwed(true) {
+		t.Fatal("the parent's failure hid the person's")
+	}
+
+	h.turn("t4", proto.OriginKickoff, "All good now.", proto.StopEndTurn, "")
+	if h.s.FailureOwed(true) {
+		t.Fatal("still owed after a turn that worked")
+	}
+}
+
+// Rewinding the failed turn away ends its episode: nothing in the thread
+// failed any more, and the next failure is news.
+func TestRewindingAFailedTurnEndsItsEpisode(t *testing.T) {
+	h := newThread(t)
+	h.turn("t1", proto.OriginHuman, "Built it.", proto.StopEndTurn, "")
+	h.turn("t2", proto.OriginHuman, "", proto.StopError, "limit")
+	h.signals("t2", false)
+	h.add(proto.ThreadRewound, proto.ThreadRewoundPayload{TurnID: "t2", At: len(h.s.Items)})
+	if h.s.FailureOwed(false) {
+		t.Fatal("the rewound failure is still owed")
+	}
+	h.turn("t3", proto.OriginHuman, "", proto.StopError, "limit")
+	wantKinds(t, "a failure after the rewind", h.signals("t3", false), proto.SignalFailed)
+}
+
 // A loop's "nothing happened" ticks raise nothing; a short message only
 // starts the no-op list, so a long report that opens "Still" is an update.
 func TestTurnSignalsNoOpTicksRaiseNothing(t *testing.T) {
@@ -452,6 +500,10 @@ func TestHoldResult(t *testing.T) {
 		wantUntil int64
 	}{
 		{name: "nothing", now: ended},
+		{name: "finished in the millisecond of the turn that answered it", turns: []Turn{
+			{ID: "t0", Done: true, StartedAt: start, FinishedAt: start + 1},
+			{ID: "t1", Done: true, StartedAt: ended, FinishedAt: ended},
+		}, jobs: []Job{finished("tests", proto.JobShell, start, ended)}, since: 0, now: ended},
 		{name: "no turns", turns: []Turn{}, jobs: []Job{running("tests", proto.JobShell, start)}, now: ended},
 		{name: "turn still running", turns: []Turn{{ID: "t1", StartedAt: start}}, jobs: []Job{running("tests", proto.JobShell, start)}, now: ended},
 		{name: "shell within the bound", jobs: []Job{running("tests", proto.JobShell, start+1)}, since: 1, now: ended + minute, wantLive: []string{"tests"}, wantUntil: ended + shellCap},

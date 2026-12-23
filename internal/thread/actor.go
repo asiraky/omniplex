@@ -181,11 +181,9 @@ type Actor struct {
 	// the middle of, or background work the agent was waiting on. Recover
 	// consumes it; see recovery.go.
 	recovery *recoveryPlan
-	// workAck is the thread's WorkAckSeq: failed subagents that finished at or
-	// before it are dismissed. storedWork is the rollup last written to the
-	// thread's row, so a write happens only when it changes. Actor-loop only;
-	// both are seeded from the row the actor starts from (seedWork).
-	workAck    int64
+	// storedWork is the rollup last written to the thread's row, so a write
+	// happens only when it changes. Actor-loop only; seeded from the row the
+	// actor starts from (seedWork).
 	storedWork store.Work
 	// onRecover sends the pending continuation from outside the loop, with
 	// the manager's retries: a thread restart that killed work the agent was
@@ -300,8 +298,6 @@ type command struct {
 	process uint64
 	// onReply is what a harness reply does once it is back on the loop.
 	onReply func()
-	// ackSeq is ack_work's cursor.
-	ackSeq  int64
 	stop    *stopRequest
 	account *accountSwitch
 	show    *Show
@@ -378,7 +374,6 @@ const (
 	cmdRestart        = "restart"
 	cmdCancelRestart  = "cancel_restart"
 	cmdAgentSettings  = "agent_settings"
-	cmdAckWork        = "ack_work"
 	cmdSettle         = "settle_request"
 )
 
@@ -708,19 +703,10 @@ func (a *Actor) Work() store.Work {
 	return a.work
 }
 
-// AckWork moves the actor's failure cursor up to seq, the thread's stored
-// WorkAckSeq, so the rollup stops counting the failures it dismisses. Never
-// moves it back.
-func (a *Actor) AckWork(ctx context.Context, seq int64) error {
-	_, err := a.call(ctx, command{kind: cmdAckWork, ackSeq: seq})
-	return err
-}
-
-// seedWork starts the actor's rollup from the thread's row: its failure
-// cursor, and the rollup it holds, so the first one computed is written only
-// if it differs. Called before the loop starts.
+// seedWork starts the actor's rollup from the one the thread's row holds, so
+// the first one computed is written only if it differs. Called before the loop
+// starts.
 func (a *Actor) seedWork(meta store.ThreadMeta) {
-	a.workAck = meta.WorkAckSeq
 	if meta.Work != nil {
 		a.storedWork = *meta.Work
 	}
@@ -754,15 +740,15 @@ func (a *Actor) read(ctx context.Context, fn func(*projection.State) any) (any, 
 
 // WireState is the projection as a client should get it: windowed to maxTop
 // top-level items, with tool input capped, and only the jobs the thread's
-// work window holds — measured against the row's read and ack cursors — and
+// work window holds — measured against the row's read cursor — and
 // those the kept items spawned (see projection.State.WireCopyWindow). Made
 // from the live state, so only what is kept is ever copied.
 func (a *Actor) WireState(ctx context.Context, maxTop int) (*projection.State, error) {
-	w, err := a.workCursors(ctx)
+	viewed, err := a.viewedSeq(ctx)
 	if err != nil {
 		return nil, err
 	}
-	v, err := a.read(ctx, func(s *projection.State) any { return s.WireCopyWindow(maxTop, w) })
+	v, err := a.read(ctx, func(s *projection.State) any { return s.WireCopyWindow(maxTop, viewed) })
 	if err != nil {
 		return nil, err
 	}
@@ -783,21 +769,21 @@ func outputActivity(jobs []projection.Job) {
 	}
 }
 
-// workCursors reads the thread's read and ack cursors off its row.
-func (a *Actor) workCursors(ctx context.Context) (projection.WireWindow, error) {
+// viewedSeq reads the thread's read cursor off its row.
+func (a *Actor) viewedSeq(ctx context.Context) (int64, error) {
 	if a.store == nil {
-		return projection.WireWindow{}, nil
+		return 0, nil
 	}
 	meta, err := a.store.Thread(ctx, a.ID)
 	if errors.Is(err, store.ErrNotFound) {
-		// Gone from the list but still attached: nothing was read or
-		// dismissed that the row could say.
-		return projection.WireWindow{}, nil
+		// Gone from the list but still attached: nothing was read
+		// that the row could say.
+		return 0, nil
 	}
 	if err != nil {
-		return projection.WireWindow{}, err
+		return 0, err
 	}
-	return projection.WireWindow{LastViewedSeq: meta.LastViewedSeq, WorkAckSeq: meta.WorkAckSeq}, nil
+	return meta.LastViewedSeq, nil
 }
 
 // callText is what a tool call has printed: its live tail while it runs,
@@ -817,25 +803,24 @@ func callText(it projection.Item) string {
 
 // WorkPayload is a thread's work as GET …/work serves it: the jobs its work
 // window holds (projection.State.WorkJobs), the permissions it waits on, how
-// many finished jobs are history, and the cursors the window was measured
+// many finished jobs are history, and the cursor the window was measured
 // against.
 type WorkPayload struct {
 	Jobs          []projection.Job               `json:"jobs"`
 	Pending       []projection.PendingPermission `json:"pending"`
 	HistoryCount  int                            `json:"historyCount"`
 	LastViewedSeq int64                          `json:"lastViewedSeq"`
-	WorkAckSeq    int64                          `json:"workAckSeq"`
 }
 
 // WorkNow is the thread's work window as of now. Every slice is non-nil.
 func (a *Actor) WorkNow(ctx context.Context) (WorkPayload, error) {
-	w, err := a.workCursors(ctx)
+	viewed, err := a.viewedSeq(ctx)
 	if err != nil {
 		return WorkPayload{}, err
 	}
 	v, err := a.read(ctx, func(s *projection.State) any {
-		out := WorkPayload{LastViewedSeq: w.LastViewedSeq, WorkAckSeq: w.WorkAckSeq, Pending: []projection.PendingPermission{}}
-		out.Jobs, out.HistoryCount = s.WorkJobs(w.LastViewedSeq, w.WorkAckSeq)
+		out := WorkPayload{LastViewedSeq: viewed, Pending: []projection.PendingPermission{}}
+		out.Jobs, out.HistoryCount = s.WorkJobs(viewed)
 		for _, p := range s.Pending {
 			p.Input = slices.Clone(p.Input)
 			p.Options = slices.Clone(p.Options)
@@ -1428,7 +1413,7 @@ func (a *Actor) run() {
 	a.turnFailed = a.state.LastTurnFailed()
 	a.mu.Unlock()
 	// The row may hold a rollup the log has moved past: a restart zeroed
-	// what was running, a failure was acked while no actor held the thread.
+	// what was running.
 	if a.noteWork() {
 		a.notifyRollup()
 	}
@@ -1510,12 +1495,6 @@ func (a *Actor) handle(c command) (stop bool) {
 		c.reply <- cmdResult{value: v, err: err}
 	case "state":
 		c.reply <- cmdResult{value: a.state.Clone()}
-	case cmdAckWork:
-		// The caller re-sends the row once this returns, so the rollup is
-		// current by then and needs no notice of its own.
-		a.workAck = max(a.workAck, c.ackSeq)
-		a.noteWork()
-		c.reply <- cmdResult{}
 	case cmdRead:
 		c.reply <- cmdResult{value: c.read(a.state)}
 	case cmdSettle:
@@ -1826,7 +1805,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			c.reply <- cmdResult{err: ErrClosed}
 			return false
 		}
-		if a.turnActive != "" {
+		if a.running() {
 			c.reply <- cmdResult{err: ErrBusy}
 			return false
 		}
@@ -1855,7 +1834,10 @@ func (a *Actor) handle(c command) (stop bool) {
 			// enough to be offered a continue button it cannot use. A turn
 			// that already ended meanwhile, by Stop or by the harness, is
 			// not closed a second time.
-			if err != nil && a.turnActive == turnID {
+			if errors.Is(err, adapter.ErrResumed) && a.turnActive == turnID && a.unheardTurn() {
+				a.dropRefused(turnID)
+				err = ErrBusy
+			} else if err != nil && a.turnActive == turnID {
 				a.append(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{
 					TurnID: turnID, StopReason: proto.StopError, Error: err.Error(),
 					Failure: adapter.FailureOf(err),
@@ -1882,7 +1864,7 @@ func (a *Actor) handle(c command) (stop bool) {
 			}
 			c.prompt, c.recovery, c.origin = c.plan.prompt, &c.plan.rec, proto.OriginRecovery
 		}
-		if a.turnActive != "" {
+		if a.running() {
 			if c.plan != nil {
 				// The server's own continuation does not wait in line: if
 				// work is already running there is nothing to continue.
@@ -1940,6 +1922,10 @@ func (a *Actor) handle(c command) (stop bool) {
 			a.setRecovery(nil)
 		}
 		turnID, err := a.startTurn(ctx, c.prompt, c.images, c.recovery, "", c.origin, c.commandID, c.threads)
+		if back := (*putBackError)(nil); errors.As(err, &back) {
+			c.reply <- cmdResult{value: PromptResult{QueueID: back.queueID}}
+			return false
+		}
 		if err != nil {
 			// A usage limit takes the continuation over: whatever turn goes
 			// next past the held queue carries the note (followLimit).
@@ -2356,8 +2342,8 @@ func (a *Actor) shutdown(hard bool) {
 		_ = a.store.SetPhase(ctx, a.ID, phase)
 	}
 	// Nothing runs once the process is gone and nothing waits once its
-	// requests are cancelled; the failures stay until someone dismisses them.
-	a.storeWork(a.ownWork().Settled())
+	// requests are cancelled.
+	a.storeWork(store.Work{})
 	a.stop(phase == "closed")
 }
 
@@ -2489,6 +2475,28 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 		if note != "" {
 			a.heldNote = withNote(note, a.heldNote)
 		}
+		// The harness went on with work of its own while the baseline was
+		// taken. That is this prompt arriving a moment too late, not a
+		// failure, so it waits its turn as if it had been sent a moment
+		// later. The continuation of an interrupted turn does not wait: work
+		// is already running. A harness stuck on a turn the log has closed
+		// would refuse it every time, so that is reported.
+		if errors.Is(err, adapter.ErrResumed) && a.unheardTurn() {
+			if recovery != nil {
+				a.dropRefused(turnID)
+				return "", ErrBusy
+			}
+			if queueID == "" {
+				queueID = uuid.NewString()
+			}
+			// Queued first, so there is no moment the thread looks finished.
+			a.append(proto.Emit(proto.PromptQueued, proto.PromptQueuedPayload{QueueID: queueID, Prompt: prompt, Images: images, CommandID: commandID, Origin: origin, Threads: threads}))
+			if a.queuedEntry(a.sendFirst) == nil {
+				a.sendFirst = queueID
+			}
+			a.dropRefused(turnID)
+			return "", &putBackError{queueID: queueID}
+		}
 		// turnActive is left for append to clear: a prompt that failed on
 		// the way out may still have reached the harness, and the closing
 		// snapshot is the only way to find out what it did.
@@ -2505,6 +2513,42 @@ func (a *Actor) startTurn(ctx context.Context, prompt string, images []proto.Pro
 	return turnID, nil
 }
 
+// putBackError is a prompt startTurn put in the queue instead of starting: the
+// harness had a turn of its own open.
+type putBackError struct{ queueID string }
+
+func (e *putBackError) Error() string { return adapter.ErrResumed.Error() }
+
+// dropRefused takes a turn the harness never took out of the thread, so the
+// prompt it was started for is not in the transcript twice.
+func (a *Actor) dropRefused(turnID string) {
+	a.append(proto.Emit(proto.TurnFinished, proto.TurnFinishedPayload{TurnID: turnID, StopReason: proto.StopCancelled}))
+	if idx := a.state.TurnIndex(turnID); idx >= 0 {
+		a.append(proto.Emit(proto.ThreadRewound, proto.ThreadRewoundPayload{TurnID: turnID, At: rewindCut(a.state, idx)}))
+	}
+}
+
+// running reports whether a turn is running, counting one the harness opened
+// by itself whose turn.started is still on its way to the loop.
+func (a *Actor) running() bool { return a.turnActive != "" || a.harnessAhead() }
+
+// harnessAhead reports whether the harness has a turn open that the log does
+// not have yet.
+func (a *Actor) harnessAhead() bool {
+	return a.turnActive == "" && a.unheardTurn()
+}
+
+// unheardTurn reports whether the turn the harness has open is one the log
+// has never had.
+func (a *Actor) unheardTurn() bool {
+	r, ok := a.sess.(adapter.TurnReporter)
+	if !ok {
+		return false
+	}
+	open := r.OpenTurn()
+	return open != "" && a.state.TurnIndex(open) < 0
+}
+
 // readyWorkspace records the end of provisioning: the stored phase, then the
 // workspace.ready event. Both precede any queued prompt's turn.started, whose
 // phase write must be the one that stands.
@@ -2519,7 +2563,7 @@ func (a *Actor) readyWorkspace(ctx context.Context, ready proto.WorkspaceReadyPa
 // able to run one. A prompt that fails on the way out ends as an errored turn
 // like any other, and the rest of the queue is held behind it.
 func (a *Actor) dispatchQueued(ctx context.Context) {
-	if len(a.state.Queued) == 0 || a.turnActive != "" || a.sess == nil || a.state.Closed || a.controlPending > 0 {
+	if len(a.state.Queued) == 0 || a.running() || a.sess == nil || a.state.Closed || a.controlPending > 0 {
 		return
 	}
 	// Stop means stop. The stopped turn can end before the harness answers
@@ -2540,7 +2584,9 @@ func (a *Actor) dispatchQueued(ctx context.Context) {
 	if id := a.sendFirst; id != "" {
 		a.sendFirst = ""
 		if q := a.queuedEntry(id); q != nil && !a.sent[id] {
-			if a.startQueued(ctx, *q) {
+			// A schedule that had to wait is nobody looking at the thread.
+			byHand := q.Origin != proto.OriginScheduled && q.Origin != proto.OriginRecovery
+			if a.startQueued(ctx, *q) && byHand {
 				a.releaseHolds()
 			}
 			return
@@ -2584,7 +2630,7 @@ func (a *Actor) dispatchQueued(ctx context.Context) {
 func (a *Actor) noteAttention() {
 	att, failed := a.state.Attention(), a.state.LastTurnFailed()
 	waits := len(a.state.Pending) + len(a.state.Elicitations)
-	if att == projection.AttentionNeedsPrompt && (a.startsNext() || a.owedPhase() != "" || a.restarting) {
+	if att == projection.AttentionNeedsPrompt && (a.startsNext() || a.harnessAhead() || a.owedPhase() != "" || a.restarting) {
 		att = projection.AttentionWorking
 	}
 	workChanged := a.noteWork()
@@ -2602,11 +2648,11 @@ func (a *Actor) noteAttention() {
 	}
 }
 
-// ownWork is the thread's own work rollup: its running jobs by kind and its
-// failures past the ack cursor from the projection, and the requests it
-// holds for a human. Cards are left out, as /pending leaves them out: a card
-// is a proposal, not something the harness is blocked on. Cheap enough for
-// every event: the projection keeps the live jobs and failures indexed.
+// ownWork is the thread's own work rollup: its running jobs by kind from the
+// projection, and the requests it holds for a human. Cards are left out, as
+// /pending leaves them out: a card is a proposal, not something the harness is
+// blocked on. Cheap enough for every event: the projection keeps the live jobs
+// indexed.
 //
 // With no harness process nothing runs and nothing waits, whatever the log
 // last said: a thread restored to be read holds the jobs and requests of a
@@ -2615,10 +2661,10 @@ func (a *Actor) noteAttention() {
 // process for good.
 func (a *Actor) ownWork() store.Work {
 	var w store.Work
-	w.A, w.S, w.M, w.F = a.state.OwnWork(a.workAck)
 	if a.state.Closed || a.sess == nil {
-		return w.Settled()
+		return w
 	}
+	w.A, w.S, w.M = a.state.OwnWork()
 	w.W = len(a.state.Pending)
 	for _, e := range a.state.Elicitations {
 		if !e.IsCard() {
@@ -2688,7 +2734,7 @@ func (a *Actor) startsNext() bool {
 // dispatchesNext is startsNext without the exception: whether dispatchQueued
 // will start a prompt, failed turn or not.
 func (a *Actor) dispatchesNext() bool {
-	if len(a.state.Queued) == 0 || a.turnActive != "" || a.sess == nil || a.state.Closed || a.controlPending > 0 || a.stopping != nil {
+	if len(a.state.Queued) == 0 || a.running() || a.sess == nil || a.state.Closed || a.controlPending > 0 || a.stopping != nil {
 		return false
 	}
 	a.mu.Lock()
@@ -2715,6 +2761,9 @@ func (a *Actor) dispatchesNext() bool {
 // startQueued starts a queued prompt's turn, and reports whether it did.
 func (a *Actor) startQueued(ctx context.Context, q projection.QueuedPrompt) bool {
 	if _, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, q.QueueID, q.Origin, q.CommandID, q.Threads); err != nil {
+		if errors.As(err, new(*putBackError)) {
+			return false
+		}
 		a.logf("queued prompt on %s: %v", a.ID, err)
 		// A harness that refused one prompt — a login that expired, a
 		// checkout that went away — refuses the next for the same reason,
@@ -2818,7 +2867,7 @@ func (a *Actor) sendQueued(ctx context.Context, queueID string, reply chan cmdRe
 	}
 	// A copy: appending moves the queue under the pointer.
 	q := *entry
-	if a.turnActive != "" {
+	if a.running() {
 		st, ok := a.sess.(adapter.Steerer)
 		if !ok {
 			reply <- cmdResult{err: ErrCannotSteer}
@@ -2854,6 +2903,10 @@ func (a *Actor) sendQueued(ctx context.Context, queueID string, reply chan cmdRe
 		return
 	}
 	turnID, err := a.startTurn(ctx, q.Prompt, a.resolveImages(q.Images), nil, queueID, q.Origin, q.CommandID, q.Threads)
+	if errors.As(err, new(*putBackError)) {
+		reply <- cmdResult{value: PromptResult{QueueID: queueID}}
+		return
+	}
 	if err != nil {
 		reply <- cmdResult{err: err}
 		return

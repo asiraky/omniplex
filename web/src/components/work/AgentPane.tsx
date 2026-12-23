@@ -4,6 +4,7 @@ import { Markdown } from "~/components/Markdown";
 import { mergeChildren, useAgentChildren } from "~/components/panel/useAgentChildren";
 import { RetryRow } from "~/components/RetryRow";
 import { Spinner } from "~/components/ui/spinner";
+import { isLive } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
 import type { Item, Job } from "~/protocol";
 
@@ -40,6 +41,12 @@ export function AgentPane({ threadId, job, items, hasKids }: { threadId: string;
 
   return (
     <div className="space-y-1.5 px-1 py-1">
+      {/* Why it stopped, as it was told: whatever started it has this too. */}
+      {job.status === "failed" && (
+        <p className="bg-muted text-muted-foreground rounded-md px-2.5 py-2 text-[12px] break-words whitespace-pre-wrap">
+          This agent stopped early{job.error ? `: ${job.error}` : "."}
+        </p>
+      )}
       {fetched.status === "loading" && (
         <p className="text-muted-foreground flex items-center gap-1.5 px-1 py-1 text-[12px]">
           <Spinner className="text-primary size-3" />
@@ -48,7 +55,9 @@ export function AgentPane({ threadId, job, items, hasKids }: { threadId: string;
       )}
       {fetched.status === "error" && <RetryRow className="px-1" message={fetched.error} onRetry={fetched.retry} />}
       {fetched.status !== "loading" && fetched.status !== "error" && mine.length === 0 && !hasKids && (
-        <p className="text-muted-foreground px-1 py-4 text-center text-[12px]">Nothing recorded for this agent yet.</p>
+        <p className="text-muted-foreground px-1 py-4 text-center text-[12px]">
+          {isLive(job) ? "Nothing recorded for this agent yet." : "This agent left no record of what it did."}
+        </p>
       )}
       {mine.map((it) =>
         it.kind === "tool" ? (

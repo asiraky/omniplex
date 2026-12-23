@@ -265,7 +265,8 @@ describe("Panel jobs request", () => {
   it("badges the Work tab with the work under the thread", () => {
     const { controls } = mountJobsPanel([
       thread("s1"),
-      thread("c1", { parentId: "s1", work: { a: 0, s: 0, m: 0, w: 0, f: 2 } }),
+      thread("c1", { parentId: "s1", attention: "working" }),
+      thread("c2", { parentId: "s1", attention: "working" }),
     ]);
     act(() => controls().openJobs());
     expect(selectedTab()?.textContent).toBe("Work2");

@@ -1,18 +1,17 @@
 import { useEffect, useState } from "react";
 
 import type { ChildPromptControls } from "~/app/useChildPrompts";
-import type { WorkAck } from "~/app/workAcks";
-import { failedAgentUnacked, listed, type WorkNode } from "~/lib/work";
-import type { Job } from "~/protocol";
+import { listed, type WorkNode } from "~/lib/work";
+import type { Job, ScheduledPrompt } from "~/protocol";
 import { busy } from "~/threadStatus";
+
+export type ScheduleAction = "send_schedule" | "cancel_schedule";
 
 /** Everything the Work view does to the world, handed down from the thread
     view that holds the client, the prompts and the list. */
 export interface WorkActions {
   /** A ws command: `stop_job`, `thread_job_output`. */
   command: (name: string, args: unknown) => Promise<any>;
-  /** Dismiss failures up to `ack.seq` (lib/work.ts dismissal), on the row at once. */
-  ackWork: (threadId: string, ack: WorkAck) => void;
   /** Opens a thread in full, in place of this one. */
   openThread: (id: string) => void;
   /** The MCP interrupt cascade on a delegated thread. */
@@ -28,13 +27,17 @@ export interface WorkActions {
   /** Scrolls the transcript to what started a job of this thread, or a thread
       it delegated. */
   showInChat: (node: WorkNode) => void;
+  /** Opens the schedule editor on one of this thread's. */
+  editSchedule: (p: ScheduledPrompt) => void;
+  /** Sends a schedule now, or cancels it. Rejects when that did not work. */
+  runSchedule: (action: ScheduleAction, p: ScheduledPrompt) => Promise<void>;
   /** Copies text, with a toast. */
   copy: (text: string, what: string) => void;
 }
 
 /** One thing a row's ⋯ offers. */
 export interface NodeAction {
-  key: "open" | "tail" | "stop" | "copy" | "jump" | "dismiss" | "interrupt" | "close";
+  key: "open" | "tail" | "stop" | "copy" | "jump" | "interrupt" | "close";
   label: string;
   destructive?: boolean;
 }
@@ -59,44 +62,34 @@ export function tails(j: Job): boolean {
   return j.kind === "shell" || (j.kind === "monitor" && !!j.outputFile);
 }
 
-/** Whether the chat of `rootId` has a row for what started `node`, as far as
-    can be told from here. `ownerId`: the thread a job is of. */
-export function shownInChat(node: WorkNode, rootId: string, ownerId: string): boolean {
-  if (node.kind === "thread") return node.thread?.parentId === rootId;
-  return ownerId === rootId && !!(node.job?.toolCallId || node.job?.parentJobId);
+/** Whether the chat of `threadId` has a row for what started `node`, one of
+    its jobs or a thread under it, as far as can be told from here. */
+export function shownInChat(node: WorkNode, threadId: string): boolean {
+  if (node.kind === "thread") return node.thread?.parentId === threadId;
+  return !!(node.job?.toolCallId || node.job?.parentJobId);
 }
 
 /**
- * What a row's ⋯ menu offers, in order, for the thread `rootId` the Work view
- * is for. Show in chat only for that thread's own jobs and the threads it
- * delegated: another thread's transcript is not on screen.
+ * What a row's ⋯ menu offers, in order, in the Work view of `threadId`: its
+ * own jobs and the threads under it. `harness` is that thread's, for whether
+ * Stop is offered.
  */
-export function nodeActions(
-  node: WorkNode,
-  ctx: {
-    rootId: string;
-    ownerId: string;
-    workAckSeq: number;
-    /** The owning thread's harness (ThreadMeta.harness): whether Stop is offered. */
-    harness?: string;
-  },
-): NodeAction[] {
+export function nodeActions(node: WorkNode, threadId: string, harness?: string): NodeAction[] {
   const out: NodeAction[] = [];
   if (node.kind === "thread") {
     const t = node.thread!;
     out.push({ key: "open", label: "Open thread" });
     if (busy(t) || (t.work?.a ?? 0) + (t.work?.s ?? 0) + (t.work?.m ?? 0) > 0)
       out.push({ key: "interrupt", label: "Interrupt" });
-    if (shownInChat(node, ctx.rootId, ctx.ownerId)) out.push({ key: "jump", label: "Show in chat" });
+    if (shownInChat(node, threadId)) out.push({ key: "jump", label: "Show in chat" });
     if (t.attention !== "closed") out.push({ key: "close", label: "Close…", destructive: true });
     return out;
   }
   const j = node.job!;
   out.push(tails(j) ? { key: "tail", label: "Tail output" } : { key: "open", label: "Open" });
-  if (jobLive(j) && stopsJobs(ctx.harness)) out.push({ key: "stop", label: "Stop", destructive: true });
+  if (jobLive(j) && stopsJobs(harness)) out.push({ key: "stop", label: "Stop", destructive: true });
   if (j.kind === "shell") out.push({ key: "copy", label: "Copy command" });
-  if (shownInChat(node, ctx.rootId, ctx.ownerId)) out.push({ key: "jump", label: "Show in chat" });
-  if (failedAgentUnacked(j, ctx.workAckSeq)) out.push({ key: "dismiss", label: "Dismiss" });
+  if (shownInChat(node, threadId)) out.push({ key: "jump", label: "Show in chat" });
   return out;
 }
 
@@ -126,11 +119,9 @@ export function tailBar(state: TailState, opts: { canJump: boolean; canStop: boo
 /** What "Stop all" stops: every live job of the thread, and every direct
     child thread still going (its cascade takes what is under it). No jobs
     on a harness that cannot stop one. */
-export function stopTargets(jobs: readonly Job[], running: readonly WorkNode[], harness: string | undefined) {
+export function stopTargets(jobs: readonly Job[], threads: readonly WorkNode[], harness: string | undefined) {
   return {
     jobs: stopsJobs(harness) ? jobs.filter((j) => jobLive(j) && listed(j)) : [],
-    threads: running
-      .filter((n) => n.kind === "thread" && n.thread && (busy(n.thread) || n.state === "running" || n.state === "waiting"))
-      .map((n) => n.thread!),
+    threads: threads.filter((n) => busy(n.thread!) || n.state === "running" || n.state === "waiting").map((n) => n.thread!),
   };
 }

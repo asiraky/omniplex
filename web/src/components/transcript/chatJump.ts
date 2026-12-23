@@ -1,8 +1,7 @@
 import type { ThreadMatch } from "~/lib/threadFind";
 
-// "Show in chat" starts outside the transcript (the strip above the composer,
-// the Work panel) and ends in it. The transcript on screen leaves its way of
-// jumping here for them.
+// "Show in chat" starts outside the transcript (the Work view) and
+// ends in it. The transcript on screen leaves its way of jumping here for it.
 
 /** Brings an item into view, loading what is above the window first. False
     when that could not be loaded. */

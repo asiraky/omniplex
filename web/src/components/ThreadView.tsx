@@ -14,8 +14,6 @@ import { useChildPrompts, type ChildPromptControls } from "~/app/useChildPrompts
 import type { ThreadCommands } from "~/app/useThreadCommands";
 import type { ThreadHarness } from "~/app/useThreadHarness";
 import type { DraftPreset } from "~/app/useThreadSelection";
-import { useClearSeenFailures } from "~/app/seenFailures";
-import type { AckWork } from "~/app/workAcks";
 import type { Client, ConnectionStatus } from "~/client";
 import { ChunkFallback } from "~/components/ChunkFallback";
 import { onDemand } from "~/components/onDemand";
@@ -35,10 +33,9 @@ import { mentionCandidates, OpenThreadContext } from "~/lib/threadMentions";
 import { threadTitle } from "~/lib/threadTitle";
 import { toast } from "~/lib/toast";
 import { useLatchedViewedSeq } from "~/lib/useLatchedViewedSeq";
-import { cn } from "~/lib/utils";
-import { threadRollup, type WorkNode, type WorkRollup } from "~/lib/work";
+import { beside, type Beside, type WorkNode } from "~/lib/work";
 import { phaseTakesMessages } from "~/threadStatus";
-import { needsYouUnder, threadTree, type ThreadTree } from "~/threadTree";
+import { threadTree, type ThreadTree } from "~/threadTree";
 import { useLatest } from "~/useLatest";
 import { DOCKS_PANEL } from "~/useMediaQuery";
 import type {
@@ -139,8 +136,6 @@ export function ThreadView({
   find,
   onOpenThread,
   clientRef,
-  onAckWork,
-  pageVisible,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -177,10 +172,6 @@ export function ThreadView({
   /** For the Work view's commands: stop a job, read its output, interrupt or
       close a delegated thread. */
   clientRef: RefObject<Client | null>;
-  /** Dismisses failures, on the row at once (useWire). */
-  onAckWork: AckWork;
-  /** The page is on screen: not a background tab, not a locked phone. */
-  pageVisible: boolean;
 }) {
   const { layoutRef, overlayRef } = useOverlayHeight(activeId);
   const stateTitle = useThread(useThreadStore(), titleOf);
@@ -266,7 +257,7 @@ export function ThreadView({
     (instance: string, retry: Turn) => switchAccount(instance, { retry }),
     [switchAccount],
   );
-  const { runAction } = schedule;
+  const { runAction, openExisting } = schedule;
   const onCancelContinuation = useCallback(
     (p: ScheduledPrompt) => runAction(activeId, "cancel_schedule", p),
     [runAction, activeId],
@@ -305,40 +296,24 @@ export function ThreadView({
     (kind: PromptKind) => (kind === "permission" ? permissionRef : questionRef).current?.focus(),
     [],
   );
-  // What this thread's work amounts to, its own and its delegated threads',
-  // for the strip, and which delegated threads wait on the user; and the
+  // What goes on beside this thread, for the bar above the composer; and the
   // threads an `@` in its composer can name.
   const tree = useMemo(() => threadTree(threads), [threads]);
-  const rollup = useMemo(() => (activeId ? threadRollup(tree, activeId) : NO_ROLLUP), [tree, activeId]);
-  const waitingUnder = useMemo(() => needsYouUnder(tree, activeId), [tree, activeId]);
+  const work = useMemo(() => beside(tree, activeId ?? ""), [tree, activeId]);
   // "Since you last looked" measures from where the reader was when this
   // thread opened, not from the read report opening it has just sent.
-  const latchedViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq);
-  const lastViewedSeq = latchedViewedSeq ?? 0;
-  // A failed subagent the user has seen clears itself on the next visit or
-  // the next message; the composer's send goes through here to say so.
-  const clearOnSend = useClearSeenFailures(activeId, pageVisible, latchedViewedSeq, meta?.workAckSeq ?? 0, onAckWork);
-  const dockCommands = useMemo(() => {
-    const clearing =
-      <A extends unknown[], R>(fn: (...args: A) => R) =>
-      (...args: A) => {
-        clearOnSend();
-        return fn(...args);
-      };
-    return {
-      ...commands,
-      send: clearing(commands.send),
-      sendQueued: clearing(commands.sendQueued),
-      retry: clearing(commands.retry),
-    };
-  }, [commands, clearOnSend]);
+  const lastViewedSeq = useLatchedViewedSeq(activeId, meta?.lastViewedSeq) ?? 0;
+  const schedulesDisabled = useThread(useThreadStore(), schedulesLocked);
+  const onEditSchedule = useCallback(
+    (p: ScheduledPrompt) => activeId && openExisting(activeId, p),
+    [openExisting, activeId],
+  );
+  const onScheduleAction = useCallback(
+    (action: string, p: ScheduledPrompt) => runAction(activeId, action, p),
+    [runAction, activeId],
+  );
   const focusQuestion = useCallback(() => focusPrompt("question"), [focusPrompt]);
-  // Once this thread has had work, its transcript keeps the room the strip's
-  // list opens over, so the list coming and going moves nothing.
-  const hasWork = rollup.running + rollup.watching + rollup.needsYou + rollup.failed > 0;
-  const [workedIn, setWorkedIn] = useState<string | null>(null);
-  if (hasWork && workedIn !== activeId) setWorkedIn(activeId);
-  // "Show in chat", from the strip and the Work panel. Whatever covers the
+  // "Show in chat", from the Work view. Whatever covers the
   // transcript gets out of the way first.
   const { closeWorkSheet, close: closePanel } = panel;
   const panelNow = useLatest(panel);
@@ -363,7 +338,7 @@ export function ThreadView({
     <div
       ref={layoutRef}
       data-thread-layout
-      className={cn("relative flex min-h-0 flex-1 flex-col", workedIn === activeId && "[--tail-room:9rem]")}
+      className="relative flex min-h-0 flex-1 flex-col"
     >
       {/* Content scrolling up dissolves into the header rather than
           being cut by a border. */}
@@ -411,7 +386,7 @@ export function ThreadView({
                     onPickRecent={recents.pick}
                     onDequeue={commands.dequeue}
                     onEditQueued={commands.editQueued}
-                    onSendQueued={dockCommands.sendQueued}
+                    onSendQueued={commands.sendQueued}
                     onResumeQueue={commands.resumeQueue}
                     onQueuedEditLost={commands.keepLostEdit}
                     steers={steers}
@@ -479,7 +454,7 @@ export function ThreadView({
           activeId={activeId}
           meta={meta}
           harnesses={harnesses}
-          commands={dockCommands}
+          commands={commands}
           harness={harness}
           panel={panel}
           recents={recents}
@@ -490,12 +465,10 @@ export function ThreadView({
           permissionRef={permissionRef}
           questionRef={questionRef}
           tree={tree}
-          rollup={rollup}
-          delegatedNeedsYou={waitingUnder}
+          work={work}
           mentionable={mentionable}
           childPrompts={childPrompts}
           onOpenThread={onOpenThread}
-          onShowInChat={showInChat}
         />
       </div>
       {activeId && (
@@ -505,7 +478,9 @@ export function ThreadView({
           lastViewedSeq={lastViewedSeq}
           panel={panel}
           clientRef={clientRef}
-          onAckWork={onAckWork}
+          schedulesDisabled={schedulesDisabled}
+          onEditSchedule={onEditSchedule}
+          onScheduleAction={onScheduleAction}
           resolvePermissionIn={commands.resolvePermissionIn}
           focusQuestion={focusQuestion}
           childPrompts={childPrompts}
@@ -516,8 +491,6 @@ export function ThreadView({
     </div>
   );
 }
-
-const NO_ROLLUP: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
 
 // Whether the thread's harness can take a message into a running turn, which
 // is what a queued prompt's "Steer now" and the composer's steer both need.
@@ -568,12 +541,10 @@ function ComposerDock({
   permissionRef,
   questionRef,
   tree,
-  rollup,
-  delegatedNeedsYou,
+  work,
   mentionable,
   childPrompts,
   onOpenThread,
-  onShowInChat,
 }: {
   activeId: string | null;
   meta: ThreadMeta | undefined;
@@ -590,17 +561,13 @@ function ComposerDock({
   permissionRef: RefObject<PromptHandle | null>;
   questionRef: RefObject<PromptHandle | null>;
   tree: ThreadTree;
-  /** This thread's work, its own and its delegated threads'. */
-  rollup: WorkRollup;
-  /** Delegated threads waiting on the user. */
-  delegatedNeedsYou: ThreadMeta[];
+  /** What goes on beside this thread. */
+  work: Beside;
   /** The threads an `@` in the composer can name. */
   mentionable: ThreadMeta[];
   /** What this thread's children wait on the user for. */
   childPrompts: ChildPromptControls;
   onOpenThread: (id: string) => void;
-  /** Scrolls the transcript to what started a piece of work. */
-  onShowInChat: (node: WorkNode) => void;
 }) {
   const state = useThread(useThreadStore(), dockFields, shallow);
   // Paired with the state's own thread id, not activeId: for a render after a
@@ -608,7 +575,6 @@ function ComposerDock({
   // of the thread being opened.
   const threadId = state?.threadId;
   const pendingElicitations = state?.pendingElicitations;
-  const childPromptRef = useRef<PromptHandle>(null);
   useEffect(() => {
     if (threadId) {
       elicitationDrafts.keepOnly(threadId, (pendingElicitations ?? []).map((e) => e.requestId));
@@ -625,37 +591,20 @@ function ComposerDock({
   // A child's request waits behind this thread's own, which holds this turn:
   // one card at a time, so a question's digit keys answer one question.
   const childPrompt = !pending && !elicitation ? childPrompts.prompts[0] : undefined;
-  // The status bar goes to a waiting child: to its card, when that is the one
-  // above the composer, where it is answered without leaving; else into the
-  // child, whose own card is above its composer.
-  const openWaiting = (id: string) => {
-    if (childPrompt?.child.id === id && childPromptRef.current) childPromptRef.current.focus();
-    else onOpenThread(id);
-  };
   const workspace = workspaceStatus(state.phase);
   const editing = schedule.editing;
   return (
     <>
-      {/* Above anything waiting for an answer, so its panel never opens
-          over one, and it is in the same place whatever else is stacked here. */}
+      {/* First, so it is in the same place whatever else is stacked here. */}
       {activeId && (
         <StatusBar
-          // Per thread: what it opened for, and whether it is open, are this
-          // thread's alone.
           key={`status:${activeId}`}
           threadId={activeId}
           tree={tree}
-          rollup={rollup}
-          needsYou={delegatedNeedsYou}
+          work={work}
           schedules={state.scheduledPrompts}
-          schedulesDisabled={state.closed || workspace.busy || workspace.failed}
-          onOpenWork={() => panel.openJobs()}
-          onOpenJob={(id) => panel.openJobs(id)}
-          onOpenThread={onOpenThread}
-          onOpenWaiting={openWaiting}
-          onShowInChat={onShowInChat}
-          onEditSchedule={(p) => schedule.openExisting(activeId, p)}
-          onScheduleAction={(action, p) => schedule.runAction(activeId, action, p)}
+          open={!!panel.workSlot || panel.workSheet}
+          onOpenWork={() => (panel.workSlot ? panel.close() : panel.openJobs())}
         />
       )}
 
@@ -699,7 +648,6 @@ function ComposerDock({
         <ChildPrompt
           // A fresh card per request, like the thread's own question.
           key={`${childPrompt.child.id}:${childPrompt.request.requestId}`}
-          ref={childPromptRef}
           prompt={childPrompt}
           position={childPrompts.prompts.length > 1 ? `1 of ${childPrompts.prompts.length}` : undefined}
           onOpen={onOpenThread}
@@ -883,6 +831,12 @@ const NO_HISTORY: string[] = [];
 const historyOf = (state: ThreadState | null) => (state ? promptHistory(state.items, state.turns) : NO_HISTORY);
 const composerWritable = (state: Pick<ThreadState, "closed" | "phase"> | null) =>
   !!state && !state.closed && phaseTakesMessages(state.phase);
+/** A schedule cannot be changed: closed, or the workspace busy or broken. */
+function schedulesLocked(state: ThreadState | null): boolean {
+  if (!state || state.closed) return true;
+  const w = workspaceStatus(state.phase);
+  return w.busy || w.failed;
+}
 const harnessOf = (state: ThreadState | null) => state?.harness;
 
 // What the dock draws. Not jobs: the status bar selects those itself, so a job's

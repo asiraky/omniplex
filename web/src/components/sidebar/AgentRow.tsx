@@ -76,7 +76,7 @@ export const AgentRow = memo(function AgentRow({
   const fresh = !reading && !busy && (status === "new" || status === "unread");
   // Quiet unless it wants something, something failed, it is working, or it
   // has news, like a read thread's row.
-  const recede = !active && !pending && work.rollup.failed === 0 && !busy && !fresh;
+  const recede = !active && !pending && !busy && !fresh;
   return (
     <div className="mb-0.5">
       <ContextMenu modal={false}>

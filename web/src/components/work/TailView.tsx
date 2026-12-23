@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 import { Button } from "~/components/ui/button";
 import { jobLabel } from "~/lib/jobs";
-import { RETRY_MS } from "~/lib/useThreadWork";
 import { cn } from "~/lib/utils";
 import type { Job, JobOutputResult } from "~/protocol";
 import { formatDuration } from "~/rows";
@@ -14,6 +13,8 @@ import { RowMenu } from "./WorkRow";
 
 const TAIL_CAP = 200_000;
 const POLL_MS = 1500;
+/** How long to wait before reading again after each failure in a row. */
+const RETRY_MS = [2000, 5000, 15_000, 30_000];
 
 function ago(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -39,6 +40,7 @@ export function TailView({
   phone,
   actions,
   onAction,
+  back,
   onBack,
   onCopy,
   canJump,
@@ -51,6 +53,8 @@ export function TailView({
       nodeActions leaves it out for a harness that cannot stop a job. */
   actions: NodeAction[];
   onAction: (a: NodeAction["key"]) => void;
+  /** Where the way back goes, as its button says. */
+  back: string;
   onBack: () => void;
   onCopy: (text: string) => void;
   canJump: boolean;
@@ -154,11 +158,11 @@ export function TailView({
       <div className="flex min-h-12 items-center gap-1 pr-1.5">
         <button
           type="button"
-          aria-label="Back to work"
           onClick={onBack}
-          className="hover:bg-accent/50 flex size-11 shrink-0 items-center justify-center rounded-md outline-none"
+          className="text-primary focus-visible:ring-ring flex min-h-11 shrink-0 items-center gap-1 rounded-md pr-2 pl-3 text-[13px] font-medium outline-none hover:underline focus-visible:ring-2"
         >
-          <ArrowLeftIcon className="size-4" />
+          <ArrowLeftIcon aria-hidden className="size-4" />
+          {back}
         </button>
         <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{jobLabel(job)}</span>
         <RowMenu title={jobLabel(job)} actions={actions} onAction={onAction} phone={phone} />

@@ -1,9 +1,7 @@
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, SquareIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronRightIcon, EllipsisIcon, SquareIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Elapsed } from "~/components/Elapsed";
-import { RollupChips } from "~/components/RollupChips";
-import { rollupLabel } from "~/components/rollup";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -24,9 +22,12 @@ import { cn } from "~/lib/utils";
 import type { WorkNode } from "~/lib/work";
 
 import { jobLive, type NodeAction } from "./actions";
-import { beyondItself, ranFor } from "./format";
+import { ranFor } from "./format";
 import { nodeLine, nodeTitle } from "./line";
 import { KindIcon, StateDot } from "./marks";
+
+/** Rows deeper than this stop moving right: a phone has no room to give. */
+const MAX_INDENT = 3;
 
 /** How long it ran, or has run so far. */
 function NodeTime({ n, className }: { n: WorkNode; className?: string }) {
@@ -36,67 +37,52 @@ function NodeTime({ n, className }: { n: WorkNode; className?: string }) {
 }
 
 /**
- * One row of the Work tree (design 2.6). The row opens the node (drills in,
- * or tails a shell); desktop rows carry their rollup chips, their time and a
- * stop on live jobs; a phone's carry a ⋯ for everything instead, and say
- * the time at the end of line 2.
+ * One row of the Work view. Pressing it does one thing, and its end says
+ * which: a thread opens in full ("Open ↗"), a job shows its detail here (›).
+ * A live job has its stop beside it on a desktop; the rest is behind ⋯.
  */
 export function NodeRow({
   node,
   now,
   phone,
   dim,
+  depth = 0,
   actions,
   onAction,
   onOpen,
-  twisty,
-  drill,
 }: {
   node: WorkNode;
   now: number;
   phone: boolean;
+  /** Finished: there to be read, not to be watched. */
   dim?: boolean;
+  /** How far under another row it is. */
+  depth?: number;
   actions: NodeAction[];
   onAction: (a: NodeAction["key"]) => void;
   onOpen: () => void;
-  /** Children shown inline, folded or not. */
-  twisty?: { open: boolean; toggle: () => void };
-  /** Children behind a drill: the row's chevron. */
-  drill?: boolean;
 }) {
   const title = nodeTitle(node);
   const line = nodeLine(node, now);
   const mono = node.kind === "shell" || node.kind === "monitor";
+  const thread = node.kind === "thread";
   const live = !!node.job && jobLive(node.job);
   const stop = !phone && live && actions.some((a) => a.key === "stop");
-  const time = phone && node.job?.startedAt ? (node.job.finishedAt ? ranFor(node) : "") : "";
-  const roll = node.rollup && rollupLabel(beyondItself(node, node.rollup));
+  const ran = phone ? ranFor(node) : "";
   return (
     <div
       data-node={node.id}
-      className={cn(
-        "group/row hover:bg-accent/60 flex items-center gap-2 rounded-lg pr-1",
-        phone ? "min-h-12 pl-1.5" : "min-h-11 pl-0.5",
-        dim && "opacity-[.62]",
-      )}
+      style={{ paddingLeft: Math.min(depth, MAX_INDENT) * (phone ? 14 : 18) }}
+      className="group/row flex items-center"
     >
-      {!phone && (
-        <button
-          type="button"
-          aria-label={twisty ? (twisty.open ? `Fold ${title}` : `Unfold ${title}`) : undefined}
-          aria-expanded={twisty ? twisty.open : undefined}
-          tabIndex={twisty ? 0 : -1}
-          disabled={!twisty}
-          onClick={twisty?.toggle}
-          className="text-muted-foreground flex w-3.5 shrink-0 justify-center self-stretch outline-none disabled:pointer-events-none"
-        >
-          {twisty && (twisty.open ? <ChevronDownIcon className="size-3" /> : <ChevronRightIcon className="size-3" />)}
-        </button>
-      )}
       <button
         type="button"
         onClick={onOpen}
-        className="focus-visible:ring-ring flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-md py-1 text-left outline-none focus-visible:ring-2"
+        aria-label={`${thread ? "Open thread" : "Show"} ${title}, ${line.text}`}
+        className={cn(
+          "hover:bg-accent/60 active:bg-accent focus-visible:ring-ring flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left outline-none transition-colors focus-visible:ring-2",
+          phone ? "min-h-[52px]" : "min-h-11",
+        )}
       >
         <StateDot state={node.state} kind={node.kind} />
         <KindIcon kind={node.kind} />
@@ -104,8 +90,9 @@ export function NodeRow({
           <span
             className={cn(
               "block truncate",
-              mono ? "font-mono text-[12px]" : "font-medium",
-              phone ? (mono ? "text-[13px]" : "text-[13.5px]") : !mono && "text-[12.5px]",
+              mono ? "font-mono" : "font-medium",
+              phone ? (mono ? "text-[13px]" : "text-[14px]") : mono ? "text-[12px]" : "text-[13px]",
+              dim && "text-muted-foreground",
             )}
           >
             {title}
@@ -113,39 +100,43 @@ export function NodeRow({
           <span
             className={cn(
               "block truncate",
-              phone ? "text-[12px]" : "text-[11px]",
+              phone ? "text-[12.5px]" : "text-[11.5px]",
               line.tone === "warn" ? "text-attention-foreground" : line.tone === "fail" ? "text-destructive" : "text-muted-foreground",
             )}
           >
-            {phone && roll ? `${roll} · ` : ""}
             {line.text}
             {phone && live && node.job?.startedAt ? (
               <>
                 {" · "}
                 <Elapsed since={node.job.startedAt} />
               </>
-            ) : time ? (
-              ` · ${time}`
+            ) : ran ? (
+              ` · ${ran}`
             ) : null}
           </span>
         </span>
-        {!phone && node.rollup && <RollupChips rollup={node.rollup} />}
-        {!phone && <NodeTime n={node} className="text-muted-foreground shrink-0 font-mono text-[10.5px]" />}
-        {drill && <ChevronRightIcon aria-hidden className="text-muted-foreground size-3.5 shrink-0" />}
+        {!phone && <NodeTime n={node} className="text-muted-foreground shrink-0 font-mono text-[11px]" />}
+        {thread ? (
+          <span aria-hidden className="text-muted-foreground group-hover/row:text-foreground flex shrink-0 items-center gap-0.5 text-[12px] font-medium">
+            Open
+            <ArrowUpRightIcon className="size-3.5" />
+          </span>
+        ) : (
+          <ChevronRightIcon aria-hidden className="text-muted-foreground size-4 shrink-0" />
+        )}
       </button>
       {stop && (
         <button
           type="button"
           aria-label={`Stop ${title}`}
+          title="Stop"
           onClick={() => onAction("stop")}
-          className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 hit-44 relative flex size-7 shrink-0 items-center justify-center rounded-md border outline-none"
+          className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 focus-visible:ring-ring hit-44 relative flex size-7 shrink-0 items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2"
         >
           <SquareIcon className="size-3 fill-current" />
         </button>
       )}
-      {actions.length > 0 && (
-        <RowMenu title={title} actions={actions} onAction={onAction} phone={phone} hidden={!phone && !stop} />
-      )}
+      {actions.length > 0 && <RowMenu title={title} actions={actions} onAction={onAction} phone={phone} hidden={!phone} />}
     </div>
   );
 }
@@ -263,36 +254,17 @@ export function ActionSheet({
   );
 }
 
-/** A section's header (design 2.2), with its action on the right. */
-export function SectionHeader({
-  id,
-  children,
-  action,
-}: {
-  id?: string;
-  children: ReactNode;
-  action?: { label: string; run: () => void };
-}) {
+/** A section's header: what it holds, and how many of them are going. */
+export function SectionHeader({ children, note, phone }: { children: ReactNode; note?: ReactNode; phone: boolean }) {
   return (
-    <div
-      data-work-section={id}
-      className="text-muted-foreground flex items-center gap-1.5 px-1.5 pt-2.5 pb-1 text-[10.5px] font-semibold tracking-[.06em] uppercase"
-    >
-      <h3 className="min-w-0 flex-1 truncate">{children}</h3>
-      {action && (
-        <button
-          type="button"
-          onClick={action.run}
-          className="text-primary hit-44 relative text-[11.5px] font-medium tracking-normal normal-case outline-none hover:underline"
-        >
-          {action.label}
-        </button>
-      )}
-    </div>
+    <h3 className={cn("flex items-baseline gap-1.5 px-1.5 pt-3.5 pb-1 font-semibold", phone ? "text-[13.5px]" : "text-[12.5px]")}>
+      {children}
+      {note && <span className="text-muted-foreground font-normal tabular-nums">{note}</span>}
+    </h3>
   );
 }
 
-/** "+N done", "History · N": a quiet row that unfolds more. */
+/** "12 finished", "History": a quiet row that unfolds more. */
 export function FoldRow({
   phone,
   onClick,
@@ -310,11 +282,14 @@ export function FoldRow({
       onClick={onClick}
       aria-expanded={expanded}
       className={cn(
-        "text-muted-foreground hover:bg-accent/60 flex w-full items-center gap-2 rounded-lg px-1.5 text-left outline-none",
+        "text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:ring-ring flex w-full items-center gap-2 rounded-lg px-1.5 text-left outline-none transition-colors focus-visible:ring-2",
         phone ? "min-h-11 text-[13px]" : "min-h-9 text-[12px]",
       )}
     >
-      {children}
+      <span className="min-w-0 flex-1 truncate tabular-nums">{children}</span>
+      {expanded !== undefined && (
+        <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform", expanded && "rotate-90")} />
+      )}
     </button>
   );
 }

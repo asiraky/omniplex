@@ -410,8 +410,12 @@ type fakeThread struct {
 	tier string
 	// calls is the control calls the thread has taken, in the order it
 	// took them: "cancel" when asked, "steer" once it has the prompt.
-	calls       []string
-	refuse      error
+	calls  []string
+	refuse error
+	// openTurn is what OpenTurn reports: a turn the harness opened by itself.
+	// resumes makes the next prompt find the harness has just done so.
+	openTurn    string
+	resumes     string
 	steerRefuse error
 	closed      bool
 	rewinds     []adapter.RewindTarget
@@ -434,12 +438,21 @@ func gated(ctx context.Context, gate <-chan struct{}) error {
 func (s *fakeThread) Prompt(ctx context.Context, in adapter.PromptInput) error {
 	s.mu.Lock()
 	refuse := s.refuse
+	if s.resumes != "" {
+		s.openTurn, s.resumes = s.resumes, ""
+		refuse = adapter.ErrResumed
+	}
 	s.mu.Unlock()
 	if refuse != nil {
 		return refuse
 	}
 	s.prompts <- in
 	return nil
+}
+func (s *fakeThread) OpenTurn() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openTurn
 }
 func (s *fakeThread) Cancel(ctx context.Context) error {
 	s.record("cancel")

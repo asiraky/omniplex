@@ -1,24 +1,19 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { emptyState } from "~/apply";
 import { createThreadStore, ThreadStoreContext } from "~/app/threadStore";
 import type { WorkFocus } from "~/app/usePanel";
-import { fetchWork } from "~/client";
 import { fetchWorkHistory } from "~/lib/workHistory";
-import type { Job, PendingPermission, ThreadMeta } from "~/protocol";
+import type { Job, PendingPermission, ScheduledPrompt, ThreadMeta } from "~/protocol";
 import { render, viewport, wrap } from "~/test/harness";
 import { threadTree } from "~/threadTree";
 
 import type { WorkActions } from "./actions";
 import { WorkSurface } from "./WorkSurface";
 
-vi.mock("~/client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/client")>()),
-  fetchWork: vi.fn(),
-}));
 vi.mock("~/lib/workHistory", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/lib/workHistory")>()),
   fetchWorkHistory: vi.fn(),
@@ -51,12 +46,25 @@ const job = (id: string, over: Partial<Job> = {}): Job => ({
   ...over,
 });
 
+const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
+  id: "sch1",
+  revision: 1,
+  prompt: "",
+  dueAt: NOW + 60_000,
+  timeZone: "UTC",
+  model: "",
+  mode: "default",
+  effort: "",
+  serviceTier: "",
+  status: "pending",
+  ...over,
+});
+
 function actionsMock() {
   return {
     command: vi.fn((name: string, _args: unknown) =>
       name === "thread_job_output" ? new Promise(() => {}) : Promise.resolve({}),
     ),
-    ackWork: vi.fn(),
     openThread: vi.fn(),
     interruptChild: vi.fn(),
     closeChild: vi.fn(),
@@ -64,6 +72,8 @@ function actionsMock() {
     answerQuestion: vi.fn(),
     childPrompts: { prompts: [], resolvePermission: vi.fn(), resolveElicitation: vi.fn() },
     showInChat: vi.fn(),
+    editSchedule: vi.fn(),
+    runSchedule: vi.fn(async () => {}),
     copy: vi.fn(),
   } satisfies WorkActions;
 }
@@ -73,7 +83,7 @@ interface Setup {
   pending?: PendingPermission[];
   historyCount?: number;
   threads?: ThreadMeta[];
-  workAckSeq?: number;
+  schedules?: ScheduledPrompt[];
   lastViewedSeq?: number;
   phone?: boolean;
   focus?: WorkFocus | null;
@@ -87,8 +97,9 @@ function mount(setup: Setup = {}) {
     jobs: setup.jobs ?? [],
     pendingPermissions: setup.pending ?? [],
     historyCount: setup.historyCount ?? 0,
+    scheduledPrompts: setup.schedules ?? [],
   });
-  const threads = setup.threads ?? [meta("s1", { workAckSeq: setup.workAckSeq })];
+  const threads = setup.threads ?? [meta("s1")];
   const ui = (focus: WorkFocus | null | undefined): ReactElement => (
     <ThreadStoreContext.Provider value={store}>
       <WorkSurface
@@ -115,13 +126,12 @@ function openMenu(name: string) {
 }
 
 beforeEach(() => {
-  vi.mocked(fetchWork).mockReset();
   vi.mocked(fetchWorkHistory).mockReset().mockResolvedValue({ turns: [] });
   Element.prototype.scrollIntoView = vi.fn();
 });
 
 describe("WorkSurface sections", () => {
-  it("lays out what needs you, what failed, what runs, what finished unseen, and the history", () => {
+  it("lays out what needs you, then what runs by kind, the schedules, what finished unseen, and the rest", () => {
     const pending: PendingPermission = {
       requestId: "r1",
       toolCallId: "c9",
@@ -134,53 +144,64 @@ describe("WorkSurface sections", () => {
     };
     const { actions } = mount({
       pending: [pending],
+      threads: [meta("s1"), meta("c1", { parentId: "s1", attention: "working" })],
+      schedules: [schedule({ prompt: "poll" })],
       jobs: [
-        job("broke", { kind: "agent", status: "failed", finishedSeq: 5, finishedAt: NOW }),
         job("a1", { kind: "agent", name: "Explore" }),
+        job("npm run dev"),
         job("pnpm lint", { status: "completed", exitCode: 0, finishedSeq: 9, finishedAt: NOW }),
         job("old", { status: "completed", exitCode: 0, finishedSeq: 3, finishedAt: NOW }),
       ],
       historyCount: 4,
       lastViewedSeq: 8,
     });
-    expect(headings()).toEqual(["Needs you", "Failed", "Running · 1", "Since you last looked"]);
-    expect(row("a1")).toBeTruthy();
+    expect(headings()).toEqual([
+      "Needs you",
+      "Threads1 running",
+      "Agents1 running",
+      "Commands1 running",
+      "Scheduled",
+      "Finished since you last looked",
+    ]);
     expect(row("pnpm lint")).toBeTruthy();
-    // Seen before the reader last looked: history, not a row.
+    // Seen before the reader last looked: earlier work, not a row.
     expect(row("old")).toBeNull();
-    expect(screen.getByRole("button", { name: /History · 5/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Earlier work · 5/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(actions.resolvePermission).toHaveBeenCalledWith("s1", "r1", "allow_once", "yes");
   });
 
-  it("says there is no work yet when there is none", () => {
+  it("says nothing runs when nothing does", () => {
     mount();
     expect(screen.queryAllByRole("heading")).toEqual([]);
-    expect(screen.queryByRole("button", { name: /History/ })).toBeNull();
+    expect(screen.getByText("Nothing running")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Earlier work/ })).toBeNull();
   });
 
-  it("keeps a failed subagent, with the end of its error, after the reader has looked", () => {
-    mount({
-      jobs: [job("Explore", { kind: "agent", status: "failed", finishedSeq: 5, error: "one\ntwo\nthree\ncontext overflow" })],
-      lastViewedSeq: 100,
-    });
-    const card = screen.getByRole("group", { name: "Failed: Explore" });
-    expect(card.textContent).toContain("context overflow");
-    expect(card.textContent).not.toContain("one");
-  });
-
-  it("files a failed shell and monitor under Since you last looked, saying how they ended, and nothing as failed", () => {
+  it("files a failed job of any kind as finished work, saying how it ended", () => {
     mount({
       jobs: [
+        job("Tester", { kind: "agent", status: "failed", finishedSeq: 4, finishedAt: NOW, error: "You've hit your weekly limit" }),
         job("stall check", { status: "failed", exitCode: 144, finishedSeq: 5, finishedAt: NOW, error: "x\nTerminated" }),
         job("watch", { kind: "monitor", status: "failed", finishedSeq: 6, finishedAt: NOW }),
       ],
     });
-    expect(headings()).toEqual(["Since you last looked"]);
-    expect(screen.queryByRole("button", { name: /Dismiss/ })).toBeNull();
+    expect(headings()).toEqual(["Finished since you last looked"]);
+    expect(row("Tester")!.textContent).toContain("You've hit your weekly limit");
     expect(row("stall check")!.textContent).toContain("exit 144 · Terminated");
     expect(row("watch")).toBeTruthy();
+  });
+
+  it("does not say a row's title again under it, nor call it by its id when it said anything", () => {
+    mount({
+      jobs: [
+        job("s1", { name: "Watch CI", activity: "Watch CI" }),
+        job("b4q", { name: undefined, status: "completed", activity: "Routine check", finishedSeq: 5, finishedAt: NOW }),
+      ],
+    });
+    expect(screen.getByRole("button", { name: "Show Watch CI, running" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show Routine check, done" })).toBeTruthy();
   });
 
   it("places a failed shell a running subagent ran under it, as done work", () => {
@@ -190,53 +211,20 @@ describe("WorkSurface sections", () => {
         job("sh1", { name: "pnpm e2e", parentJobId: "a1", status: "failed", exitCode: 1, finishedSeq: 4, finishedAt: NOW }),
       ],
     });
-    expect(headings()).toEqual(["Running · 1"]);
+    expect(headings()).toEqual(["Agents1 running"]);
     expect(row("a1")!.parentElement!.contains(row("sh1"))).toBe(true);
   });
 
-  it("dismisses one failure up to its seq, and all of them at once", () => {
-    const { actions } = mount({
-      jobs: [
-        job("first", { kind: "agent", status: "failed", finishedSeq: 5 }),
-        job("second", { kind: "agent", status: "failed", finishedSeq: 8 }),
-      ],
-      workAckSeq: 2,
-    });
-    fireEvent.click(within(screen.getByRole("group", { name: "Failed: first" })).getByRole("button", { name: "Dismiss" }));
-    expect(actions.ackWork).toHaveBeenLastCalledWith("s1", { seq: 5, failedLeft: 1 });
-
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss all" }));
-    expect(actions.ackWork).toHaveBeenLastCalledWith("s1", { seq: 8, failedLeft: 0 });
-  });
-
-  it("leaves dismissed failures out", () => {
-    mount({ jobs: [job("first", { kind: "agent", status: "failed", finishedSeq: 5 })], workAckSeq: 5 });
-    expect(screen.queryByRole("group", { name: "Failed: first" })).toBeNull();
-  });
-
-  it("nests a subagent's shell under the agent, and folds it away", () => {
+  it("nests a subagent's shell under the agent", () => {
     mount({
       jobs: [job("a1", { kind: "agent", name: "Explore" }), job("sh1", { name: "npm run dev", parentJobId: "a1" })],
     });
+    expect(headings()).toEqual(["Agents1 running"]);
     expect(row("a1")!.parentElement!.contains(row("sh1"))).toBe(true);
     expect(row("sh1")!.parentElement!.contains(row("a1"))).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Fold Explore" }));
-    expect(row("a1")).toBeTruthy();
-    expect(row("sh1")).toBeNull();
   });
 
-  it("names the agent a failed subagent ran under", () => {
-    mount({
-      jobs: [
-        job("a1", { kind: "agent", name: "Explore" }),
-        job("a2", { kind: "agent", name: "Review", parentJobId: "a1", status: "failed", finishedSeq: 4 }),
-      ],
-    });
-    expect(screen.getByRole("group", { name: "Failed: Review" }).textContent).toContain("agent: Explore");
-  });
-
-  it("keeps a thread with hundreds of finished jobs to what runs, and the rest behind a History fold", () => {
+  it("keeps a thread with hundreds of finished jobs to what runs, and the rest behind a fold", () => {
     const finished = Array.from({ length: 300 }, (_, i) =>
       job(`done${i}`, { status: "completed", exitCode: 0, finishedSeq: i + 1, finishedAt: NOW - i }),
     );
@@ -244,20 +232,20 @@ describe("WorkSurface sections", () => {
 
     expect(document.querySelectorAll("[data-node]").length).toBe(1);
     expect(row("dev")).toBeTruthy();
-    expect(headings()).toEqual(["Running · 1"]);
-    const fold = screen.getByRole("button", { name: /History · 500/ });
+    expect(headings()).toEqual(["Commands1 running"]);
+    const fold = screen.getByRole("button", { name: /Earlier work · 500/ });
 
     fireEvent.click(fold);
     expect(fetchWorkHistory).toHaveBeenCalledWith("s1", undefined, expect.anything());
   });
 
-  it("lists in History only the finished jobs no section above shows", async () => {
+  it("lists as earlier work only the finished jobs no section above shows", async () => {
     const unseen = job("unseen", { name: "sleep 1700", status: "interrupted", finishedSeq: 9 });
     const old = job("old", { name: "pnpm build", status: "completed", exitCode: 0, finishedSeq: 3 });
     vi.mocked(fetchWorkHistory).mockResolvedValue({ turns: [{ turnId: "t1", jobs: [unseen, old] }] });
     mount({ jobs: [unseen], historyCount: 1, lastViewedSeq: 5 });
 
-    fireEvent.click(screen.getByRole("button", { name: /History · 1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Earlier work · 1/ }));
     await screen.findByText("pnpm build");
     expect(screen.getAllByText("sleep 1700")).toHaveLength(1);
   });
@@ -269,7 +257,7 @@ describe("WorkSurface sections", () => {
     mount({ jobs: finished, lastViewedSeq: 1 });
     expect(document.querySelectorAll("[data-node]").length).toBe(5);
 
-    fireEvent.click(screen.getByRole("button", { name: "+35 done" }));
+    fireEvent.click(screen.getByRole("button", { name: "35 more" }));
     expect(document.querySelectorAll("[data-node]").length).toBe(40);
   });
 });
@@ -291,11 +279,37 @@ describe("WorkSurface delegated threads", () => {
     expect(actions.closeChild).not.toHaveBeenCalled();
   });
 
-  it("opens a child thread from its menu", async () => {
-    const { actions } = mount({ threads: threads() });
-    openMenu("More for Fix login");
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open thread" }));
-    await waitFor(() => expect(actions.openThread).toHaveBeenCalledWith("c1"));
+  it("goes to a child thread when its row is pressed, on a phone and a desktop alike", () => {
+    for (const phone of [false, true]) {
+      viewport(phone ? "phone" : "desktop");
+      const { actions } = mount({ threads: threads(), phone });
+      fireEvent.click(screen.getByRole("button", { name: /^Open thread Fix login/ }));
+      expect(actions.openThread).toHaveBeenCalledWith("c1");
+      cleanup();
+    }
+  });
+
+  it("shows a thread under a child as a row of its own", () => {
+    const { actions } = mount({
+      threads: [...threads(), meta("g1", { parentId: "c1", title: "Review login", attention: "working" })],
+    });
+    expect(headings()).toEqual(["Threads2 running"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Open thread Review login/ }));
+    expect(actions.openThread).toHaveBeenCalledWith("g1");
+  });
+
+  it("shows the three newest unread threads, and the rest behind one fold, a page at a time", () => {
+    const old = Array.from({ length: 45 }, (_, i) => meta(`old${i}`, { parentId: "s1", updatedAt: i }));
+    const fresh = Array.from({ length: 7 }, (_, i) => meta(`new${i}`, { parentId: "s1", headSeq: 9, lastViewedSeq: 1, updatedAt: i }));
+    mount({ threads: [meta("s1"), ...old, ...fresh] });
+    const rows = () => document.querySelectorAll("[data-node]").length;
+    expect(rows()).toBe(3);
+    fireEvent.click(screen.getByRole("button", { name: "49 more finished" }));
+    expect(rows()).toBe(23);
+    fireEvent.click(screen.getByRole("button", { name: "29 more" }));
+    expect(rows()).toBe(43);
+    fireEvent.click(screen.getByRole("button", { name: "49 more finished" }));
+    expect(rows()).toBe(3);
   });
 
   it("asks before closing a child thread, and closes it only on yes", async () => {
@@ -328,72 +342,9 @@ describe("WorkSurface delegated threads", () => {
     expect(items.map((i) => i.textContent)).toEqual(["Open thread", "Interrupt", "Show in chat"]);
   });
 
-  it("drills into a child thread on a phone, and back", async () => {
-    viewport("phone");
-    vi.mocked(fetchWork).mockResolvedValue({ jobs: [], pending: [], historyCount: 0, lastViewedSeq: 0, workAckSeq: 0 });
-    const { actions } = mount({ threads: threads(), phone: true });
-
-    fireEvent.click(screen.getByRole("button", { name: /^Fix login/ }));
-    expect(screen.getByRole("button", { name: "Back to work" })).toBeTruthy();
-    expect(screen.getByText("· Fix login")).toBeTruthy();
-    await waitFor(() => expect(fetchWork).toHaveBeenCalledWith("c1", expect.anything()));
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Fix login" }));
-    expect(actions.openThread).toHaveBeenCalledWith("c1");
-    fireEvent.click(screen.getByRole("button", { name: "Interrupt" }));
-    expect(actions.interruptChild).toHaveBeenCalledWith("c1");
-
-    fireEvent.click(screen.getByRole("button", { name: "Back to work" }));
-    expect(screen.queryByRole("button", { name: "Back to work" })).toBeNull();
-    expect(row("c1")).toBeTruthy();
-  });
-
-  it("unfolds a child thread on a desktop into its live jobs, read only once unfolded, and stops them in it", async () => {
-    vi.mocked(fetchWork).mockResolvedValue({
-      jobs: [job("csh", { name: "go test ./..." })],
-      pending: [],
-      historyCount: 0,
-      lastViewedSeq: 0,
-      workAckSeq: 0,
-    });
-    const { actions } = mount({ threads: threads() });
-    expect(fetchWork).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Unfold Fix login" }));
-    expect(screen.getByText("Loading…")).toBeTruthy();
-    await waitFor(() => expect(row("csh")).toBeTruthy());
-    expect(fetchWork).toHaveBeenCalledWith("c1", expect.anything());
-    expect(screen.queryByText("Loading…")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Stop go test ./..." }));
-    expect(actions.command).toHaveBeenCalledWith("stop_job", { threadId: "c1", jobId: "csh" });
-  });
-
-  it("lists a drilled child's job stopped since it was last viewed", async () => {
-    viewport("phone");
-    vi.mocked(fetchWork).mockResolvedValue({
-      jobs: [job("stopped", { name: "npm run dev", status: "stopped", finishedSeq: 9, finishedAt: NOW })],
-      pending: [],
-      historyCount: 0,
-      lastViewedSeq: 5,
-      workAckSeq: 0,
-    });
-    mount({ threads: threads(), phone: true });
-    fireEvent.click(screen.getByRole("button", { name: /^Fix login/ }));
-    await waitFor(() => expect(row("stopped")).toBeTruthy());
-    expect(headings()).toContain("Since you last looked");
-  });
-
-  it("offers no Interrupt in a drilled child that has stopped working", async () => {
-    viewport("phone");
-    vi.mocked(fetchWork).mockResolvedValue({ jobs: [], pending: [], historyCount: 0, lastViewedSeq: 0, workAckSeq: 0 });
-    mount({
-      threads: [meta("s1"), meta("c1", { parentId: "s1", title: "Fix login", attention: "needs_permission" })],
-      phone: true,
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: /^Fix login/ })[0]);
-    expect(screen.getByRole("button", { name: "Open Fix login" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Interrupt" })).toBeNull();
+  it("does not call a thread that recovered from a failure failed", () => {
+    mount({ threads: [meta("s1"), meta("c1", { parentId: "s1", title: "Fix login", failSeq: 0, headSeq: 9, lastViewedSeq: 9 })] });
+    expect(headings()).toEqual(["Threads"]);
   });
 });
 
@@ -423,7 +374,7 @@ describe("WorkSurface focus", () => {
     expect(screen.getByRole("toolbar", { name: "Output" })).toBeTruthy();
     expect(actions.command).toHaveBeenCalledWith("thread_job_output", expect.objectContaining({ jobId: "sh1" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to work" }));
+    fireEvent.click(screen.getByRole("button", { name: "All work" }));
     expect(screen.queryByRole("toolbar", { name: "Output" })).toBeNull();
     refocus({ jobId: "sh1", nonce: 3 });
     expect(screen.queryByRole("toolbar", { name: "Output" })).toBeNull();

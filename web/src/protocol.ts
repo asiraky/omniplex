@@ -626,9 +626,8 @@ export interface ThreadState {
   /** The model and effort the latest turn started on, which the next turn
       is measured against to mark a switch. Absent until a turn has started. */
   ranWith?: TurnSettings;
-  /** Snapshots carry live jobs, failures not yet dismissed (finishedSeq past
-      the row's workAckSeq), jobs finished since the reader last looked (the
-      newest 20) and those the window's items spawned, not the whole history. */
+  /** Snapshots carry live jobs, jobs finished since the reader last looked
+      (the newest 20) and those the window's items spawned, not the whole history. */
   jobs: Job[];
   /** How many finished jobs the snapshot left out of `jobs`; they are paged
       from GET /api/threads/{id}/work/history. Zero or absent means none. */
@@ -727,8 +726,7 @@ export interface Job {
   startedAt?: number;
   finishedAt?: number;
   /** Seq of the event that finished it; cleared when it runs again. Compared
-      with the thread's lastViewedSeq ("since you last looked") and
-      workAckSeq (failures dismissed). */
+      with the thread's lastViewedSeq ("since you last looked"). */
   finishedSeq?: number;
   /** Unix ms of the job's latest event; the quiet state is measured from it. */
   lastActivityAt?: number;
@@ -777,14 +775,13 @@ export interface JobOutputResult {
 /** GET /api/threads/{id}/work: what a thread's Work view shows without its
     history. Same window as the snapshot's jobs. */
 export interface WorkPayload {
-  /** Live, failed-and-not-dismissed, and finished since lastViewedSeq (newest 20). */
+  /** Live, and finished since lastViewedSeq (newest 20). */
   jobs: Job[];
   /** The thread's pending permissions, each with the job that asked. */
   pending: PendingPermission[];
   /** Finished jobs not in `jobs`. */
   historyCount: number;
   lastViewedSeq: number;
-  workAckSeq: number;
 }
 
 /** One turn's finished jobs in a history page. A turn can straddle a page
@@ -805,14 +802,12 @@ export interface WorkHistoryPage {
 }
 
 /** A thread's own running work, never its children's: running agents,
-    shells and monitors, requests waiting on the user, and failed jobs not
-    yet dismissed. Each count is absent when zero, the whole thing when all are. */
+    shells and monitors, and requests waiting on the user. Each count is absent when zero, the whole thing when all are. */
 export interface ThreadWork {
   a?: number;
   s?: number;
   m?: number;
   w?: number;
-  f?: number;
 }
 
 /** One change to the thread list, in a `threads_delta` frame. */
@@ -1047,7 +1042,7 @@ export interface ThreadMeta {
   notifyText?: string;
   /**
    * The log seq at which the thread last started failing: once per episode,
-   * which a successful turn ends. Raises the "failed" toast and `new`.
+   * and gone again once a turn succeeds. Raises the "failed" toast and `new`.
    */
   failSeq?: number;
   /**
@@ -1085,8 +1080,6 @@ export interface ThreadMeta {
   work?: ThreadWork;
   /** Delegated children that still owe this thread a result. */
   awaiting?: number;
-  /** Failures with finishedSeq at or below this are dismissed, on every device. */
-  workAckSeq?: number;
 }
 
 /** Which of an agent's two versioned texts: its system prompt, or the

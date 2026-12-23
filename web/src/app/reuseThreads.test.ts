@@ -64,7 +64,7 @@ describe("reuseThreads with a work rollup", () => {
   it("reads a rollup count changing, appearing or going as a change", () => {
     const prev = [meta("a", { work: { a: 1 } })];
     expect(reuseThreads(prev, [meta("a", { work: { a: 2 } })])[0].work).toEqual({ a: 2 });
-    expect(reuseThreads(prev, [meta("a", { work: { a: 1, f: 1 } })])[0].work).toEqual({ a: 1, f: 1 });
+    expect(reuseThreads(prev, [meta("a", { work: { a: 1, s: 1 } })])[0].work).toEqual({ a: 1, s: 1 });
     expect(reuseThreads(prev, [meta("a")])[0].work).toBeUndefined();
     expect(reuseThreads([meta("a")], [meta("a", { work: { w: 1 } })])[0].work).toEqual({ w: 1 });
   });
