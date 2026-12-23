@@ -4,15 +4,14 @@ import type { Job, PendingElicitation, PendingPermission, ThreadMeta } from "~/p
 import { threadTree } from "~/threadTree";
 
 import {
-  dismissal,
+  beside,
   foldDone,
   jobPath,
   jobState,
   kindCounts,
-  liveRows,
   nodeState,
+  onlyLive,
   ringBusy,
-  stripSegments,
   tabBadge,
   threadRollup,
   workSections,
@@ -42,12 +41,12 @@ const NOTHING = new Set<string>();
 describe("threadRollup", () => {
   it("adds a thread's own counts to everything under it", () => {
     const tree = threadTree([
-      t("p", { work: { a: 1, s: 2, f: 1 } }),
+      t("p", { work: { a: 1, s: 2 } }),
       t("c", { parentId: "p", work: { a: 2, m: 1 } }),
-      t("g", { parentId: "c", work: { s: 1, f: 2 } }),
+      t("g", { parentId: "c", work: { s: 1 } }),
       t("other", { work: { a: 9 } }),
     ]);
-    expect(threadRollup(tree, "p")).toEqual({ running: 3, watching: 4, needsYou: 0, failed: 3 });
+    expect(threadRollup(tree, "p")).toEqual({ running: 3, watching: 4, needsYou: 0 });
   });
 
   it("counts a live delegated thread as one running, but not the thread itself", () => {
@@ -77,7 +76,35 @@ describe("threadRollup", () => {
   });
 
   it("is zero for a thread not in the list", () => {
-    expect(threadRollup(threadTree([]), "x")).toEqual({ running: 0, watching: 0, needsYou: 0, failed: 0 });
+    expect(threadRollup(threadTree([]), "x")).toEqual({ running: 0, watching: 0, needsYou: 0 });
+  });
+});
+
+describe("beside", () => {
+  it("counts its own agents and commands, and each busy thread under it once, whatever that thread runs", () => {
+    const tree = threadTree([
+      t("p", { attention: "working", work: { a: 2, s: 1, m: 1 } }),
+      t("c", { parentId: "p", attention: "working", work: { a: 4, s: 3 } }),
+      t("g", { parentId: "c", attention: "background", work: { a: 1 } }),
+      t("shells", { parentId: "p", work: { s: 2 } }),
+      t("idle", { parentId: "p" }),
+    ]);
+    expect(beside(tree, "p")).toEqual({ needsYou: 0, threads: 2, agents: 2, commands: 2 });
+  });
+
+  it("counts each thread under it that asks or failed, but not itself", () => {
+    const tree = threadTree([
+      t("p", { attention: "needs_permission" }),
+      t("asks", { parentId: "p", attention: "needs_answer", work: { w: 3 } }),
+      t("broke", { parentId: "asks", failSeq: 2, lastViewedSeq: 1 }),
+      t("recovered", { parentId: "p", failSeq: 0, lastViewedSeq: 1 }),
+      t("seen", { parentId: "p", failSeq: 2, lastViewedSeq: 3 }),
+    ]);
+    expect(beside(tree, "p").needsYou).toBe(2);
+  });
+
+  it("is nothing for a thread not in the list", () => {
+    expect(beside(threadTree([]), "x")).toEqual({ needsYou: 0, threads: 0, agents: 0, commands: 0 });
   });
 });
 
@@ -119,10 +146,10 @@ describe("jobState", () => {
     expect(states).toEqual(["done", "failed", "stopped", "interrupted"]);
   });
 
-  it("reads a failed shell or monitor as stopped for the Work model, and only a subagent as failed", () => {
+  it("reads any failed job as stopped for the Work model: its starter has the result", () => {
     const failed = (kind: Job["kind"]) => nodeState(job("j", { kind, status: "failed" }), now, NOTHING);
-    expect([failed("agent"), failed("shell"), failed("monitor")]).toEqual(["failed", "stopped", "stopped"]);
-    expect(nodeState(job("j", { kind: "shell", status: "completed" }), now, NOTHING)).toBe("done");
+    expect([failed("agent"), failed("shell"), failed("monitor")]).toEqual(["stopped", "stopped", "stopped"]);
+    expect(nodeState(job("j", { status: "completed" }), now, NOTHING)).toBe("done");
   });
 
   it("is waiting when a request names it, or the harness paused it", () => {
@@ -164,7 +191,6 @@ function sections(over: Partial<WorkInput>) {
     tree: threadTree([t("p")]),
     jobs: [],
     pending: [],
-    workAckSeq: 0,
     lastViewedSeq: 0,
     historyCount: 0,
     now: 0,
@@ -201,33 +227,8 @@ describe("workSections: needs you", () => {
   });
 });
 
-describe("workSections: failed", () => {
-  it("keeps failures past the ack, and never a stop or an interruption", () => {
-    const jobs = [
-      job("old", { status: "failed", finishedSeq: 4 }),
-      job("new", { status: "failed", finishedSeq: 9 }),
-      job("stop", { status: "stopped", finishedSeq: 9 }),
-      job("int", { status: "interrupted", finishedSeq: 9 }),
-    ];
-    expect(sections({ jobs, workAckSeq: 5 }).failed.map((j) => j.id)).toEqual(["new"]);
-  });
-
-  it("never holds a failed shell or monitor, at any depth, and files them as finished work", () => {
-    const jobs = [
-      job("sh", { kind: "shell", status: "failed", exitCode: 144, finishedSeq: 4, finishedAt: 4 }),
-      job("mon", { kind: "monitor", status: "failed", finishedSeq: 5, finishedAt: 5 }),
-      job("agent", { status: "completed", finishedSeq: 6, finishedAt: 6 }),
-      job("deep", { kind: "shell", parentJobId: "agent", status: "failed", exitCode: 2, finishedSeq: 7, finishedAt: 7 }),
-    ];
-    const s = sections({ jobs });
-    expect(s.failed).toEqual([]);
-    expect(s.running).toEqual([]);
-    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["deep:stopped", "agent:done", "mon:stopped", "sh:stopped"]);
-  });
-});
-
-describe("workSections: running", () => {
-  it("nests live jobs under their parents in start order, and marks a job a request names as waiting", () => {
+describe("workSections: agents and commands", () => {
+  it("nests live jobs under their parents in start order, agents apart from commands, and marks a job a request names as waiting", () => {
     const jobs = [
       job("late", { startedAt: 30 }),
       job("agent", { startedAt: 10 }),
@@ -236,19 +237,18 @@ describe("workSections: running", () => {
       job("orphan", { kind: "monitor", parentJobId: "gone", startedAt: 5 }),
     ];
     const s = sections({ jobs, pending: [permission("r", "sub")] });
-    expect(shape(s.running)).toEqual(["orphan:running", ["agent:running", ["sub:waiting", "sh:running"]], "late:running"]);
-    expect(s.runningCount).toBe(5);
+    expect(shape(s.agents)).toEqual([["agent:running", ["sub:waiting", "sh:running"]], "late:running"]);
+    expect(shape(s.commands)).toEqual(["orphan:running"]);
   });
 
   it("keeps a finished job that holds a live one, as context", () => {
     const jobs = [job("agent", { status: "completed", finishedSeq: 3 }), job("sh", { kind: "shell", parentJobId: "agent" })];
     const s = sections({ jobs });
-    expect(shape(s.running)).toEqual([["agent:done", ["sh:running"]]]);
-    expect(s.runningCount).toBe(1);
-    expect(s.sinceLastLooked).toEqual([]);
+    expect(shape(s.agents)).toEqual([["agent:done", ["sh:running"]]]);
+    expect(s.recent).toEqual([]);
   });
 
-  it("shows a live parent's finished children, the newest five, folding the rest", () => {
+  it("shows a live parent's finished children, however they ended: the newest five, folding the rest", () => {
     const done = Array.from({ length: 7 }, (_, i) =>
       job(`d${i}`, { kind: "shell", parentJobId: "agent", status: "completed", startedAt: i, finishedAt: 100 + i, finishedSeq: 10 + i }),
     );
@@ -256,173 +256,112 @@ describe("workSections: running", () => {
       job("agent"),
       ...done,
       job("stopped", { kind: "shell", parentJobId: "agent", status: "stopped", startedAt: 8, finishedAt: 200, finishedSeq: 51 }),
-      // A failed shell is finished work like the rest, not pulled out.
-      job("bad", { kind: "shell", parentJobId: "agent", status: "failed", startedAt: 9, finishedAt: 300, finishedSeq: 52 }),
+      job("bad", { parentJobId: "agent", status: "failed", startedAt: 9, finishedAt: 300, finishedSeq: 52 }),
     ];
     const s = sections({ jobs });
-    expect(shape(s.running)).toEqual([
+    expect(shape(s.agents)).toEqual([
       ["agent:running +4", ["d4:done", "d5:done", "d6:done", "stopped:stopped", "bad:stopped"]],
     ]);
     // Neither those folded away nor the shown ones are listed again.
-    expect(s.sinceLastLooked).toEqual([]);
-    expect(s.failed).toEqual([]);
-  });
-
-  it("still pulls a failed subagent out of a live parent, to the failed section", () => {
-    const jobs = [job("agent"), job("sub", { parentJobId: "agent", status: "failed", finishedSeq: 5 })];
-    const s = sections({ jobs });
-    expect(shape(s.running)).toEqual(["agent:running"]);
-    expect(s.failed.map((j) => j.id)).toEqual(["sub"]);
+    expect(s.recent).toEqual([]);
   });
 
   it("leaves out hidden and housekeeping jobs everywhere", () => {
     const jobs = [job("h", { hidden: true }), job("plan", { kind: "inert" }), job("x", { hidden: true, status: "failed", finishedSeq: 2 })];
     const s = sections({ jobs });
-    expect([s.running, s.failed, s.sinceLastLooked]).toEqual([[], [], []]);
-  });
-
-  it("adds delegated threads with anything going on, nested, with their rollup", () => {
-    const tree = threadTree([
-      t("p"),
-      t("busy", { parentId: "p", attention: "working", createdAt: 50 }),
-      t("asks", { parentId: "p", attention: "needs_answer", createdAt: 60 }),
-      t("idle", { parentId: "p", createdAt: 70 }),
-      t("shells", { parentId: "p", createdAt: 80, work: { s: 1 } }),
-      t("mid", { parentId: "p", createdAt: 90 }),
-      t("deep", { parentId: "mid", attention: "failed" }),
-    ]);
-    const s = sections({ tree, jobs: [job("j", { startedAt: 55 })] });
-    expect(shape(s.running)).toEqual([
-      "busy:running",
-      "j:running",
-      "asks:waiting",
-      "shells:done",
-      ["mid:done", ["deep:failed"]],
-    ]);
-    expect(s.running.find((n) => n.id === "mid")?.rollup).toEqual({ running: 0, watching: 0, needsYou: 1, failed: 0 });
-    expect(s.runningCount).toBe(3);
+    expect([s.agents, s.commands, s.recent, s.needsYou]).toEqual([[], [], [], []]);
   });
 });
 
-describe("workSections: since you last looked", () => {
-  it("lists what finished or stopped after the latched seq, newest first, but not open failures or live work", () => {
+describe("workSections: threads", () => {
+  it("nests delegated threads with anything going on under what delegated them, in start order", () => {
+    const tree = threadTree([
+      t("p"),
+      t("late", { parentId: "p", attention: "working", createdAt: 90 }),
+      t("busy", { parentId: "p", attention: "working", createdAt: 50 }),
+      t("shells", { parentId: "p", createdAt: 60, work: { s: 1 } }),
+      t("mid", { parentId: "p", createdAt: 70 }),
+      t("deep", { parentId: "mid", attention: "background", work: { a: 1 } }),
+      t("idle", { parentId: "p", createdAt: 80 }),
+    ]);
+    const s = sections({ tree });
+    expect(shape(s.threads)).toEqual(["busy:running", "shells:done", ["mid:done", ["deep:running"]], "late:running"]);
+    expect(s.finishedThreads.rest.map((n) => n.id)).toEqual(["idle"]);
+  });
+
+  it("lists one that asks or failed under needsYou alone", () => {
+    const tree = threadTree([
+      t("p"),
+      t("asks", { parentId: "p", attention: "needs_answer" }),
+      t("broke", { parentId: "p", attention: "failed" }),
+    ]);
+    const s = sections({ tree });
+    expect(s.needsYou.map((e) => e.kind === "thread" && e.thread.id)).toEqual(["asks", "broke"]);
+    expect([s.threads, s.finishedThreads.news, s.finishedThreads.rest]).toEqual([[], [], []]);
+  });
+
+  it("splits finished ones by whether anyone read them, newest first, a closed one always read", () => {
+    const tree = threadTree([
+      t("p"),
+      t("older", { parentId: "p", headSeq: 9, lastViewedSeq: 2, updatedAt: 10 }),
+      t("newer", { parentId: "p", headSeq: 9, lastViewedSeq: 2, updatedAt: 20 }),
+      t("read", { parentId: "p", headSeq: 9, lastViewedSeq: 9 }),
+      t("closed", { parentId: "p", headSeq: 9, lastViewedSeq: 2, attention: "closed", updatedAt: 5 }),
+      t("busy", { parentId: "p", headSeq: 9, lastViewedSeq: 2, attention: "working" }),
+    ]);
+    const s = sections({ tree });
+    expect(shape(s.finishedThreads.news)).toEqual(["newer:done", "older:done"]);
+    expect(shape(s.finishedThreads.rest)).toEqual(["closed:stopped", "read:done"]);
+  });
+
+  it("gives only the newest few unread ones a row, and still counts the rest as unread", () => {
+    const tree = threadTree([
+      t("p"),
+      ...[1, 2, 3, 4, 5].map((n) => t(`u${n}`, { parentId: "p", headSeq: 9, lastViewedSeq: 2, updatedAt: n })),
+      t("read", { parentId: "p", headSeq: 9, lastViewedSeq: 9, updatedAt: 9 }),
+    ]);
+    const { news, rest, unread } = sections({ tree }).finishedThreads;
+    expect(news.map((n) => n.id)).toEqual(["u5", "u4", "u3"]);
+    expect(rest.map((n) => n.id)).toEqual(["read", "u2", "u1"]);
+    expect(unread).toBe(5);
+  });
+
+  it("shows one whose last turn broke off as stopped, not as done or failed", () => {
+    const tree = threadTree([t("p"), t("broke", { parentId: "p", turnFailed: true })]);
+    const s = sections({ tree });
+    expect(s.needsYou).toEqual([]);
+    expect(shape(s.finishedThreads.rest)).toEqual(["broke:stopped"]);
+  });
+
+  it("survives a parent chain that loops", () => {
+    const tree = threadTree([t("p", { parentId: "c" }), t("c", { parentId: "p", attention: "working" })]);
+    expect(shape(sections({ tree }).threads)).toEqual(["c:running"]);
+  });
+});
+
+describe("workSections: recent", () => {
+  it("lists what finished after the latched seq, newest first, however it ended, and no live work", () => {
     const jobs = [
       job("seen", { status: "completed", finishedSeq: 5, finishedAt: 5 }),
       job("a", { status: "completed", finishedSeq: 6, finishedAt: 6 }),
       job("b", { kind: "shell", status: "interrupted", finishedSeq: 8, finishedAt: 8 }),
-      job("acked", { status: "failed", finishedSeq: 7, finishedAt: 7 }),
-      job("open", { status: "failed", finishedSeq: 9, finishedAt: 9 }),
-      job("sh", { kind: "shell", status: "failed", finishedSeq: 9, finishedAt: 9.5 }),
+      job("limit", { status: "failed", finishedSeq: 9, finishedAt: 9 }),
       job("stop", { status: "stopped", finishedSeq: 10, finishedAt: 10 }),
-      job("seenStop", { status: "stopped", finishedSeq: 4, finishedAt: 4 }),
       job("live"),
     ];
-    const s = sections({ jobs, lastViewedSeq: 5, workAckSeq: 7 });
-    expect(s.sinceLastLooked.map((n) => `${n.id}:${n.state}`)).toEqual(["stop:stopped", "sh:stopped", "b:interrupted", "acked:failed", "a:done"]);
-  });
-
-  it("lists direct children whose turn ended unread, but not closed or busy ones", () => {
-    const tree = threadTree([
-      t("p"),
-      t("done", { parentId: "p", headSeq: 9, lastViewedSeq: 2, updatedAt: 20 }),
-      t("read", { parentId: "p", headSeq: 9, lastViewedSeq: 9 }),
-      t("closed", { parentId: "p", headSeq: 9, lastViewedSeq: 2, attention: "closed" }),
-      t("busy", { parentId: "p", headSeq: 9, lastViewedSeq: 2, attention: "working" }),
-      t("grand", { parentId: "done", headSeq: 9, lastViewedSeq: 2 }),
-    ]);
-    const s = sections({ tree, jobs: [job("j", { status: "completed", finishedSeq: 3, finishedAt: 10 })] });
-    expect(s.sinceLastLooked.map((n) => `${n.kind}:${n.id}`)).toEqual(["thread:done", "agent:j"]);
+    const s = sections({ jobs, lastViewedSeq: 5 });
+    expect(s.recent.map((n) => `${n.id}:${n.state}`)).toEqual(["stop:stopped", "limit:stopped", "b:interrupted", "a:done"]);
+    expect(s.needsYou).toEqual([]);
   });
 });
 
-describe("liveRows", () => {
-  const NOW = 100 * MIN;
-  const rowsOf = (over: Partial<WorkInput>) =>
-    liveRows(
-      workSections({
-        threadId: "p",
-        tree: threadTree([t("p")]),
-        jobs: [],
-        pending: [],
-        workAckSeq: 0,
-        lastViewedSeq: 0,
-        historyCount: 0,
-        now: NOW,
-        ...over,
-      }),
-      NOW,
-    );
-  const ids = (rows: { node: WorkNode }[]) => rows.map((r) => r.node.id);
-  const fresh = { startedAt: NOW - MIN, lastActivityAt: NOW };
-
-  it("puts what waits first, then failures, the quiet, the running, and shells and monitors last", () => {
-    const rows = rowsOf({
-      jobs: [
-        job("sh", { kind: "shell", ...fresh }),
-        job("mon", { kind: "monitor", ...fresh }),
-        job("run", fresh),
-        job("quiet", { startedAt: 0, lastActivityAt: NOW - 6 * MIN }),
-        job("bad", { status: "failed", finishedSeq: 5 }),
-        job("asks", fresh),
-      ],
-      pending: [permission("r", "asks")],
-    });
-    expect(ids(rows)).toEqual(["asks", "bad", "quiet", "run", "sh", "mon"]);
-    expect(rows.filter((r) => r.muted).map((r) => r.node.id)).toEqual(["sh", "mon"]);
-  });
-
-  it("keeps a quiet shell among the muted, lifts a waiting one out, and has no row for a failed one", () => {
-    const rows = rowsOf({
-      jobs: [
-        job("silent", { kind: "shell", startedAt: 0, lastActivityAt: 0 }),
-        job("run", fresh),
-        job("asks", { kind: "shell", status: "paused", ...fresh }),
-        job("bad", { kind: "shell", status: "failed", finishedSeq: 5 }),
-        job("badMon", { kind: "monitor", status: "failed", finishedSeq: 6 }),
-      ],
-    });
-    expect(ids(rows)).toEqual(["asks", "run", "silent"]);
-  });
-
-  it("is every depth of job once, and no finished one", () => {
-    const rows = rowsOf({
-      jobs: [
-        job("a", { status: "completed", startedAt: 1 }),
-        job("b", { parentJobId: "a", ...fresh }),
-        job("c", { parentJobId: "b", ...fresh }),
-        job("bad", { parentJobId: "b", status: "failed", finishedSeq: 5 }),
-        job("badShell", { kind: "shell", parentJobId: "b", status: "failed", finishedSeq: 6 }),
-        job("seen", { status: "failed", finishedSeq: 1 }),
-      ],
-      workAckSeq: 2,
-    });
-    expect(ids(rows)).toEqual(["bad", "b", "c"]);
-  });
-
-  it("orders by last activity, but holds rows that both spoke lately in start order", () => {
-    const at = (id: string, startedAt: number, last: number) => job(id, { startedAt, lastActivityAt: last });
-    expect(
-      ids(rowsOf({ jobs: [at("old", 1, NOW - 3 * MIN), at("first", 2, NOW - 20_000), at("second", 3, NOW - 1_000)] })),
-    ).toEqual(["first", "second", "old"]);
-  });
-
-  it("gives a delegated thread one row, in the worst state under it", () => {
-    const tree = threadTree([
-      t("p"),
-      t("idle", { parentId: "p", attention: "needs_prompt" }),
-      t("asksUnder", { parentId: "p", attention: "working", createdAt: 2 }),
-      t("g", { parentId: "asksUnder", attention: "needs_permission" }),
-      t("runsUnder", { parentId: "p", attention: "needs_prompt", createdAt: 3 }),
-      t("g2", { parentId: "runsUnder", attention: "working" }),
-      t("shellUnder", { parentId: "p", attention: "needs_prompt", createdAt: 4, work: { s: 1 } }),
-      t("failedUnder", { parentId: "p", attention: "working", createdAt: 5, work: { f: 1 } }),
-    ]);
-    expect(rowsOf({ tree }).map((r) => [r.node.id, r.state, r.muted])).toEqual([
-      ["asksUnder", "waiting", false],
-      ["failedUnder", "failed", false],
-      ["runsUnder", "running", false],
-      ["shellUnder", "running", true],
-    ]);
+describe("onlyLive", () => {
+  it("finds the live one below finished parents, threads first, and nothing among finished work", () => {
+    const jobs = [job("agent", { status: "completed", finishedSeq: 3 }), job("sh", { kind: "shell", parentJobId: "agent" })];
+    expect(onlyLive(sections({ jobs }))?.id).toBe("sh");
+    const tree = threadTree([t("p"), t("mid", { parentId: "p" }), t("deep", { parentId: "mid", attention: "working" })]);
+    expect(onlyLive(sections({ jobs, tree }))?.id).toBe("deep");
+    expect(onlyLive(sections({ jobs: [job("x", { status: "completed", finishedSeq: 1 })] }))).toBeUndefined();
   });
 });
 
@@ -433,60 +372,16 @@ describe("foldDone", () => {
   });
 });
 
-describe("stripSegments", () => {
-  it("goes worst first and leaves out what is not there", () => {
-    expect(stripSegments({ running: 4, watching: 2, needsYou: 1, failed: 0 })).toEqual([
-      { state: "needsYou", count: 1 },
-      { state: "running", count: 4 },
-      { state: "watching", count: 2 },
-    ]);
-    expect(stripSegments({ running: 0, watching: 0, needsYou: 0, failed: 0 })).toEqual([]);
-  });
-});
-
 describe("tabBadge", () => {
-  it("counts what needs you and what failed, amber over red", () => {
-    expect(tabBadge({ running: 4, watching: 1, needsYou: 1, failed: 1 })).toEqual({ count: 2, tone: "amber" });
-    expect(tabBadge({ running: 4, watching: 1, needsYou: 0, failed: 2 })).toEqual({ count: 2, tone: "red" });
+  const none = { needsYou: 0, threads: 0, agents: 0, commands: 0 };
+
+  it("counts what needs you, over anything that runs", () => {
+    expect(tabBadge({ ...none, needsYou: 2, agents: 4 })).toEqual({ count: 2, tone: "amber" });
   });
 
-  it("falls back to everything live, plain, and to nothing", () => {
-    expect(tabBadge({ running: 2, watching: 3, needsYou: 0, failed: 0 })).toEqual({ count: 5, tone: "plain" });
-    expect(tabBadge({ running: 0, watching: 0, needsYou: 0, failed: 0 })).toBeNull();
-  });
-});
-
-describe("dismissal", () => {
-  const jobs = [
-    job("old", { status: "failed", finishedSeq: 4 }),
-    job("mid", { status: "failed", finishedSeq: 6 }),
-    job("new", { status: "failed", finishedSeq: 9 }),
-    job("ok", { status: "completed", finishedSeq: 12 }),
-  ];
-
-  it("acks up to one row's finish, taking older failures with it", () => {
-    expect(dismissal(jobs, 0, "mid")).toEqual({ seq: 6, failedLeft: 1 });
-  });
-
-  it("acks up to the newest failure for all", () => {
-    expect(dismissal(jobs, 0)).toEqual({ seq: 9, failedLeft: 0 });
-  });
-
-  it("never dismisses a failed shell or monitor, nor counts one as left", () => {
-    const shells = [
-      job("sh", { kind: "shell", status: "failed", finishedSeq: 10 }),
-      job("mon", { kind: "monitor", status: "failed", finishedSeq: 11 }),
-    ];
-    expect(dismissal(shells, 0)).toBeNull();
-    expect(dismissal(shells, 0, "sh")).toBeNull();
-    expect(dismissal([...jobs, ...shells], 0, "old")).toEqual({ seq: 4, failedLeft: 2 });
-  });
-
-  it("has nothing to do for an acked, unknown or unfailed job, or with no failures", () => {
-    expect(dismissal(jobs, 4, "old")).toBeNull();
-    expect(dismissal(jobs, 0, "ok")).toBeNull();
-    expect(dismissal(jobs, 0, "zz")).toBeNull();
-    expect(dismissal(jobs, 9)).toBeNull();
+  it("falls back to everything running, plain, and to nothing", () => {
+    expect(tabBadge({ needsYou: 0, threads: 1, agents: 2, commands: 3 })).toEqual({ count: 6, tone: "plain" });
+    expect(tabBadge(none)).toBeNull();
   });
 });
 

@@ -1,20 +1,19 @@
 // What the status bar above the composer says, worked out apart from how it
-// is drawn: which segments there are, which fit, and what counts as a new
-// problem.
+// is drawn: which segments there are, and which fit.
 
 import type { ScheduledPrompt } from "~/protocol";
 
-import { stripSegments, type LiveRow, type StripState, type WorkRollup } from "./work";
+import { running, type Beside, type WorkNode } from "./work";
 
 export const missedOrFailed = (s?: string): s is "missed" | "failed" => s === "missed" || s === "failed";
 
 /**
- * Whether a schedule needs looking at: it missed or failed, or a repeating
- * one's last firing did. A rescheduled one-off keeps its old outcome as
- * history, not as a problem.
+ * Whether a schedule needs looking at: it missed or failed, and nothing will
+ * fire it again. A repeating one that missed a firing goes again at the next,
+ * so its last outcome is history, not a problem.
  */
 export function needsAttention(p: ScheduledPrompt): boolean {
-  return missedOrFailed(p.status) || (!!p.cron && missedOrFailed(p.lastOutcome));
+  return !p.cron && missedOrFailed(p.status);
 }
 
 /** The schedules the bar shows, soonest first. A limit continuation is the
@@ -25,119 +24,58 @@ export function visibleSchedules(schedules: readonly ScheduledPrompt[] | undefin
     .sort((a, b) => a.dueAt - b.dueAt);
 }
 
-/** What went wrong with a schedule, in a word. */
-const problemWord = (p: ScheduledPrompt): string => (missedOrFailed(p.status) ? p.status : (p.lastOutcome ?? ""));
-
-/**
- * Each schedule problem, keyed by what went wrong and when, not the status,
- * which moves on to "ready" at a repeating schedule's next firing without
- * anything new wrong.
- */
-export function scheduleProblemKeys(visible: readonly ScheduledPrompt[]): string[] {
-  return visible.filter(needsAttention).map((p) => `schedule:${p.id}:${problemWord(p)}:${p.lastFiredAt ?? ""}`);
-}
-
-/**
- * Each problem in the thread's work: a failed job, and a delegated thread
- * that waits on the user or failed. The thread's own requests are not: each
- * is a card right under the bar already.
- */
-export function workProblemKeys(rows: readonly LiveRow[], waiting: readonly { id: string; attention?: string }[]): string[] {
-  const keys = new Set<string>();
-  for (const r of rows) {
-    if (r.state === "failed" || (r.state === "waiting" && r.node.kind === "thread")) keys.add(`work:${r.node.id}:${r.state}`);
-  }
-  for (const t of waiting) keys.add(`thread:${t.id}:${t.attention ?? ""}`);
-  return [...keys];
-}
-
-// The problems each thread's bar has opened for, for as long as the page
-// lives: leaving a thread and coming back is not a new problem.
-const shown = new Map<string, readonly string[]>();
-
-/** The problems the bar for `threadId` last opened for, or saw, this session. */
-export function shownProblems(threadId: string): readonly string[] {
-  return shown.get(threadId) ?? [];
-}
-
-export function rememberShownProblems(threadId: string, keys: readonly string[]) {
-  shown.set(threadId, keys);
-}
-
-/** For tests: every thread's problems are new again. */
-export function forgetShownProblems() {
-  shown.clear();
-}
-
-/** Whether `next` holds a problem `before` did not: what opens the panel by itself. */
-export function hasNewProblem(before: readonly string[], next: readonly string[]): boolean {
-  const seen = new Set(before);
-  return next.some((k) => !seen.has(k));
-}
-
-/** One segment of the closed bar. */
+/** One segment of the bar. */
 export type BarSegment =
-  /** What needs the user or failed, or what runs when nothing is named. */
-  | { key: StripState; kind: "count"; state: StripState; count: number; urgent: boolean }
+  /** Delegated threads that wait on the user or failed. */
+  | { key: "needsYou"; count: number; urgent: true }
   /** Schedules that missed or failed. */
-  | { key: "scheduleProblem"; kind: "scheduleProblem"; count: number; word: string; urgent: true }
-  /** The one piece of work most worth watching. */
-  | { key: "named"; kind: "named"; row: LiveRow; urgent: false }
-  /** How much more runs beside it. */
-  | { key: "more"; kind: "more"; count: number; urgent: false }
+  | { key: "scheduleProblem"; count: number; word: string; urgent: true }
+  /** The only thing running, by name. */
+  | { key: "named"; node: WorkNode; urgent: false }
+  /** How many of a kind run. */
+  | { key: "threads" | "agents" | "commands"; count: number; urgent: false }
   /** The soonest schedule still to fire. */
-  | { key: "schedule"; kind: "schedule"; time: string; urgent: false };
+  | { key: "schedule"; time: string; urgent: false };
 
 /**
- * The closed bar, most urgent first: what needs the user, what failed, a
- * schedule that went wrong; then the one thing most worth watching and how
- * many more; then when the next schedule goes. What does not fit drops
- * from the end: fitSegments.
+ * The bar, most urgent first: what needs the user, a schedule that went
+ * wrong, then what runs, counted by kind, then when the next schedule goes.
+ * One thing running on its own is named rather than counted. What does not
+ * fit drops from the end: fitSegments. Empty when there is nothing to say.
  */
 export function barSegments({
-  rollup,
-  rows,
+  work,
+  only,
   schedules,
   now,
   timeOf,
 }: {
-  rollup: WorkRollup;
-  /** liveRows for the thread. */
-  rows: readonly LiveRow[];
+  work: Beside;
+  /** The one thing running, when there is one. */
+  only?: WorkNode;
   /** visibleSchedules. */
   schedules: readonly ScheduledPrompt[];
   now: number;
   /** shortTime, once its code is in: without it a schedule is its mark alone. */
   timeOf?: (at: number, now: number) => string;
 }): BarSegment[] {
-  const work = stripSegments(rollup);
   const out: BarSegment[] = [];
-  for (const s of work) {
-    if (s.state === "needsYou" || s.state === "failed") out.push({ key: s.state, kind: "count", ...s, urgent: true });
-  }
+  if (work.needsYou) out.push({ key: "needsYou", count: work.needsYou, urgent: true });
 
   const problems = schedules.filter(needsAttention);
   if (problems.length) {
-    const words = new Set(problems.map(problemWord));
-    const word = words.size === 1 ? [...words][0] : "need attention";
-    out.push({ key: "scheduleProblem", kind: "scheduleProblem", count: problems.length, word, urgent: true });
+    const words = new Set(problems.map((p) => p.status));
+    const word = words.size === 1 ? problems[0].status : "need attention";
+    out.push({ key: "scheduleProblem", count: problems.length, word, urgent: true });
   }
 
-  // What the bar names: the first that is not counted as loud already. Its
-  // count is the rollup's, so the two add up to what the Work tab's badge says.
-  const counted = work.filter((s) => s.state === "running" || s.state === "watching");
-  const live = counted.length > 0 ? rows.find((r) => r.state !== "waiting" && r.state !== "failed") : undefined;
-  const named = live && (!live.muted || counted.some((s) => s.state === "watching")) ? live : undefined;
-  if (named) {
-    out.push({ key: "named", kind: "named", row: named, urgent: false });
-    const more = counted.reduce((n, s) => n + s.count, 0) - 1;
-    if (more > 0) out.push({ key: "more", kind: "more", count: more, urgent: false });
-  } else {
-    for (const s of counted) out.push({ key: s.state, kind: "count", ...s, urgent: false });
-  }
+  if (only && running(work) === 1) out.push({ key: "named", node: only, urgent: false });
+  else
+    for (const key of ["threads", "agents", "commands"] as const)
+      if (work[key]) out.push({ key, count: work[key], urgent: false });
 
   const soonest = schedules.find((p) => p.status === "pending" || p.status === "ready");
-  if (soonest) out.push({ key: "schedule", kind: "schedule", time: timeOf?.(soonest.dueAt, now) ?? "", urgent: false });
+  if (soonest) out.push({ key: "schedule", time: timeOf?.(soonest.dueAt, now) ?? "", urgent: false });
   return out;
 }
 

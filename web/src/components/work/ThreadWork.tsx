@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 
 import type { ChildPromptControls } from "~/app/useChildPrompts";
 import type { PanelControls } from "~/app/usePanel";
-import type { AckWork } from "~/app/workAcks";
 import type { Client } from "~/client";
 import { ChunkFallback } from "~/components/ChunkFallback";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "~/components/ui/sheet";
@@ -12,11 +11,12 @@ import { copyText } from "~/lib/clipboard";
 import { toast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 import type { WorkNode } from "~/lib/work";
+import type { ScheduledPrompt } from "~/protocol";
 import type { ThreadTree } from "~/threadTree";
 import { useChunk, useIdlePrefetch } from "~/useChunk";
 import { useIsDesktop } from "~/useMediaQuery";
 
-import type { WorkActions } from "./actions";
+import type { ScheduleAction, WorkActions } from "./actions";
 import { SheetHead } from "./SheetHead";
 import { WorkNewsSource } from "./workNews";
 
@@ -41,7 +41,9 @@ export function ThreadWork({
   lastViewedSeq,
   panel,
   clientRef,
-  onAckWork,
+  schedulesDisabled,
+  onEditSchedule,
+  onScheduleAction,
   resolvePermissionIn,
   focusQuestion,
   childPrompts,
@@ -53,7 +55,10 @@ export function ThreadWork({
   lastViewedSeq: number;
   panel: PanelControls;
   clientRef: RefObject<Client | null>;
-  onAckWork: AckWork;
+  /** Schedules cannot be acted on: the thread is closed or its workspace busy. */
+  schedulesDisabled?: boolean;
+  onEditSchedule: (p: ScheduledPrompt) => void;
+  onScheduleAction: (action: ScheduleAction, p: ScheduledPrompt) => Promise<void>;
   resolvePermissionIn: (threadId: string, requestId: string, outcome: string, optionId: string) => void;
   focusQuestion: () => void;
   childPrompts: ChildPromptControls;
@@ -81,7 +86,6 @@ export function ThreadWork({
           return Promise.reject(e);
         }
       },
-      ackWork: onAckWork,
       openThread: (id) => {
         closeWorkSheet();
         onOpenThread(id);
@@ -103,11 +107,27 @@ export function ThreadWork({
       },
       childPrompts,
       showInChat,
+      editSchedule: (p) => {
+        // The editor opens where the sheet is.
+        closeWorkSheet();
+        onEditSchedule(p);
+      },
+      runSchedule: onScheduleAction,
       copy: (text, what) => {
         copyText(text).then(() => toast.success(`${what} copied`), failed("Could not copy"));
       },
     };
-  }, [clientRef, onAckWork, closeWorkSheet, onOpenThread, resolvePermissionIn, focusQuestion, childPrompts, showInChat]);
+  }, [
+    clientRef,
+    closeWorkSheet,
+    onOpenThread,
+    resolvePermissionIn,
+    focusQuestion,
+    childPrompts,
+    showInChat,
+    onEditSchedule,
+    onScheduleAction,
+  ]);
 
   const onFullScreen = useCallback((f: boolean) => setFull(f), []);
 
@@ -118,6 +138,7 @@ export function ThreadWork({
         tree={tree}
         lastViewedSeq={lastViewedSeq}
         actions={actions}
+        schedulesDisabled={schedulesDisabled}
         phone={phone}
         focus={workFocus}
         onFocusTaken={workFocusTaken}
@@ -135,7 +156,7 @@ export function ThreadWork({
 
   return (
     <>
-      {/* The phone header's "N new" (no strip, nothing running). */}
+      {/* The phone header's "N new" (no bar, nothing running). */}
       {!desktop && <WorkNewsSource threadId={threadId} tree={tree} lastViewedSeq={lastViewedSeq} />}
       {workSlot && !(workSheet && !desktop) && createPortal(surface(!desktop), workSlot)}
       {!desktop && (
@@ -147,7 +168,7 @@ export function ThreadWork({
               "gap-0 overflow-hidden",
               full
                 ? "h-dvh rounded-none pt-[env(safe-area-inset-top)]"
-                : // Full height (spec 6.4) less a sliver under the status bar, so
+                : // Full height less a sliver under the status bar, so
                   // it still reads as a sheet over the thread; fixed, not sized
                   // to its content, so the list does not jump as rows come and go.
                   "h-[calc(100dvh-env(safe-area-inset-top)-12px)] rounded-t-[18px] pb-[env(safe-area-inset-bottom)]",

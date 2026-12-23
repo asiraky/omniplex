@@ -1,13 +1,12 @@
 import type { WorkRollup } from "~/lib/work";
 
-export type ChipKind = "needsYou" | "failed" | "running" | "watching";
+export type ChipKind = "needsYou" | "running" | "watching";
 
-/** Worst first: what waits on the user, what broke, what works, what watches. */
-const ORDER: ChipKind[] = ["needsYou", "failed", "running", "watching"];
+/** Worst first: what waits on the user, what works, what watches. */
+const ORDER: ChipKind[] = ["needsYou", "running", "watching"];
 
 const WORDS: Record<ChipKind, string> = {
   needsYou: "needs you",
-  failed: "failed",
   running: "running",
   watching: "watching",
 };

@@ -39,9 +39,9 @@ describe("alertFor", () => {
     expect(alertFor(before, meta("working", { doneSeq: 9 }))?.kind).toBe("finished");
   });
 
-  it("reports a settled request whose last turn errored as failed", () => {
-    const next = meta("needs_prompt", { doneSeq: 9, turnFailed: true });
-    expect(alertFor(meta("working", { doneSeq: 3 }), next)?.kind).toBe("failed");
+  it("says neither finished nor failed for a settled request whose failed turn is not the user's to fix", () => {
+    // A delegated thread's, reported to its parent: the server raised no failSeq.
+    expect(kind("working", "needs_prompt", { doneSeq: 9, turnFailed: true })).toBeNull();
   });
 
   it("lets a question or failure still unread stand rather than say done over it", () => {

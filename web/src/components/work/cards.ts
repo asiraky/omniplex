@@ -10,13 +10,3 @@ export function approveDeny(request: PendingPermission) {
     deny: request.options.find((o) => !o.kind.startsWith("allow")),
   };
 }
-
-/** The last few lines of what a failure said. */
-export function tailLines(s: string | undefined, n: number): string {
-  if (!s) return "";
-  return s
-    .split("\n")
-    .filter((l) => l.trim())
-    .slice(-n)
-    .join("\n");
-}

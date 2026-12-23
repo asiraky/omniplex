@@ -398,7 +398,7 @@ describe("ThreadHeader: what finished since you last looked", () => {
     expect(openJobs).toHaveBeenCalledOnce();
   });
 
-  it("says nothing while something runs: the strip is the way in then", () => {
+  it("says nothing while something runs: the bar is the way in then", () => {
     viewport("phone");
     renderHeader({ isDesktop: false, jobs: [done("b", 9)], news: { lastViewedSeq: 5 }, metaOver: { work: { s: 1 } } });
     expect(chip()).toBeNull();

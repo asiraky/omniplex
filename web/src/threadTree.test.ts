@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import type { ThreadMeta } from "~/protocol";
 import {
-  askingUnder,
   childStatus,
   descendants,
   needsYouUnder,
@@ -128,29 +127,13 @@ describe("childStatus", () => {
     expect(childStatus(t("a", { attention: "needs_answer" }))).toBe("Needs answer");
     expect(childStatus(t("a", { attention: "background" }))).toBe("Working");
     expect(childStatus(t("a", { attention: "closed" }))).toBe("Stopped");
-    expect(childStatus(t("a", { turnFailed: true }))).toBe("Failed");
+    expect(childStatus(t("a", { turnFailed: true, failSeq: 5, lastViewedSeq: 2 }))).toBe("Failed");
+    expect(childStatus(t("a", { askSeq: 5, lastViewedSeq: 2 }))).toBe("Needs you");
     expect(childStatus(t("a"))).toBe("Done");
   });
-});
 
-describe("askingUnder", () => {
-  const tree = threadTree([
-    t("root"),
-    t("mid", { parentId: "root" }),
-    t("deep", { parentId: "mid" }),
-    t("other", { parentId: "root" }),
-    // A parent chain that loops on itself.
-    t("x", { parentId: "y" }),
-    t("y", { parentId: "x" }),
-  ]);
-
-  it("goes to the first thread asking at or under the row, parents first", () => {
-    expect(askingUnder(tree, [t("other"), t("deep")], "mid")).toBe("deep");
-    expect(askingUnder(tree, [t("mid"), t("deep")], "mid")).toBe("mid");
-  });
-
-  it("stays on the row when nothing under it asks, a looping chain included", () => {
-    expect(askingUnder(tree, [t("other"), t("x")], "mid")).toBe("mid");
-    expect(askingUnder(tree, [], "mid")).toBe("mid");
+  it("says a failure is past once it is read, or was never the user's to see", () => {
+    expect(childStatus(t("a", { turnFailed: true, failSeq: 5, lastViewedSeq: 7 }))).toBe("Last turn failed");
+    expect(childStatus(t("a", { turnFailed: true, lastViewedSeq: 2 }))).toBe("Last turn failed");
   });
 });

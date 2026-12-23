@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { useThread, useThreadStore } from "~/app/threadStore";
-import { stripSegments, threadRollup, workSections } from "~/lib/work";
+import { beside, running, workSections } from "~/lib/work";
 import type { Job, ThreadState } from "~/protocol";
 import type { ThreadTree } from "~/threadTree";
 
-// A phone's way into the Work sheet when nothing runs (spec 6.4, mockup A):
-// the strip above the composer is gone, so the header carries "3 new". The
-// count is the Work footer's "N new", which needs the thread list and the
-// latched lastViewedSeq the thread view holds; the header is its sibling, so
-// the thread view puts the count here and the header reads it, by thread.
+// A phone's way into the Work sheet when nothing runs: the bar above the
+// composer is gone, so the header carries "3 new". The count needs the thread
+// list and the latched lastViewedSeq the thread view holds; the header is its
+// sibling, so the thread view puts the count here and the header reads it, by
+// thread.
 
 export type WorkNews = { threadId: string; count: number };
 
@@ -36,9 +36,9 @@ export function useWorkNews(threadId: string | null): number {
 }
 
 /**
- * What the header's chip says: nothing while the strip shows (it is the way
- * in then), else the length of the Work view's "Since you last looked",
- * the same list its footer counts.
+ * What the header's chip says: nothing while the bar shows (it is the way
+ * in then), else how many jobs and delegated threads finished since the
+ * reader last looked, which the Work view opens on.
  */
 export function newsCount(input: {
   threadId: string;
@@ -47,17 +47,18 @@ export function newsCount(input: {
   lastViewedSeq: number;
 }): number {
   const { threadId, tree, jobs, lastViewedSeq } = input;
-  if (stripSegments(threadRollup(tree, threadId)).length > 0) return 0;
-  return workSections({
+  const b = beside(tree, threadId);
+  if (b.needsYou + running(b) > 0) return 0;
+  const { recent, finishedThreads } = workSections({
     threadId,
     tree,
     jobs,
     pending: [],
-    workAckSeq: tree.byId.get(threadId)?.workAckSeq ?? 0,
     lastViewedSeq,
     historyCount: 0,
     now: Date.now(),
-  }).sinceLastLooked.length;
+  });
+  return recent.length + finishedThreads.unread;
 }
 
 const NO_JOBS: Job[] = [];

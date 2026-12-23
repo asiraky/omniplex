@@ -1,40 +1,27 @@
 import { describe, expect, it } from "vitest";
 
-import { nodeState, type WorkNode, type WorkRollup, type WorkState } from "~/lib/work";
+import { nodeState, type WorkNode, type WorkState } from "~/lib/work";
 import type { Job, ThreadMeta } from "~/protocol";
 
-import { beyondItself, spentText } from "./format";
-import { nodeLine, rowLine } from "./line";
+import { liveCount, spentText } from "./format";
+import { nodeLine } from "./line";
 
-const rollup = (needsYou: number): WorkRollup => ({ running: 2, watching: 1, needsYou, failed: 1 });
-
-const thread = (state: WorkState): WorkNode => ({
+const thread = (state: WorkState, over: Partial<ThreadMeta> = {}, children: WorkNode[] = []): WorkNode => ({
   kind: "thread",
   id: "c1",
   state,
-  thread: { id: "c1", title: "c1", createdAt: 0 } as ThreadMeta,
-  children: [],
+  thread: { id: "c1", title: "c1", createdAt: 0, ...over } as ThreadMeta,
+  children,
   moreDone: 0,
 });
 
-describe("beyondItself", () => {
-  it("takes a waiting thread's own ask out of its rollup", () => {
-    expect(beyondItself(thread("waiting"), rollup(3))).toEqual(rollup(2));
-  });
-
-  it("never goes below zero", () => {
-    expect(beyondItself(thread("waiting"), rollup(0)).needsYou).toBe(0);
-  });
-
-  it("leaves a thread in any other state as it is", () => {
-    for (const state of ["running", "failed", "done"] as const) {
-      expect(beyondItself(thread(state), rollup(3))).toEqual(rollup(3));
-    }
-  });
-
-  it("leaves a job's rollup as it is, waiting or not", () => {
-    const agent: WorkNode = { kind: "agent", id: "a1", state: "waiting", children: [], moreDone: 0 };
-    expect(beyondItself(agent, rollup(3))).toEqual(rollup(3));
+describe("liveCount", () => {
+  it("counts the kinds asked for at any depth, going, quiet or waiting, and nothing finished", () => {
+    const agent = (state: WorkState, children: WorkNode[] = []): WorkNode => ({ kind: "agent", id: "a", state, children, moreDone: 0 });
+    const shell: WorkNode = { kind: "shell", id: "s", state: "running", children: [], moreDone: 0 };
+    const nodes = [agent("done", [agent("quiet"), shell]), agent("waiting"), agent("stopped")];
+    expect(liveCount(nodes, "agent")).toBe(2);
+    expect(liveCount(nodes, "shell", "monitor")).toBe(1);
   });
 });
 
@@ -61,20 +48,20 @@ describe("spentText", () => {
 });
 
 describe("nodeLine for a delegated thread", () => {
-  const none: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
-
-  it("says a thread in its turn is working", () => {
-    const n = { ...thread("running"), thread: { ...thread("running").thread!, attention: "working" } as ThreadMeta };
-    expect(nodeLine(n, 0).text).toBe("working");
+  it("says where it stands, with what it runs for itself", () => {
+    expect(nodeLine(thread("running", { attention: "working", work: { a: 2, s: 1, m: 1 } }), 0)).toEqual({
+      text: "working · 2 agents · 2 commands",
+    });
   });
 
-  it("says what still runs under a thread whose turn ended", () => {
-    const n = { ...thread("done"), rollup: { ...none, watching: 1 } };
-    expect(nodeLine(n, 0).text).toBe("done · 1 still running");
+  it("says nothing of the threads under it, which have rows of their own", () => {
+    const under = thread("running", { attention: "working" });
+    expect(nodeLine(thread("done", { attention: "needs_prompt" }, [under]), 0).text).toBe("done");
   });
 
-  it("says done when nothing runs under it", () => {
-    expect(nodeLine({ ...thread("done"), rollup: none }, 0).text).toBe("done");
+  it("says what it waits on, in the warn tone, and what failed in the fail tone", () => {
+    expect(nodeLine(thread("waiting", { attention: "needs_permission" }), 0)).toMatchObject({ tone: "warn" });
+    expect(nodeLine(thread("failed", { attention: "failed" }), 0)).toMatchObject({ tone: "fail" });
   });
 });
 
@@ -84,50 +71,14 @@ describe("nodeLine for a job", () => {
     return { kind: job.kind as WorkNode["kind"], id: "j", state: nodeState(job, 0, new Set()), job, children: [], moreDone: 0 };
   };
 
-  it("says how a failed shell or monitor ended, with no tone", () => {
+  it("says how a failed job ended, whatever its kind, with no tone", () => {
     expect(nodeLine(ended({ exitCode: 144, error: "polling\nTerminated\n" }), 0)).toEqual({ text: "exit 144 · Terminated" });
     expect(nodeLine(ended({ kind: "monitor", error: "gone" }), 0)).toEqual({ text: "gone" });
-    expect(nodeLine(ended({}), 0)).toEqual({ text: "ended" });
-  });
-
-  it("says a failed subagent failed, in the fail tone", () => {
-    expect(nodeLine(ended({ kind: "agent", error: "context overflow" }), 0)).toEqual({ text: "context overflow", tone: "fail" });
-    expect(nodeLine(ended({ kind: "agent" }), 0)).toEqual({ text: "failed", tone: "fail" });
+    expect(nodeLine(ended({ kind: "agent", error: "You've hit your weekly limit" }), 0)).toEqual({ text: "You've hit your weekly limit" });
+    expect(nodeLine(ended({}), 0)).toEqual({ text: "failed" });
   });
 
   it("still says a plain stop is a stop", () => {
     expect(nodeLine(ended({ status: "stopped" }), 0)).toEqual({ text: "stopped" });
-  });
-});
-
-describe("rowLine", () => {
-  const none: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
-  const row = (own: WorkState, state: WorkState, r: Partial<WorkRollup>, attention?: ThreadMeta["attention"]) => {
-    const t = thread(own);
-    return { node: { ...t, thread: { ...t.thread!, attention } as ThreadMeta, rollup: { ...none, ...r } }, state, muted: false };
-  };
-
-  it("says only what a waiting thread waits on", () => {
-    expect(rowLine(row("waiting", "waiting", { needsYou: 1 }, "needs_permission"), 0)).toEqual({
-      text: "needs approval",
-      tone: "warn",
-    });
-  });
-
-  it("says what waits under a thread that does not wait itself", () => {
-    expect(rowLine(row("running", "waiting", { needsYou: 1 }), 0)).toEqual({ text: "1 under it needs you", tone: "warn" });
-    expect(rowLine(row("running", "waiting", { needsYou: 2 }), 0).text).toBe("2 under it need you");
-  });
-
-  it("says what failed under it", () => {
-    expect(rowLine(row("done", "failed", { failed: 2 }), 0)).toEqual({ text: "2 failed under it", tone: "fail" });
-  });
-
-  it("counts what runs on under a thread whose turn ended", () => {
-    expect(rowLine(row("done", "running", { running: 1, watching: 2 }), 0)).toEqual({ text: "3 still running" });
-  });
-
-  it("is the thread's own line when the state is its own", () => {
-    expect(rowLine(row("running", "running", { running: 3 }), 0).text).toBe("working");
   });
 });

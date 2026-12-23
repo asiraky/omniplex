@@ -48,7 +48,7 @@ func TestWireCopyKeepsSpawnedJobsAndAncestors(t *testing.T) {
 	}
 	s.reindex()
 
-	w := s.WireCopyWindow(10, WireWindow{})
+	w := s.WireCopyWindow(10, 0)
 	if got, want := jobIDs(w.Jobs), []string{"old-spawned", "old-grand", "old-parent", "live"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("jobs = %v\nwant %v", got, want)
 	}
@@ -77,7 +77,7 @@ func TestWireCopyTrimsChildren(t *testing.T) {
 	}
 	s.reindex()
 
-	w := s.WireCopyWindow(0, WireWindow{})
+	w := s.WireCopyWindow(0, 0)
 	want := append([]string{"settled", "live"}, tail...)
 	if got := ids(w.Items); !reflect.DeepEqual(got, want) {
 		t.Fatalf("items = %v\nwant %v", got, want)
@@ -107,7 +107,7 @@ func TestWireCopyKeepsChildOfRunningParentOutsideWindow(t *testing.T) {
 		item("c", "t2", ""),
 	}
 	s.reindex()
-	w := s.WireCopyWindow(2, WireWindow{})
+	w := s.WireCopyWindow(2, 0)
 	if got := ids(w.Items); !reflect.DeepEqual(got, []string{"a", "b", "c1", "c"}) {
 		t.Fatalf("window = %v", got)
 	}
@@ -133,7 +133,7 @@ func TestWireCopyKeepsLiveChildrenBeyondTail(t *testing.T) {
 		s.Items = append(s.Items, c)
 	}
 	s.reindex()
-	w := s.WireCopyWindow(0, WireWindow{})
+	w := s.WireCopyWindow(0, 0)
 	if got := ids(w.Items[:3]); !reflect.DeepEqual(got, []string{"p", "busy", "new-msg"}) || len(w.Items) != WireChildTail+3 {
 		t.Fatalf("items = %v", ids(w.Items))
 	}
@@ -162,7 +162,7 @@ func TestWireCopyKeepsChildrenOfARunningJob(t *testing.T) {
 	s.Jobs = []Job{agent}
 	s.reindex()
 
-	w := s.WireCopyWindow(0, WireWindow{})
+	w := s.WireCopyWindow(0, 0)
 	if got := ids(w.Items[:3]); !reflect.DeepEqual(got, []string{"spawn", "cmd", "msg"}) || len(w.Items) != WireChildTail+3 {
 		t.Fatalf("items = %v", ids(w.Items))
 	}
@@ -173,7 +173,7 @@ func TestWireCopyKeepsChildrenOfARunningJob(t *testing.T) {
 	// Once the job is over, the call's children go to the drill-down.
 	s.Jobs[0].Status = proto.JobCompleted
 	s.reindex()
-	w = s.WireCopyWindow(0, WireWindow{})
+	w = s.WireCopyWindow(0, 0)
 	if got := ids(w.Items); !reflect.DeepEqual(got, []string{"spawn"}) || w.Items[0].ChildrenBefore != WireChildTail+3 {
 		t.Fatalf("items = %v, ChildrenBefore = %d", got, w.Items[0].ChildrenBefore)
 	}
@@ -195,7 +195,7 @@ func TestWireCopyDoesNotAliasTheLiveState(t *testing.T) {
 	}
 	s.reindex()
 
-	w := s.WireCopyWindow(10, WireWindow{})
+	w := s.WireCopyWindow(10, 0)
 	w.Items[0].Content[0].Text = "changed"
 	w.Items[0].Input[2] = 'X'
 	w.Items[0].Card[2] = 'X'
@@ -232,7 +232,7 @@ func TestWireCopyCapsInput(t *testing.T) {
 	s.Pending = []PendingPermission{{RequestID: "q", ToolCallID: "w", Input: big}}
 	s.reindex()
 
-	w := s.WireCopyWindow(0, WireWindow{})
+	w := s.WireCopyWindow(0, 0)
 	var in struct {
 		FilePath string `json:"file_path"`
 		Content  string `json:"content"`
@@ -393,7 +393,7 @@ func TestWireCopySwapsHarnessRefForRewindable(t *testing.T) {
 	s.Turns = []Turn{{ID: "t1", HarnessRef: "secret-1"}, {ID: "t2"}}
 	s.reindex()
 
-	w := s.WireCopyWindow(0, WireWindow{})
+	w := s.WireCopyWindow(0, 0)
 	if !w.Turns[0].Rewindable || w.Turns[1].Rewindable {
 		t.Fatalf("rewindable = %v/%v, want true/false", w.Turns[0].Rewindable, w.Turns[1].Rewindable)
 	}

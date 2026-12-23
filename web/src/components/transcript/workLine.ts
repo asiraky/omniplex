@@ -1,7 +1,7 @@
 // What a transcript work row says: a subagent, a background shell or monitor,
 // or a thread the turn delegated, as a name, a state and a dot. Live, the state
 // is a word that does not tick: what the work is doing and for how long is the
-// strip's and the Work panel's to say. Ended, it settles to how it went
+// bar's and the Work view's to say. Ended, it settles to how it went
 // ("failed · exit 1 · 2m 10s", "passed · 18s", "done"), which is what the
 // transcript keeps for good. Pure, so the copy and the ordering are tested
 // without rendering.
@@ -13,7 +13,7 @@ import { jobState } from "~/lib/work";
 import type { Item, Job, ThreadMeta } from "~/protocol";
 import { formatDuration } from "~/rows";
 import { busy, waitsOnUser } from "~/threadStatus";
-import { descendants, needsYou, type ThreadTree } from "~/threadTree";
+import { descendants, hasFailed, needsYou, type ThreadTree } from "~/threadTree";
 
 /** The dot a row shows. Running shells and monitors are `watching`: a steady
     grey dot, never a reason to wait. */
@@ -186,7 +186,8 @@ function childState(t: ThreadMeta, tree: ThreadTree): Pick<WorkLine, "detail" | 
       detail: t.attention === "needs_permission" ? "needs approval" : "needs an answer",
       dot: "waiting",
     };
-  if (needsYou(t)) return { detail: t.attention === "failed" ? "workspace failed" : "failed", dot: "failed" };
+  if (hasFailed(t)) return { detail: t.attention === "failed" ? "workspace failed" : "failed", dot: "failed" };
+  if (needsYou(t)) return { detail: "needs you", dot: "waiting" };
   if (t.attention === "closed") return { detail: "closed", dot: "stopped" };
   if (busy(t) || (t.work?.a ?? 0) > 0) return { detail: "working", dot: "running" };
   const under = descendants(tree, t.id).filter(({ thread }) => busy(thread) || (thread.work?.a ?? 0) > 0).length;

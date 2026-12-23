@@ -819,7 +819,7 @@ func (s *session) Prompt(ctx context.Context, in adapter.PromptInput) error {
 	// unfinished forever. Refuse instead; the caller can retry when idle.
 	if s.turnID != "" && s.turnID != in.TurnID {
 		s.mu.Unlock()
-		return errors.New("the harness resumed work on its own; wait for it to finish")
+		return adapter.ErrResumed
 	}
 	if s.turnID == "" {
 		s.ref, s.refAny = "", false
@@ -1117,6 +1117,9 @@ func (s *session) closeEvents() {
 	s.eventsClosed = true
 	close(s.events)
 }
+
+// OpenTurn implements adapter.TurnReporter.
+func (s *session) OpenTurn() string { return s.currentTurn() }
 
 func (s *session) currentTurn() string {
 	s.mu.Lock()

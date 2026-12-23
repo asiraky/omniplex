@@ -83,9 +83,7 @@ function FindBarSlot(props: ComponentProps<typeof import("./transcript/FindBar")
 // composer's height so the measurement only ever adds room: room taken away
 // pulls the view up, and if more arrives in the same frame the pin reads that
 // as the reader leaving.
-// A thread with work asks for more (`--tail-room`, ThreadView), so the strip's
-// list opens over empty room rather than over the last message.
-const TAIL_RESERVE = "calc(var(--composer-h, 7rem) + var(--tail-room, 6rem))";
+const TAIL_RESERVE = "calc(var(--composer-h, 7rem) + 6rem)";
 // The tail's room plus whatever extra the scroll hook is asking for to lift a
 // just-sent prompt clear of the composer (`--anchor-reserve`, 0 when it is not).
 const CONTENT_RESERVE = `calc(${TAIL_RESERVE} + var(--anchor-reserve, 0px))`;
@@ -190,13 +188,12 @@ type TranscriptProps = {
 //
 // It clears the 2rem fade band that sits on top of the composer and
 // stacks above it, so the gradient washes over scrolling content but
-// never across the button's face. It clears the status panel too, while that
-// is open (`--status-panel`, its height).
+// never across the button's face.
 function ScrollToBottom({ onClick }: { onClick: () => void }) {
   return (
     <div
       className="pointer-events-none absolute inset-x-0 z-20 flex justify-center"
-      style={{ bottom: "calc(var(--composer-h, 9rem) + max(2rem, var(--status-panel, 0px) + 0.75rem))" }}
+      style={{ bottom: "calc(var(--composer-h, 9rem) + 2rem)" }}
     >
       <IconButton
         label="Scroll to bottom"

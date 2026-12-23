@@ -51,13 +51,14 @@ export function waitsOnUser(t: ThreadMeta): boolean {
 
 /**
  * Waiting on the person: an approval or a question pending, a question asked
- * in prose, or a failure, the last two until someone has read them.
+ * in prose, or a failure, the last two until someone has read them. A thread
+ * at work again has moved on from its failure.
  */
 export function wantsYou(s: ThreadMeta) {
   return (
     waitsOnUser(s) ||
     signalUnread(s, s.askSeq) ||
-    signalUnread(s, s.failSeq)
+    (!busy(s) && s.attention !== "closed" && signalUnread(s, s.failSeq))
   );
 }
 
@@ -111,8 +112,10 @@ export function attentionLabel(s: ThreadMeta): { label: string; tone: AttentionT
     case "needs_answer":
       return { label: "Waiting for your answer", tone: "waiting" };
     case "needs_prompt":
-      return s.turnFailed
-        ? { label: "Last turn failed", tone: "failed" }
+      // Red only while the failure still stands: a turn that failed and was
+      // recovered from, or belonged to a parent, is a fact, not an alarm.
+      return s.turnFailed || s.failSeq
+        ? { label: "Last turn failed", tone: s.failSeq ? "failed" : "quiet" }
         : { label: "Finished", tone: "quiet" };
     case "failed":
       return { label: "Workspace failed", tone: "failed" };

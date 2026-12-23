@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/asiraky/omniplex/internal/proto"
 	"github.com/asiraky/omniplex/internal/store"
-	"github.com/asiraky/omniplex/internal/thread"
 )
 
 // rowUntil reads list frames until one carries a row of id that ok accepts.
@@ -105,45 +103,5 @@ func TestChildControlsCascade(t *testing.T) {
 	}
 	if meta, err := r.st.Thread(context.Background(), parent); err != nil || meta.Phase == "closed" {
 		t.Fatalf("parent phase %q (%v), want it left open", meta.Phase, err)
-	}
-}
-
-// ack_work moves the thread's ack cursor forward only, and the row with the
-// recounted failures goes out without waiting on the rollup debounce.
-func TestAckWorkResendsTheRowPromptly(t *testing.T) {
-	r := newListRig(t, "a")
-	ctx := context.Background()
-	add := func(em proto.Emission) int64 {
-		ev, err := r.st.Append(ctx, "a", em)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ev.Seq
-	}
-	for _, id := range []string{"f1", "f2"} {
-		add(proto.Emit(proto.JobStarted, proto.JobPayload{JobID: id, Kind: proto.JobAgent, Status: proto.JobRunning}))
-	}
-	first := add(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "f1", Status: proto.JobFailed}))
-	add(proto.Emit(proto.JobFinished, proto.JobPayload{JobID: "f2", Status: proto.JobFailed}))
-	if _, err := r.mgr.View(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-
-	c := dialWS(t, r.srv.Handler())
-	c.rowUntil("a", func(m store.ThreadMeta) bool { return m.Work != nil && m.Work.F == 2 })
-
-	sent := time.Now()
-	c.ok("ack_work", map[string]any{"threadId": "a", "seq": first}, nil)
-	row := c.rowUntil("a", func(m store.ThreadMeta) bool { return m.WorkAckSeq == first })
-	if took := time.Since(sent); took >= thread.RollupDebounce {
-		t.Fatalf("acked row took %v, want it ahead of the %v debounce", took, thread.RollupDebounce)
-	}
-	if row.Work == nil || row.Work.F != 1 {
-		t.Fatalf("acked row work %+v, want one failure left", row.Work)
-	}
-
-	c.ok("ack_work", map[string]any{"threadId": "a", "seq": 1}, nil)
-	if meta, err := r.mgr.Row(ctx, "a"); err != nil || meta.WorkAckSeq != first || meta.Work == nil || meta.Work.F != 1 {
-		t.Fatalf("row after an older ack: ack %d work %+v (%v), want %d and F 1", meta.WorkAckSeq, meta.Work, err, first)
 	}
 }

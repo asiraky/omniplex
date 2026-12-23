@@ -398,8 +398,8 @@ type Job struct {
 	StartedAt    int64          `json:"startedAt,omitempty"`
 	FinishedAt   int64          `json:"finishedAt,omitempty"`
 	// FinishedSeq is the seq of the event that finished the job, so "done
-	// since you last looked" reads against the thread's lastViewedSeq and a
-	// failure against its workAckSeq. Zero while it runs.
+	// since you last looked" reads against the thread's lastViewedSeq. Zero
+	// while it runs.
 	FinishedSeq int64 `json:"finishedSeq,omitempty"`
 	// LastActivityAt is when the job last showed signs of life, in millis:
 	// its own latest row, or for a job with a spawn call, the latest event
@@ -662,9 +662,10 @@ type State struct {
 	// DoneSeq is the seq of the latest done signal.
 	DoneSeq int64 `json:"doneSeq,omitempty"`
 	// Failing is set by a failed signal and cleared by the next turn that
-	// finishes cleanly, so a failure that repeats on every tick (a usage limit
-	// on a loop) signals once per episode. A cancelled turn leaves it alone:
-	// an interrupt neither starts an episode nor ends one.
+	// finishes cleanly, or by a rewind, so a failure that repeats on every
+	// tick (a usage limit on a loop) signals once per episode. A cancelled
+	// turn leaves it alone: an interrupt neither starts an episode nor ends
+	// one.
 	Failing bool `json:"failing,omitempty"`
 	// Asked is the questions ask signals have raised since the last human
 	// request, the latest maxAsked of them, so a loop that keeps ending its
@@ -678,13 +679,10 @@ type State struct {
 	// The job indexes, built together by reindexJobs and nil together
 	// until then (see indexJobs). jobIndex is id→position; jobByCall is
 	// spawn tool call id→position; liveJobs is the positions of jobs not
-	// done; failedJobs is the failed subagents (see failedAgent) in
-	// finishedSeq order, with failedAt the seq each was filed under.
-	jobIndex   map[string]int
-	jobByCall  map[string]int
-	liveJobs   map[int]struct{}
-	failedJobs []jobSeq
-	failedAt   map[int]int64
+	// done.
+	jobIndex  map[string]int
+	jobByCall map[string]int
+	liveJobs  map[int]struct{}
 	// recapped is set by FromSnapshot when the stored snapshot held tool
 	// content over the cap: the row on disk is still the big one and wants
 	// rewriting.
@@ -729,8 +727,6 @@ func (s *State) reindexJobs() {
 	s.jobIndex = make(map[string]int, len(s.Jobs))
 	s.jobByCall = make(map[string]int, len(s.Jobs))
 	s.liveJobs = map[int]struct{}{}
-	s.failedJobs = nil
-	s.failedAt = map[int]int64{}
 	for i, j := range s.Jobs {
 		s.jobIndex[j.ID] = i
 		if j.ToolCallID != "" {
@@ -893,10 +889,14 @@ func (s *State) applyJob(ev proto.Event, finished bool) {
 	s.deriveJob(j)
 	j.LastActivityAt = max(j.LastActivityAt, ev.Timestamp)
 	if p.Status != "" {
-		// A finished job reported running again was reopened (a Codex
-		// subagent taking a new turn): its elapsed clock runs again, and
-		// it has no finish or exit status until it ends again.
+		// A finished job reported running again was reopened (a subagent
+		// taking a new turn, or one resumed after a usage limit cut it
+		// off): its elapsed clock runs again, and it has no finish, exit
+		// status or error until it ends again.
 		if !finished && !proto.JobDone(p.Status) {
+			if proto.JobDone(j.Status) {
+				j.Error = p.Error
+			}
 			j.FinishedAt, j.FinishedSeq, j.ExitCode = 0, 0, nil
 		}
 		// A harness started after its predecessor was killed can still
@@ -1452,6 +1452,8 @@ func (s *State) Apply(ev proto.Event) {
 		var p proto.ThreadRewoundPayload
 		decode(ev.Payload, &p)
 		s.rewind(p)
+		// The last turn is always among those cut, and the failure with it.
+		s.Failing = false
 
 	case proto.MessageChunk:
 		var p proto.MessageChunkPayload
@@ -2342,7 +2344,7 @@ func copyItem(it Item) Item {
 func (s *State) cloneRest() *State {
 	out := *s
 	out.itemIndex = nil
-	out.jobIndex, out.jobByCall, out.liveJobs, out.failedJobs, out.failedAt = nil, nil, nil, nil, nil
+	out.jobIndex, out.jobByCall, out.liveJobs = nil, nil, nil
 	out.Items = nil
 	out.Jobs = nil
 

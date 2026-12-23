@@ -15,7 +15,7 @@ import { ROW_LOOK, ROW_TAP, useLiveNow, usePendingJobs, WorkRowLine, WorkRows } 
 
 // Work a turn started in the background, one line each where it was started: a
 // shell, a monitor, or the threads it delegated. The transcript is where you
-// see why something ran; the strip and the Work panel are where you see what
+// see why something ran; the Work view is where you see what
 // is running, and tapping a line takes you there (or, for a thread, to the
 // thread).
 

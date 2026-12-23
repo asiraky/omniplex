@@ -54,22 +54,6 @@ export function rowOf(tree: ThreadTree, id: string): string {
   return at?.id ?? id;
 }
 
-/**
- * Where a waiting row goes: the thread actually asking, which can sit under the
- * row's delegated thread rather than be it. `needsYou` is needsYouUnder's list,
- * parents first, so a row that asks itself goes to itself.
- */
-export function askingUnder(tree: ThreadTree, needsYou: readonly { id: string }[], id: string): string {
-  for (const t of needsYou) {
-    const seen = new Set<string>();
-    for (let at = tree.byId.get(t.id); at && !seen.has(at.id); at = at.parentId ? tree.byId.get(at.parentId) : undefined) {
-      if (at.id === id) return t.id;
-      seen.add(at.id);
-    }
-  }
-  return id;
-}
-
 /** The threads that get a sidebar row: every one that is not shown under a
     listed parent. Order is kept. */
 export function sidebarThreads(threads: ThreadMeta[], tree = threadTree(threads)): ThreadMeta[] {
@@ -101,20 +85,22 @@ export function descendants(tree: ThreadTree, id: string): Descendant[] {
 }
 
 /**
+ * The thread stopped on a failure nobody has read: its workspace, or a turn
+ * nothing recovered from (`failSeq`, which the server clears once the thread
+ * works again). A busy thread has already moved on, and a closed one is a
+ * transcript nobody can answer.
+ */
+export function hasFailed(t: ThreadMeta): boolean {
+  if (t.attention === "failed") return true;
+  return !busy(t) && t.attention !== "closed" && signalUnread(t, t.failSeq);
+}
+
+/**
  * The thread is waiting on a person: a permission request, a question, an
- * explicit `notify` (`askSeq`) until someone reads it, or a failure (its last
- * turn, or its workspace). A busy thread whose last turn failed has already
- * moved on from it, a closed one is a transcript that nobody can answer, and
- * a failure counts once, until someone reads it
- * (`failSeq`), not on every turn of the same episode.
+ * explicit `notify` (`askSeq`) until someone reads it, or a failure.
  */
 export function needsYou(t: ThreadMeta): boolean {
-  if (waitsOnUser(t)) return true;
-  if (t.attention === "failed") return true;
-  if (signalUnread(t, t.askSeq)) return true;
-  return (
-    !!t.turnFailed && !busy(t) && t.attention !== "closed" && signalUnread(t, t.failSeq)
-  );
+  return waitsOnUser(t) || hasFailed(t) || signalUnread(t, t.askSeq);
 }
 
 /**
@@ -133,7 +119,7 @@ const NOTHING_WAITS: ThreadMeta[] = [];
 
 /**
  * The "needs you" resolver: every thread under `id`, at any depth, that waits
- * on the user, each parent before its children as the jobs panel lists them.
+ * on the user, each parent before its children as the Work view lists them.
  * A thread's attention is its own, never raised by a child's, so each one is
  * the thread actually asking: a grandchild's approval names the grandchild,
  * not the child between. The same empty list while nothing waits, so it keeps
@@ -147,9 +133,18 @@ export function needsYouUnder(tree: ThreadTree, id: string | null): ThreadMeta[]
   return waiting.length ? waiting : NOTHING_WAITS;
 }
 
-export type ChildStatus = "Working" | "Needs approval" | "Needs answer" | "Failed" | "Done" | "Stopped";
+export type ChildStatus =
+  | "Working"
+  | "Needs approval"
+  | "Needs answer"
+  | "Needs you"
+  | "Failed"
+  | "Last turn failed"
+  | "Done"
+  | "Stopped";
 
-/** A delegated thread's state in a word or two, for the jobs panel. */
+/** A delegated thread's state in a word or two. "Failed" is a failure to look
+    at; "Last turn failed" is one already read, a fact about it. */
 export function childStatus(t: ThreadMeta): ChildStatus {
   switch (t.attention) {
     case "needs_permission":
@@ -164,6 +159,8 @@ export function childStatus(t: ThreadMeta): ChildStatus {
     case "closed":
       return "Stopped";
     default:
-      return t.turnFailed ? "Failed" : "Done";
+      if (hasFailed(t)) return "Failed";
+      if (signalUnread(t, t.askSeq)) return "Needs you";
+      return t.turnFailed ? "Last turn failed" : "Done";
   }
 }

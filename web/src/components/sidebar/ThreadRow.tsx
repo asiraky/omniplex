@@ -369,7 +369,7 @@ export const ThreadRow = memo(function ThreadRow({
   // unread title, or work under it that waits on the user or failed.
   // Everything else — read, idle, or busy with work nobody has to watch —
   // recedes, so those stand out by contrast.
-  const loud = badge !== null || bold || work.rollup.needsYou > 0 || work.rollup.failed > 0;
+  const loud = badge !== null || bold || work.rollup.needsYou > 0;
   const recede = !selected && !loud;
   // The caret, while there are children worth listing. In reorder mode the
   // grip has the left edge.

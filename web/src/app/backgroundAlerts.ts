@@ -53,6 +53,9 @@ export function alertFor(prev: ThreadMeta | undefined, next: ThreadMeta): Alert 
     // raised; a done arriving after it would only say less, over it.
     if (signalUnread(next, next.askSeq)) return null;
     if (!next.turnFailed) return { kind: "finished" };
+    // With no failure standing, the failed turn was a delegated thread's
+    // parent's to deal with, or has been recovered from.
+    if (!next.failSeq) return null;
     return signalUnread(next, next.failSeq) ? null : { kind: "failed" };
   }
   return null;

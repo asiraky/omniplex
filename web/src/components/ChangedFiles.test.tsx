@@ -26,15 +26,16 @@ const summary = () => screen.getByRole("button", { name: /4 files changed/ });
 const fileButton = (path: string) => screen.queryByTitle(path);
 
 describe("ChangedFiles", () => {
-  it("opens the newest turn's card on its tree, and leaves an older one collapsed", () => {
+  it("starts collapsed, the newest turn's card on its preview chips and an older one on its summary alone", () => {
     const { unmount } = render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={() => {}} />);
-    expect(summary().getAttribute("aria-expanded")).toBe("true");
-    expect(fileButton("README.md")).toBeTruthy();
+    expect(summary().getAttribute("aria-expanded")).toBe("false");
+    expect(fileButton("web/src/app.ts")).toBeTruthy();
+    // README.md is the fourth area's file, one past the three chips.
+    expect(fileButton("README.md")).toBeNull();
     unmount();
 
     render(<ChangedFiles diff={diff} turnNumber={2} latest={false} onOpenDiff={() => {}} />);
     expect(summary().getAttribute("aria-expanded")).toBe("false");
-    // Nor does an older card show the preview chips.
     expect(fileButton("web/src/app.ts")).toBeNull();
   });
 
@@ -42,6 +43,10 @@ describe("ChangedFiles", () => {
     const onOpenDiff = vi.fn();
     render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={onOpenDiff} />);
 
+    fireEvent.click(fileButton("docs/notes.md")!);
+    expect(onOpenDiff).toHaveBeenLastCalledWith("docs/notes.md", expect.objectContaining({ id: "t2", number: 2 }));
+
+    fireEvent.click(summary());
     fireEvent.click(fileButton("internal/server/run.go")!);
     expect(onOpenDiff).toHaveBeenLastCalledWith("internal/server/run.go", expect.objectContaining({ id: "t2", number: 2 }));
 
@@ -49,34 +54,17 @@ describe("ChangedFiles", () => {
     expect(onOpenDiff).toHaveBeenLastCalledWith("web/src/app.ts", expect.objectContaining({ id: "t2", number: 2 }));
   });
 
-  it("collapses the newest card to its preview chips, which still open this turn", () => {
-    const onOpenDiff = vi.fn();
-    render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={onOpenDiff} />);
-
-    fireEvent.click(summary());
-    expect(summary().getAttribute("aria-expanded")).toBe("false");
-    // README.md is the fourth area's file, one past the three chips.
-    expect(fileButton("README.md")).toBeNull();
-
-    fireEvent.click(fileButton("docs/notes.md")!);
-    expect(onOpenDiff).toHaveBeenLastCalledWith("docs/notes.md", expect.objectContaining({ id: "t2", number: 2 }));
-
+  it("opens from the chips' own \"Show all\"", () => {
+    render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Show all 4 files" }));
     expect(summary().getAttribute("aria-expanded")).toBe("true");
+    expect(fileButton("README.md")).toBeTruthy();
   });
 
-  it("closes once a newer turn lands, unless the reader opened or closed it", () => {
-    const untouched = render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={() => {}} />);
-    untouched.rerender(wrap(<ChangedFiles diff={diff} turnNumber={2} latest={false} onOpenDiff={() => {}} />));
-    expect(summary().getAttribute("aria-expanded")).toBe("false");
-    untouched.unmount();
-
-    // Collapsed by hand and then reopened: the reader asked for it open, and a
-    // newer turn landing does not take that back.
-    const touched = render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={() => {}} />);
+  it("stays open once the reader opened it, when a newer turn lands", () => {
+    const { rerender } = render(<ChangedFiles diff={diff} turnNumber={2} latest onOpenDiff={() => {}} />);
     fireEvent.click(summary());
-    fireEvent.click(summary());
-    touched.rerender(wrap(<ChangedFiles diff={diff} turnNumber={2} latest={false} onOpenDiff={() => {}} />));
+    rerender(wrap(<ChangedFiles diff={diff} turnNumber={2} latest={false} onOpenDiff={() => {}} />));
     expect(summary().getAttribute("aria-expanded")).toBe("true");
   });
 

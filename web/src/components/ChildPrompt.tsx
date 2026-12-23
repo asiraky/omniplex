@@ -29,7 +29,7 @@ export default function ChildPrompt({
   onOpen: (id: string) => void;
   onResolvePermission: (prompt: Prompt, outcome: string, optionId: string) => void;
   onResolveElicitation: (prompt: Prompt, action: string, value: unknown) => void;
-  /** Focuses the card, for the jobs strip going to the child that asks. */
+  /** Focuses the card, for the bar going to the child that asks. */
   ref?: Ref<PromptHandle>;
 }) {
   const source = <Source prompt={prompt} position={position} onOpen={onOpen} />;

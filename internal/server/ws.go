@@ -842,16 +842,6 @@ func (c *conn) execute(ctx context.Context, f clientFrame) (any, error) {
 		}()
 		return map[string]any{"status": "closing"}, nil
 
-	case "ack_work":
-		var a markViewedArgs
-		if err := json.Unmarshal(f.Args, &a); err != nil {
-			return nil, err
-		}
-		if err := c.srv.mgr.AckWork(ctx, a.ThreadID, a.Seq); err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "acked"}, nil
-
 	case "stop_job":
 		var a jobArgs
 		if err := json.Unmarshal(f.Args, &a); err != nil {

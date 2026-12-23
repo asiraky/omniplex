@@ -1,50 +1,37 @@
-import { ArrowLeftIcon, ChevronRightIcon, HistoryIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeftIcon } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { shallow, useThread, useThreadStore } from "~/app/threadStore";
 import type { WorkFocus } from "~/app/usePanel";
 import { RetryRow } from "~/components/RetryRow";
-import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
-import type { ChildPrompt } from "~/lib/childPrompts";
 import { jobLabel } from "~/lib/jobs";
-import { useThreadWork } from "~/lib/useThreadWork";
+import { visibleSchedules } from "~/lib/statusBar";
 import { useWorkHistory } from "~/lib/useWorkHistory";
 import { toast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
-import {
-  dismissal,
-  foldDone,
-  jobPath,
-  kindCounts,
-  listed,
-  nodeState,
-  threadRollup,
-  workSections,
-  type WorkNode,
-  type WorkRollup,
-  type WorkSections,
-} from "~/lib/work";
+import { foldDone, kindCounts, listed, nodeState, workSections, type WorkNode, type WorkSections } from "~/lib/work";
 import type {
   Item,
   Job,
   PendingElicitation,
   PendingPermission,
+  ScheduledPrompt,
   ThreadMeta,
   ThreadState,
   Turn,
   WorkHistoryTurn,
 } from "~/protocol";
-import { busy } from "~/threadStatus";
 import type { ThreadTree } from "~/threadTree";
 
 import { AgentPane } from "./AgentPane";
 import { jobLive, nodeActions, shownInChat, stopTargets, tails, useNow, type NodeAction, type WorkActions } from "./actions";
 import { TailView } from "./TailView";
-import { btnClass } from "./cards";
-import { liveTotals, plural, spentText } from "./format";
+import { liveCount, spentText } from "./format";
+import { plural } from "./line";
+import { Schedules } from "./Schedules";
 import { SheetHead } from "./SheetHead";
-import { FailedCard, NeedsYouCard } from "./WorkCards";
+import { NeedsYouCard } from "./WorkCards";
 import { Confirm, FoldRow, NodeRow, RowMenu, SectionHeader } from "./WorkRow";
 
 export interface WorkSurfaceProps {
@@ -53,7 +40,9 @@ export interface WorkSurfaceProps {
   /** lastViewedSeq as it was when the thread was opened (useLatchedViewedSeq). */
   lastViewedSeq: number;
   actions: WorkActions;
-  /** A phone's sizes: 48px rows, ⋯ for everything, threads drill in. */
+  /** Schedules cannot be acted on: the thread is closed or its workspace busy. */
+  schedulesDisabled?: boolean;
+  /** A phone's sizes, and ⋯ for everything. */
   phone: boolean;
   /** What to show, asked for from outside; each new nonce applies again. */
   focus?: WorkFocus | null;
@@ -65,18 +54,15 @@ export interface WorkSurfaceProps {
   onFullScreen?: (full: boolean) => void;
 }
 
-/** One step into the tree: a job, or a delegated thread's own work. */
-/** A section of the Work view, as its pills name them. */
-type WorkSection = "needsYou" | "failed" | "running" | "watching";
+/** A job on screen on its own, as last seen by whoever opened it: one out of
+    the history is not among the thread's. */
+interface JobRef {
+  jobId: string;
+  job?: Job;
+}
 
-type View =
-  | { kind: "job"; threadId: string; jobId: string; job?: Job }
-  | { kind: "thread"; threadId: string };
-
-/** What a row can do: its ⋯ actions, and "drill", the row itself. */
-type ActKey = NodeAction["key"] | "drill";
-type Run = (node: WorkNode, key: ActKey) => void;
-type Act = (owner: Owner) => Run;
+/** What a row can do: its ⋯ actions, and "show", the row itself. */
+type Run = (node: WorkNode, key: NodeAction["key"] | "show") => void;
 
 function stopJob(actions: WorkActions, threadId: string, jobId: string) {
   actions.command("stop_job", { threadId, jobId }).catch((e: unknown) => {
@@ -84,19 +70,26 @@ function stopJob(actions: WorkActions, threadId: string, jobId: string) {
   });
 }
 
-/** What a view knows of the thread whose jobs it shows. */
-interface Owner {
-  id: string;
-  jobs: readonly Job[];
-  workAckSeq: number;
-  items: Item[];
+/** A job as a row of its own, whatever ran under it left out. */
+function leaf(j: Job, now: number): WorkNode {
+  return {
+    kind: (j.kind === "inert" ? "agent" : j.kind) as WorkNode["kind"],
+    id: j.id,
+    state: nodeState(j, now, new Set()),
+    job: j,
+    children: [],
+    moreDone: 0,
+  };
 }
+
+const over = (n: WorkNode) => n.state === "done" || n.state === "stopped" || n.state === "interrupted";
 
 const NO_JOBS: Job[] = [];
 const NO_ITEMS: Item[] = [];
 const NO_PERMS: PendingPermission[] = [];
 const NO_ELICIT: PendingElicitation[] = [];
 const NO_TURNS: Turn[] = [];
+const NO_SCHEDULES: ScheduledPrompt[] = [];
 
 function surfaceFields(state: ThreadState | null) {
   return {
@@ -104,61 +97,60 @@ function surfaceFields(state: ThreadState | null) {
     items: state?.items ?? NO_ITEMS,
     pending: state?.pendingPermissions ?? NO_PERMS,
     elicitations: state?.pendingElicitations ?? NO_ELICIT,
+    schedules: state?.scheduledPrompts ?? NO_SCHEDULES,
     historyCount: state?.historyCount ?? 0,
     turns: state?.turns ?? NO_TURNS,
   };
 }
 
 /**
- * The Work view (design §2, spec §6): what waits on the user, what failed,
- * what runs (as a tree, delegated threads included), what finished since the
- * reader last looked, and the history behind a fold.
+ * The Work view: everything that goes on beside this thread's conversation.
+ * What needs the user comes first, then what runs, by kind, then what is
+ * scheduled, what finished, and the rest behind a fold.
  *
- * The open thread's own work comes from its state, which the page holds and
- * keeps live; a delegated thread's from GET /work (useThreadWork), read only
- * while it is drilled into. The list rows give every count, so the summary
- * agrees with the strip and the tab badge.
+ * There are two places a row can lead. A thread is a conversation, so its row
+ * goes to it. An agent or a command is part of this one, so its row shows its
+ * detail here, with one way back.
+ *
+ * The thread's own work comes from its state, which the page holds and keeps
+ * live; the threads under it from the list. What one of those runs for itself
+ * is on its own page.
  */
 export function WorkSurface(props: WorkSurfaceProps) {
-  const { threadId, tree, lastViewedSeq, actions, phone, focus, onFocusTaken, onClose, onFullScreen } = props;
+  const { threadId, tree, lastViewedSeq, actions, schedulesDisabled, phone, focus, onFocusTaken, onClose, onFullScreen } = props;
   const state = useThread(useThreadStore(), surfaceFields, shallow);
   const now = useNow(30_000);
-  const row = tree.byId.get(threadId);
-  const workAckSeq = row?.workAckSeq ?? 0;
+  const harness = tree.byId.get(threadId)?.harness;
 
-  const [stack, setStack] = useState<View[]>([]);
+  const [stack, setStack] = useState<JobRef[]>([]);
   // Each focus is taken once, during render, so what it asks for is on
   // screen in the same paint as the panel or sheet that shows it.
   const [taken, setTaken] = useState<number | undefined>(undefined);
   if (focus && focus.nonce !== taken) {
     setTaken(focus.nonce);
-    setStack(focus.jobId ? [{ kind: "job", threadId, jobId: focus.jobId }] : []);
+    setStack(focus.jobId ? [{ jobId: focus.jobId }] : []);
   }
   useEffect(() => {
     if (taken !== undefined) onFocusTaken?.(taken);
   }, [taken, onFocusTaken]);
 
-  const push = (v: View) => setStack((s) => [...s, v]);
+  const show = (job: Job) => setStack((s) => [...s, { jobId: job.id, job }]);
   const pop = () => setStack((s) => s.slice(0, -1));
   const top = stack.at(-1);
 
   // Close asks first: it ends the thread and everything under it.
   const [closing, setClosing] = useState<ThreadMeta | null>(null);
 
-  const root: Owner = { id: threadId, jobs: state.jobs, workAckSeq, items: state.items };
-  const act: Act = (owner) => (node, key) => {
+  const run: Run = (node, key) => {
     switch (key) {
-      case "drill":
+      case "show":
       case "tail":
-        if (node.kind === "thread") push({ kind: "thread", threadId: node.id });
-        else push({ kind: "job", threadId: owner.id, jobId: node.id, job: node.job });
-        return;
       case "open":
         if (node.kind === "thread") actions.openThread(node.id);
-        else push({ kind: "job", threadId: owner.id, jobId: node.id, job: node.job });
+        else if (node.job) show(node.job);
         return;
       case "stop":
-        stopJob(actions, owner.id, node.id);
+        stopJob(actions, threadId, node.id);
         return;
       case "copy":
         if (node.job) actions.copy(jobLabel(node.job), "Command");
@@ -166,11 +158,6 @@ export function WorkSurface(props: WorkSurfaceProps) {
       case "jump":
         actions.showInChat(node);
         return;
-      case "dismiss": {
-        const ack = dismissal(owner.jobs, owner.workAckSeq, node.id);
-        if (ack) actions.ackWork(owner.id, ack);
-        return;
-      }
       case "interrupt":
         actions.interruptChild(node.id);
         return;
@@ -180,60 +167,41 @@ export function WorkSurface(props: WorkSurfaceProps) {
     }
   };
 
-  let body: ReactNode;
-  if (top?.kind === "job") {
-    body = (
-      <JobView
-        key={`${top.threadId}:${top.jobId}`}
-        view={top}
-        root={root}
-        tree={tree}
-        phone={phone}
-        now={now}
-        actions={actions}
-        act={act}
-        onBack={pop}
-        onClose={onClose}
-        onFullScreen={onFullScreen}
-      />
-    );
-  } else if (top?.kind === "thread") {
-    body = (
-      <ChildView
-        key={top.threadId}
-        childId={top.threadId}
-        rootId={threadId}
-        tree={tree}
-        phone={phone}
-        now={now}
-        actions={actions}
-        act={act}
-        onBack={pop}
-        onClose={onClose}
-      />
-    );
-  } else {
-    body = (
-      <RootView
-        threadId={threadId}
-        tree={tree}
-        state={state}
-        workAckSeq={workAckSeq}
-        lastViewedSeq={lastViewedSeq}
-        phone={phone}
-        now={now}
-        actions={actions}
-        act={act}
-        owner={root}
-        onClose={onClose}
-        onOpenHistoryJob={(j) => push({ kind: "job", threadId, jobId: j.id, job: j })}
-      />
-    );
-  }
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {body}
+      {top ? (
+        <JobView
+          key={top.jobId}
+          view={top}
+          threadId={threadId}
+          harness={harness}
+          jobs={state.jobs}
+          items={state.items}
+          phone={phone}
+          now={now}
+          actions={actions}
+          run={run}
+          back={stack.length > 1 ? "Back" : "All work"}
+          onBack={pop}
+          onClose={onClose}
+          onFullScreen={onFullScreen}
+        />
+      ) : (
+        <List
+          threadId={threadId}
+          tree={tree}
+          harness={harness}
+          state={state}
+          lastViewedSeq={lastViewedSeq}
+          schedulesDisabled={schedulesDisabled}
+          phone={phone}
+          now={now}
+          actions={actions}
+          run={run}
+          onClose={onClose}
+          onShow={show}
+        />
+      )}
       <Confirm
         open={!!closing}
         title={`Close ${closing?.title || "this thread"}?`}
@@ -249,411 +217,34 @@ export function WorkSurface(props: WorkSurfaceProps) {
   );
 }
 
-// ---- headers ----
+// ---- the list ----
 
-/** "‹ Work · #442": a drill's head, back to the list. */
-function DrillHead({
-  title,
-  onBack,
-  onClose,
-  menu,
-  mono,
-}: {
-  title: string;
-  onBack: () => void;
-  onClose?: () => void;
-  menu?: ReactNode;
-  mono?: boolean;
-}) {
-  const crumb = (
-    <span className="flex min-w-0 items-center">
-      <button
-        type="button"
-        onClick={onBack}
-        aria-label="Back to work"
-        className="text-muted-foreground hover:text-foreground flex min-h-11 shrink-0 items-center gap-1 pr-1 text-[13px] font-medium outline-none"
-      >
-        <ArrowLeftIcon className="size-4" />
-        Work
-      </button>
-      <span className={cn("min-w-0 truncate", mono && "font-mono text-[13px] font-medium")}>· {title}</span>
-    </span>
-  );
-  if (onClose) {
-    return (
-      <SheetHead onClose={onClose}>
-        <span className="flex items-center gap-1">
-          <span className="min-w-0 flex-1">{crumb}</span>
-          {menu}
-        </span>
-      </SheetHead>
-    );
-  }
-  return (
-    <div className="flex min-h-11 shrink-0 items-center gap-1 border-b pr-1.5 pl-2 text-[12.5px] font-semibold">
-      <span className="min-w-0 flex-1">{crumb}</span>
-      {menu}
-    </div>
-  );
-}
-
-// ---- summary ----
-
-const PILL = "bg-card inline-flex items-center gap-[5px] rounded-full border px-2 py-0.5 text-[11.5px] whitespace-nowrap tabular-nums";
-
-/** The pills at the top (design 2.1), each going to its section. */
-function Summary({
-  rollup,
-  phone,
-  onPick,
-}: {
-  rollup: WorkRollup;
-  phone: boolean;
-  onPick: (s: WorkSection) => void;
-}) {
-  const pills: { id: WorkSection; text: string; cls?: string }[] = [];
-  if (rollup.needsYou)
-    pills.push({
-      id: "needsYou",
-      text: `${rollup.needsYou} needs you`,
-      cls: "border-attention/55 text-attention-foreground bg-attention-surface",
-    });
-  if (rollup.failed) pills.push({ id: "failed", text: `${rollup.failed} failed`, cls: "border-destructive/55 text-destructive" });
-  if (rollup.running) pills.push({ id: "running", text: `${rollup.running} running`, cls: "text-foreground" });
-  if (rollup.watching) pills.push({ id: "watching", text: `▸ ${rollup.watching} watching` });
-  if (pills.length === 0)
-    return <p className={cn("text-muted-foreground px-1.5 pt-1.5 pb-2", phone ? "text-[13px]" : "text-[12px]")}>Nothing running</p>;
-  return (
-    <div className="flex flex-wrap gap-1.5 px-1.5 pt-1.5 pb-2">
-      {pills.map((p) => (
-        <button key={p.id} type="button" onClick={() => onPick(p.id)} className={cn(PILL, "text-muted-foreground outline-none", p.cls)}>
-          {p.text}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-// ---- the sections, for the open thread and a drilled one alike ----
-
-function useScrollTo(section: { id: WorkSection; nonce: number } | null) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!section) return;
-    const id = section.id === "watching" ? "running" : section.id;
-    ref.current
-      ?.querySelector(`[data-work-section="${id}"]`)
-      ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
-  }, [section]);
-  return ref;
-}
-
-function Sections({
-  s,
-  owner,
-  rootId,
-  tree,
-  phone,
-  now,
-  actions,
-  act,
-  drilled,
-}: {
-  s: WorkSections;
-  owner: Owner;
-  rootId: string;
-  tree: ThreadTree;
-  phone: boolean;
-  now: number;
-  actions: WorkActions;
-  act: Act;
-  /** A drilled thread: Running carries no count. */
-  drilled?: boolean;
-}) {
-  const run = act(owner);
-  const [allSince, setAllSince] = useState(false);
-  const ctx = { rootId, ownerId: owner.id, workAckSeq: owner.workAckSeq, harness: tree.byId.get(owner.id)?.harness };
-  const since = allSince ? { shown: s.sinceLastLooked, more: 0 } : foldDone(s.sinceLastLooked);
-  const dismissAll = () => {
-    const ack = dismissal(owner.jobs, owner.workAckSeq);
-    if (ack) actions.ackWork(owner.id, ack);
-  };
-  const childPrompt = (t: ThreadMeta): ChildPrompt | undefined =>
-    actions.childPrompts.prompts.find((p) => p.child.id === t.id);
-  const ownerRow = tree.byId.get(owner.id);
-  const prefix = owner.id === rootId ? [] : [ownerRow?.title || "Untitled"];
-
-  return (
-    <>
-      {s.needsYou.length > 0 && (
-        <section>
-          <SectionHeader id="needsYou">Needs you</SectionHeader>
-          {s.needsYou.map((e) => (
-            <NeedsYouCard
-              key={e.kind === "thread" ? `t:${e.thread.id}` : `r:${e.request.requestId}`}
-              entry={e}
-              phone={phone}
-              childPrompt={e.kind === "thread" && owner.id === rootId ? childPrompt(e.thread) : undefined}
-              onResolve={(r, outcome, optionId) => actions.resolvePermission(owner.id, r.requestId, outcome, optionId)}
-              onResolveChild={actions.childPrompts.resolvePermission}
-              onAnswer={() => (owner.id === rootId ? actions.answerQuestion() : actions.openThread(owner.id))}
-              onOpenThread={actions.openThread}
-            />
-          ))}
-        </section>
-      )}
-      {s.failed.length > 0 && (
-        <section>
-          <SectionHeader
-            id="failed"
-            action={{ label: s.failed.length > 1 ? "Dismiss all" : "Dismiss", run: dismissAll }}
-          >
-            Failed
-          </SectionHeader>
-          {s.failed.map((j) => {
-            const node: WorkNode = { kind: j.kind as WorkNode["kind"], id: j.id, state: "failed", job: j, children: [], moreDone: 0 };
-            return (
-              <FailedCard
-                key={j.id}
-                job={j}
-                phone={phone}
-                crumb={[...prefix, ...jobPath(owner.jobs, j.parentJobId).map((p) => `agent: ${jobLabel(p)}`)]}
-                onDismiss={() => run(node, "dismiss")}
-                onOpen={() => run(node, "open")}
-              />
-            );
-          })}
-        </section>
-      )}
-      {s.running.length > 0 && (
-        <section>
-          <SectionHeader id="running">{drilled ? "Running" : `Running · ${s.runningCount}`}</SectionHeader>
-          <RunTree nodes={s.running} tree={tree} phone={phone} now={now} ctx={ctx} act={act} owner={owner} />
-        </section>
-      )}
-      {s.sinceLastLooked.length > 0 && (
-        <section>
-          <SectionHeader id="since">Since you last looked</SectionHeader>
-          {since.shown.map((n) => (
-            <NodeRow
-              key={n.id}
-              node={n}
-              now={now}
-              phone={phone}
-              dim
-              actions={nodeActions(n, ctx)}
-              onAction={(k) => run(n, k)}
-              onOpen={() => run(n, "drill")}
-            />
-          ))}
-          {since.more > 0 && (
-            <FoldRow phone={phone} onClick={() => setAllSince(true)}>
-              +{since.more} done
-            </FoldRow>
-          )}
-        </section>
-      )}
-    </>
-  );
-}
-
-/**
- * The running tree. A desktop shows one level of children inline under a
- * twisty, and deeper ones behind a drill; a phone shows the top level only,
- * and every row drills in.
- *
- * A delegated thread's children inline are its own live jobs as well as the
- * threads under it. Those jobs are not in the list, so a thread starts
- * folded and reads its work (GET /work) only while unfolded.
- */
-function RunTree({
-  nodes,
-  tree,
-  phone,
-  now,
-  ctx,
-  act,
-  owner,
-}: {
-  nodes: WorkNode[];
-  tree: ThreadTree;
-  phone: boolean;
-  now: number;
-  ctx: { rootId: string; ownerId: string; workAckSeq: number };
-  act: Act;
-  owner: Owner;
-}) {
-  const run = act(owner);
-  // The rows whose fold the user flipped: jobs start unfolded, threads folded.
-  const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
-  const toggle = (id: string) =>
-    setFlipped((f) => {
-      const next = new Set(f);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  return (
-    <>
-      {nodes.map((n) => {
-        const thread = n.kind === "thread" && !!n.thread;
-        const kids = n.children.length > 0 || n.moreDone > 0 || (thread && ownWorkLive(n.thread!));
-        const open = !phone && kids && (thread ? flipped.has(n.id) : !flipped.has(n.id));
-        return (
-          <div key={n.id}>
-            <NodeRow
-              node={n}
-              now={now}
-              phone={phone}
-              actions={nodeActions(n, ctx)}
-              onAction={(k) => run(n, k)}
-              onOpen={() => run(n, "drill")}
-              twisty={!phone && kids ? { open, toggle: () => toggle(n.id) } : undefined}
-              drill={phone && (kids || n.kind === "thread")}
-            />
-            {open && (
-              <div className="border-border relative ml-[13px] border-l pl-2.5">
-                {thread ? (
-                  <ThreadKids node={n} tree={tree} phone={phone} now={now} rootId={ctx.rootId} act={act} />
-                ) : (
-                  <>
-                    <KidRows nodes={n.children} phone={phone} now={now} ctx={ctx} run={run} />
-                    {n.moreDone > 0 && (
-                      <FoldRow phone={phone} onClick={() => run(n, "drill")}>
-                        +{n.moreDone} done
-                      </FoldRow>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
-/** A thread's own agents, shells or monitors are going: unfolding it shows
-    something even with no thread under it. */
-function ownWorkLive(t: ThreadMeta): boolean {
-  const w = t.work;
-  return busy(t) || (w?.a ?? 0) + (w?.s ?? 0) + (w?.m ?? 0) + (w?.w ?? 0) > 0;
-}
-
-/** The second level of the tree: rows that drill, never unfold. */
-function KidRows({
-  nodes,
-  phone,
-  now,
-  ctx,
-  run,
-}: {
-  nodes: readonly WorkNode[];
-  phone: boolean;
-  now: number;
-  ctx: { rootId: string; ownerId: string; workAckSeq: number };
-  run: Run;
-}) {
-  return (
-    <>
-      {nodes.map((c) => (
-        <NodeRow
-          key={c.id}
-          node={c}
-          now={now}
-          phone={phone}
-          dim={c.state === "done" || c.state === "stopped" || c.state === "interrupted"}
-          actions={nodeActions(c, ctx)}
-          onAction={(k) => run(c, k)}
-          onOpen={() => run(c, "drill")}
-          drill={c.kind === "thread" || c.children.length > 0 || c.moreDone > 0}
-        />
-      ))}
-    </>
-  );
-}
-
-/**
- * An unfolded delegated thread: the top level of its running tree, read from
- * its work, with the threads under it from the list until that lands. Its
- * jobs' actions go to it, not to the thread whose panel this is.
- */
-function ThreadKids({
-  node,
-  tree,
-  phone,
-  now,
-  rootId,
-  act,
-}: {
-  node: WorkNode;
-  tree: ThreadTree;
-  phone: boolean;
-  now: number;
-  rootId: string;
-  act: Act;
-}) {
-  const { work, failed, refetch } = useThreadWork(node.id, node.thread);
-  const s = useMemo(
-    () =>
-      work &&
-      workSections({
-        threadId: node.id,
-        tree,
-        jobs: work.jobs,
-        pending: work.pending,
-        workAckSeq: work.workAckSeq,
-        lastViewedSeq: work.lastViewedSeq,
-        historyCount: work.historyCount,
-        now,
-      }),
-    [node.id, tree, work, now],
-  );
-  const owner: Owner = { id: node.id, jobs: work?.jobs ?? NO_JOBS, workAckSeq: work?.workAckSeq ?? 0, items: NO_ITEMS };
-  const ctx = { rootId, ownerId: node.id, workAckSeq: owner.workAckSeq, harness: node.thread?.harness };
-  const rows = s ? s.running : node.children;
-  return (
-    <>
-      <KidRows nodes={rows} phone={phone} now={now} ctx={ctx} run={act(owner)} />
-      {!work && !failed && (
-        <p className="text-muted-foreground flex min-h-11 items-center gap-1.5 px-1.5 text-[12px]">
-          <Spinner className="size-3" /> Loading…
-        </p>
-      )}
-      {!work && failed && <RetryRow className="px-1.5" message="Could not load this thread's work." onRetry={refetch} />}
-      {work && rows.length === 0 && <p className="text-muted-foreground px-1.5 py-2 text-[12px]">Nothing running</p>}
-    </>
-  );
-}
-
-// ---- the open thread ----
-
-function RootView({
+function List({
   threadId,
   tree,
+  harness,
   state,
-  workAckSeq,
   lastViewedSeq,
+  schedulesDisabled,
   phone,
   now,
   actions,
-  act,
-  owner,
+  run,
   onClose,
-  onOpenHistoryJob,
+  onShow,
 }: {
   threadId: string;
   tree: ThreadTree;
+  harness: string | undefined;
   state: ReturnType<typeof surfaceFields>;
-  workAckSeq: number;
   lastViewedSeq: number;
+  schedulesDisabled?: boolean;
   phone: boolean;
   now: number;
   actions: WorkActions;
-  act: Act;
-  owner: Owner;
+  run: Run;
   onClose?: () => void;
-  onOpenHistoryJob: (j: Job) => void;
+  onShow: (j: Job) => void;
 }) {
   const s = useMemo(
     () =>
@@ -663,80 +254,129 @@ function RootView({
         jobs: state.jobs,
         pending: state.pending,
         elicitations: state.elicitations,
-        workAckSeq,
         lastViewedSeq,
         historyCount: state.historyCount,
         now,
       }),
-    [threadId, tree, state.jobs, state.pending, state.elicitations, workAckSeq, lastViewedSeq, state.historyCount, now],
+    [threadId, tree, state.jobs, state.pending, state.elicitations, lastViewedSeq, state.historyCount, now],
   );
-  const rollup = useMemo(() => threadRollup(tree, threadId), [tree, threadId]);
-  const [picked, setPicked] = useState<{ id: WorkSection; nonce: number } | null>(null);
-  const scrollRef = useScrollTo(picked);
+  const schedules = useMemo(() => visibleSchedules(state.schedules), [state.schedules]);
   const [stopping, setStopping] = useState(false);
 
   // Finished jobs the snapshot holds but no section shows (seen, or folded
   // under a running parent) are history too.
   const shown = useMemo(() => shownIds(s), [s]);
-  const unseen = state.jobs.filter((j) => !jobLive(j) && listed(j) && !shown.has(j.id)).length;
-  const historyCount = s.historyCount + unseen;
+  const historyCount = s.historyCount + state.jobs.filter((j) => !jobLive(j) && listed(j) && !shown.has(j.id)).length;
 
-  const live = liveTotals(s.running);
+  const threads = s.threads.length + s.finishedThreads.news.length + s.finishedThreads.rest.length;
   const spent = spentText(state.jobs, s.historyCount > 0);
-  const stoppable = stopTargets(state.jobs, s.running, tree.byId.get(threadId)?.harness);
-  const empty = !s.needsYou.length && !s.failed.length && !s.running.length && !s.sinceLastLooked.length;
+  const stoppable = stopTargets(state.jobs, s.threads, harness);
+  const nothing =
+    !s.needsYou.length && !threads && !s.agents.length && !s.commands.length && !s.recent.length && !schedules.length;
 
   const stopAll = () => {
     setStopping(false);
     for (const j of stoppable.jobs) stopJob(actions, threadId, j.id);
     for (const t of stoppable.threads) actions.interruptChild(t.id);
   };
+  const rows = { threadId, harness, phone, now, run };
+  const going = (n: number) => (n ? `${n} running` : undefined);
 
   return (
     <>
       {onClose && <SheetHead onClose={onClose} />}
       <div
-        ref={scrollRef}
         className={cn(
-          "scroll-thin flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain",
-          phone ? "px-2.5 pb-2.5" : "px-2 pt-2 pb-2.5",
+          "scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain",
+          phone ? "px-2.5 pb-4" : "px-2 pb-3",
         )}
       >
-        <Summary rollup={rollup} phone={phone} onPick={(id) => setPicked({ id, nonce: Date.now() })} />
-        {empty && historyCount === 0 ? (
+        {nothing && (
           <div className="text-muted-foreground flex flex-col items-center gap-1.5 px-6 py-10 text-center">
-            <p className="text-[13px]">No work yet.</p>
-            <p className="text-[12px]">Subagents, delegated threads, background shells and monitors show up here.</p>
+            <p className="text-foreground text-[13px] font-medium">Nothing running</p>
+            <p className="max-w-[34ch] text-[12.5px]">
+              Agents, delegated threads, background commands and schedules show up here.
+            </p>
           </div>
-        ) : (
-          <>
-            <Sections s={s} owner={owner} rootId={threadId} tree={tree} phone={phone} now={now} actions={actions} act={act} />
-            {historyCount > 0 && (
-              <History
-                threadId={threadId}
-                count={historyCount}
+        )}
+        {s.needsYou.length > 0 && (
+          <section className="space-y-1.5">
+            <SectionHeader phone={phone}>Needs you</SectionHeader>
+            {s.needsYou.map((e) => (
+              <NeedsYouCard
+                key={e.kind === "thread" ? `t:${e.thread.id}` : `r:${e.request.requestId}`}
+                entry={e}
                 phone={phone}
-                turns={state.turns}
-                hide={shown}
-                onOpen={onOpenHistoryJob}
+                childPrompt={
+                  e.kind === "thread" ? actions.childPrompts.prompts.find((p) => p.child.id === e.thread.id) : undefined
+                }
+                onResolve={(r, outcome, optionId) => actions.resolvePermission(threadId, r.requestId, outcome, optionId)}
+                onResolveChild={actions.childPrompts.resolvePermission}
+                onAnswer={actions.answerQuestion}
+                onOpenThread={actions.openThread}
               />
-            )}
-          </>
+            ))}
+          </section>
+        )}
+        {threads > 0 && (
+          <section>
+            <SectionHeader phone={phone} note={going(liveCount(s.threads, "thread"))}>
+              Threads
+            </SectionHeader>
+            <Rows {...rows} nodes={s.threads} />
+            <Rows {...rows} nodes={s.finishedThreads.news} />
+            <Finished {...rows} nodes={s.finishedThreads.rest} more={s.finishedThreads.news.length > 0} />
+          </section>
+        )}
+        {s.agents.length > 0 && (
+          <section>
+            <SectionHeader phone={phone} note={going(liveCount(s.agents, "agent"))}>
+              Agents
+            </SectionHeader>
+            <Rows {...rows} nodes={s.agents} />
+          </section>
+        )}
+        {s.commands.length > 0 && (
+          <section>
+            <SectionHeader phone={phone} note={going(liveCount(s.commands, "shell", "monitor"))}>
+              Commands
+            </SectionHeader>
+            <Rows {...rows} nodes={s.commands} />
+          </section>
+        )}
+        {schedules.length > 0 && (
+          <section>
+            <SectionHeader phone={phone}>Scheduled</SectionHeader>
+            <Schedules
+              schedules={schedules}
+              disabled={schedulesDisabled}
+              phone={phone}
+              onEdit={actions.editSchedule}
+              onRun={actions.runSchedule}
+              onOpenThread={actions.openThread}
+            />
+          </section>
+        )}
+        {s.recent.length > 0 && (
+          <section>
+            <SectionHeader phone={phone}>Finished since you last looked</SectionHeader>
+            <Recent {...rows} nodes={s.recent} />
+          </section>
+        )}
+        {historyCount > 0 && (
+          <History threadId={threadId} count={historyCount} phone={phone} turns={state.turns} hide={shown} onOpen={onShow} />
         )}
       </div>
-      {(live || s.sinceLastLooked.length > 0 || spent) && (
-        <div className="text-muted-foreground flex min-h-9 shrink-0 items-center gap-2 border-t px-3 py-1.5 text-[11px]">
-          <span className="min-w-0 flex-1 truncate tabular-nums">
-            {live || (s.sinceLastLooked.length > 0 ? `${s.sinceLastLooked.length} new` : "")}
-          </span>
-          {spent && <span className="shrink-0 tabular-nums">{spent}</span>}
+      {(spent || stoppable.jobs.length + stoppable.threads.length > 0) && (
+        <div className="text-muted-foreground flex min-h-10 shrink-0 items-center gap-2 border-t px-3.5 py-1.5 text-[12px]">
+          <span className="min-w-0 flex-1 truncate tabular-nums">{spent}</span>
           {stoppable.jobs.length + stoppable.threads.length > 0 && (
             <button
               type="button"
               onClick={() => setStopping(true)}
-              className="text-destructive hit-44 relative shrink-0 font-medium outline-none hover:underline"
+              className="text-destructive focus-visible:ring-ring hit-44 relative shrink-0 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2"
             >
-              Stop all
+              Stop all…
             </button>
           )}
         </div>
@@ -766,16 +406,93 @@ function RootView({
   );
 }
 
+interface RowsProps {
+  nodes: readonly WorkNode[];
+  threadId: string;
+  harness: string | undefined;
+  phone: boolean;
+  now: number;
+  run: Run;
+}
+
+/** Rows, each with what it started under it, indented. */
+function Rows({ nodes, depth = 0, ...rest }: RowsProps & { depth?: number }) {
+  const { threadId, harness, phone, now, run } = rest;
+  return (
+    <>
+      {nodes.map((n) => (
+        <div key={n.id}>
+          <NodeRow
+            node={n}
+            now={now}
+            phone={phone}
+            depth={depth}
+            dim={over(n) && n.children.length === 0}
+            actions={nodeActions(n, threadId, harness)}
+            onAction={(k) => run(n, k)}
+            onOpen={() => run(n, "show")}
+          />
+          {n.children.length > 0 && <Rows {...rest} nodes={n.children} depth={depth + 1} />}
+          {n.moreDone > 0 && (
+            <div className={phone ? "pl-3.5" : "pl-[18px]"}>
+              <FoldRow phone={phone} onClick={() => run(n, "show")}>
+                {n.moreDone} more finished
+              </FoldRow>
+            </div>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** How many finished threads one press adds: a backlog thread has hundreds. */
+const FINISHED_STEP = 20;
+
+/** The other finished threads, behind a fold. `more`: some are above it. */
+function Finished({ nodes, more: above, ...rest }: RowsProps & { more: boolean }) {
+  const [showing, setShowing] = useState(0);
+  if (nodes.length === 0) return null;
+  const { shown, more } = foldDone(nodes, showing);
+  return (
+    <>
+      <FoldRow phone={rest.phone} expanded={showing > 0} onClick={() => setShowing(showing ? 0 : FINISHED_STEP)}>
+        {nodes.length} {above ? "more finished" : "finished"}
+      </FoldRow>
+      <Rows {...rest} nodes={shown} />
+      {showing > 0 && more > 0 && (
+        <FoldRow phone={rest.phone} onClick={() => setShowing(showing + FINISHED_STEP)}>
+          {more} more
+        </FoldRow>
+      )}
+    </>
+  );
+}
+
+/** What finished and nobody has read yet: the newest few, then all. */
+function Recent({ nodes, ...rest }: RowsProps) {
+  const [all, setAll] = useState(false);
+  const { shown, more } = all ? { shown: nodes, more: 0 } : foldDone(nodes);
+  return (
+    <>
+      <Rows {...rest} nodes={shown} />
+      {more > 0 && (
+        <FoldRow phone={rest.phone} onClick={() => setAll(true)}>
+          {more} more
+        </FoldRow>
+      )}
+    </>
+  );
+}
+
 // ---- history ----
 
 /** Every job id the sections show, at any depth: a history page lists every
     finished job, and one already on screen above is not history. */
-function shownIds(s: { running: readonly WorkNode[]; sinceLastLooked: readonly WorkNode[]; failed: readonly Job[] }): Set<string> {
+function shownIds(s: WorkSections): Set<string> {
   const ids = new Set<string>();
   const mark = (ns: readonly WorkNode[]) => ns.forEach((n) => (ids.add(n.id), mark(n.children)));
-  mark(s.running);
-  mark(s.sinceLastLooked);
-  s.failed.forEach((j) => ids.add(j.id));
+  for (const ns of [s.agents, s.commands, s.recent]) mark(ns);
   return ids;
 }
 
@@ -815,33 +532,18 @@ function History({
     setOpen((o) => !o);
   };
   return (
-    <section data-work-section="history" className="pt-2">
+    <section className="pt-3">
       <FoldRow phone={phone} onClick={toggle} expanded={open}>
-        <HistoryIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate tabular-nums">
-          History · {count}
-          {!phone && " · grouped by turn"}
-        </span>
-        <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
+        Earlier work · {count}
       </FoldRow>
       {open && (
         <div className="space-y-1 pt-1">
           {pages.map((t) => (
             <div key={t.turnId || "none"}>
-              <p className="text-muted-foreground px-1.5 pt-1.5 pb-0.5 text-[10.5px] font-medium">{turnLabel(t, turns)}</p>
-              {t.jobs.map((j) => {
-                const n: WorkNode = {
-                  kind: (j.kind === "inert" ? "agent" : j.kind) as WorkNode["kind"],
-                  id: j.id,
-                  state: nodeState(j, Date.now(), new Set()),
-                  job: j,
-                  children: [],
-                  moreDone: 0,
-                };
-                return (
-                  <NodeRow key={j.id} node={n} now={0} phone={phone} dim actions={[]} onAction={() => {}} onOpen={() => onOpen(j)} />
-                );
-              })}
+              <p className="text-muted-foreground px-1.5 pt-1.5 pb-0.5 text-[11.5px] font-medium">{turnLabel(t, turns)}</p>
+              {t.jobs.map((j) => (
+                <NodeRow key={j.id} node={leaf(j, 0)} now={0} phone={phone} dim actions={[]} onAction={() => {}} onOpen={() => onOpen(j)} />
+              ))}
             </div>
           ))}
           {history.loading && (
@@ -861,167 +563,76 @@ function History({
   );
 }
 
-// ---- a delegated thread, drilled into ----
+// ---- one job ----
 
-function ChildView({
-  childId,
-  rootId,
-  tree,
-  phone,
-  now,
-  actions,
-  act,
+/** "‹ All work   fix the flaky test": the head over one job, with the way back. */
+function DrillHead({
+  title,
+  back,
   onBack,
   onClose,
+  menu,
+  mono,
 }: {
-  childId: string;
-  rootId: string;
-  tree: ThreadTree;
-  phone: boolean;
-  now: number;
-  actions: WorkActions;
-  act: Act;
+  title: string;
+  back: string;
   onBack: () => void;
   onClose?: () => void;
+  menu?: ReactNode;
+  mono?: boolean;
 }) {
-  const row = tree.byId.get(childId);
-  const { work, failed, refetch } = useThreadWork(childId, row);
-  const owner: Owner = { id: childId, jobs: work?.jobs ?? NO_JOBS, workAckSeq: work?.workAckSeq ?? 0, items: NO_ITEMS };
-  const s = useMemo(
-    () =>
-      workSections({
-        threadId: childId,
-        tree,
-        jobs: work?.jobs ?? NO_JOBS,
-        pending: work?.pending ?? NO_PERMS,
-        workAckSeq: work?.workAckSeq ?? 0,
-        lastViewedSeq: work?.lastViewedSeq ?? 0,
-        historyCount: work?.historyCount ?? 0,
-        now,
-      }),
-    [childId, tree, work, now],
-  );
-  const rollup = useMemo(() => threadRollup(tree, childId), [tree, childId]);
-  const [picked, setPicked] = useState<{ id: WorkSection; nonce: number } | null>(null);
-  const scrollRef = useScrollTo(picked);
-  const title = row?.title || "Untitled";
-  const node: WorkNode | undefined = row && { kind: "thread", id: childId, state: "running", thread: row, children: [], moreDone: 0 };
-  const menuActions = node ? nodeActions(node, { rootId, ownerId: rootId, workAckSeq: 0 }) : [];
-  const interruptible = menuActions.some((a) => a.key === "interrupt");
-  const b = btnClass(phone);
-
-  return (
-    <>
-      <DrillHead
-        title={title}
-        onBack={onBack}
-        onClose={onClose}
-        menu={
-          node && (
-            <RowMenu
-              title={title}
-              actions={menuActions.filter((a) => a.key !== "open")}
-              onAction={(k) => act({ id: rootId, jobs: NO_JOBS, workAckSeq: 0, items: NO_ITEMS })(node, k)}
-              phone={phone}
-            />
-          )
-        }
-      />
-      <div
-        ref={scrollRef}
-        className={cn(
-          "scroll-thin flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain",
-          phone ? "px-2.5 pb-2.5" : "px-2 pt-1 pb-2.5",
-        )}
+  const row = (
+    <span className="flex min-w-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={onBack}
+        className="text-primary focus-visible:ring-ring flex min-h-11 shrink-0 items-center gap-1 rounded-md pr-2 text-[13px] font-medium outline-none hover:underline focus-visible:ring-2"
       >
-        <Summary rollup={rollup} phone={phone} onPick={(id) => setPicked({ id, nonce: Date.now() })} />
-        {!work && !failed && (
-          <p className="text-muted-foreground flex items-center gap-1.5 px-1.5 py-2 text-[12px]">
-            <Spinner className="size-3" /> Loading…
-          </p>
-        )}
-        {!work && failed && <RetryRow className="px-1.5" message="Could not load this thread's work." onRetry={refetch} />}
-        {work && (
-          <Sections s={s} owner={owner} rootId={rootId} tree={tree} phone={phone} now={now} actions={actions} act={act} drilled />
-        )}
-        {work && work.historyCount > 0 && (
-          <History
-            threadId={childId}
-            count={work.historyCount}
-            phone={phone}
-            turns={NO_TURNS}
-            hide={shownIds(s)}
-            onOpen={(j) =>
-              act(owner)({ kind: j.kind as WorkNode["kind"], id: j.id, state: "done", job: j, children: [], moreDone: 0 }, "drill")
-            }
-          />
-        )}
-        <div className="flex gap-1.5 px-1 py-3">
-          <Button className={cn(b, !phone && "flex-1")} onClick={() => actions.openThread(childId)}>
-            Open {title}
-          </Button>
-          {interruptible && (
-            <Button variant="outline" className={cn(b, !phone && "flex-1")} onClick={() => actions.interruptChild(childId)}>
-              Interrupt
-            </Button>
-          )}
-        </div>
-      </div>
-    </>
+        <ArrowLeftIcon aria-hidden className="size-4" />
+        {back}
+      </button>
+      <span className={cn("min-w-0 flex-1 truncate text-[13px] font-semibold", mono && "font-mono font-medium")}>{title}</span>
+      {menu}
+    </span>
   );
+  if (onClose) return <SheetHead onClose={onClose}>{row}</SheetHead>;
+  return <div className="min-h-11 shrink-0 border-b pr-1.5 pl-2">{row}</div>;
 }
-
-// ---- one job, drilled into ----
 
 function JobView({
   view,
-  root,
-  tree,
+  threadId,
+  harness,
+  jobs,
+  items,
   phone,
   now,
   actions,
-  act,
+  run,
+  back,
   onBack,
   onClose,
   onFullScreen,
 }: {
-  view: Extract<View, { kind: "job" }>;
-  root: Owner;
-  tree: ThreadTree;
+  view: JobRef;
+  threadId: string;
+  harness: string | undefined;
+  jobs: readonly Job[];
+  items: Item[];
   phone: boolean;
   now: number;
   actions: WorkActions;
-  act: Act;
+  run: Run;
+  /** Where the way back goes. */
+  back: string;
   onBack: () => void;
   onClose?: () => void;
   onFullScreen?: (full: boolean) => void;
 }) {
-  const mine = view.threadId === root.id;
-  const remote = useThreadWork(mine ? null : view.threadId, tree.byId.get(view.threadId));
-  const owner: Owner = mine
-    ? root
-    : { id: view.threadId, jobs: remote.work?.jobs ?? NO_JOBS, workAckSeq: remote.work?.workAckSeq ?? 0, items: NO_ITEMS };
-  const job = owner.jobs.find((j) => j.id === view.jobId) ?? view.job;
-  const ctx = {
-    rootId: root.id,
-    ownerId: owner.id,
-    workAckSeq: owner.workAckSeq,
-    harness: tree.byId.get(owner.id)?.harness,
-  };
-  const run = act(owner);
+  const job = jobs.find((j) => j.id === view.jobId) ?? view.job;
   const kids = useMemo(
-    () =>
-      owner.jobs
-        .filter((j) => j.parentJobId === view.jobId && j.id !== view.jobId && listed(j))
-        .map<WorkNode>((j) => ({
-          kind: j.kind as WorkNode["kind"],
-          id: j.id,
-          state: nodeState(j, now, new Set()),
-          job: j,
-          children: [],
-          moreDone: 0,
-        })),
-    [owner.jobs, view.jobId, now],
+    () => jobs.filter((j) => j.parentJobId === view.jobId && j.id !== view.jobId && listed(j)).map((j) => leaf(j, now)),
+    [jobs, view.jobId, now],
   );
   // A tail takes a phone's whole screen; the sheet goes back on leaving.
   const tailing = phone && !!job && tails(job);
@@ -1034,26 +645,29 @@ function JobView({
     // Asked for before the snapshot holds it: the list until it arrives.
     return (
       <>
-        <DrillHead title="…" onBack={onBack} onClose={onClose} />
-        <p className="text-muted-foreground px-4 py-6 text-center text-[12px]">Waiting for this job…</p>
+        <DrillHead title="" back={back} onBack={onBack} onClose={onClose} />
+        <p className="text-muted-foreground flex items-center justify-center gap-1.5 px-4 py-6 text-[12.5px]">
+          <Spinner className="size-3" /> Loading…
+        </p>
       </>
     );
   }
-  const node: WorkNode = { kind: job.kind as WorkNode["kind"], id: job.id, state: nodeState(job, now, new Set()), job, children: [], moreDone: 0 };
-  const menu = nodeActions(node, ctx).filter((a) => a.key !== "open" && a.key !== "tail");
+  const node = leaf(job, now);
+  const menu = nodeActions(node, threadId, harness).filter((a) => a.key !== "open" && a.key !== "tail");
 
   if (tails(job)) {
     return (
       <TailView
-        threadId={owner.id}
+        threadId={threadId}
         job={job}
         command={actions.command}
         phone={phone}
         actions={menu}
         onAction={(k) => run(node, k)}
+        back={back}
         onBack={onBack}
         onCopy={(text) => actions.copy(text, "Output")}
-        canJump={shownInChat(node, root.id, owner.id)}
+        canJump={shownInChat(node, threadId)}
       />
     );
   }
@@ -1061,30 +675,20 @@ function JobView({
     <>
       <DrillHead
         title={jobLabel(job)}
+        back={back}
         onBack={onBack}
         onClose={onClose}
         mono={job.kind !== "agent"}
         menu={menu.length > 0 && <RowMenu title={jobLabel(job)} actions={menu} onAction={(k) => run(node, k)} phone={phone} />}
       />
-      <div className={cn("scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain", phone ? "px-2.5 pb-2.5" : "p-2")}>
+      <div className={cn("scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain", phone ? "px-2.5 pb-4" : "px-2 pb-3")}>
         {kids.length > 0 && (
           <section>
-            <SectionHeader>Subagents and shells</SectionHeader>
-            {kids.map((k) => (
-              <NodeRow
-                key={k.id}
-                node={k}
-                now={now}
-                phone={phone}
-                dim={k.state === "done" || k.state === "stopped" || k.state === "interrupted"}
-                actions={nodeActions(k, ctx)}
-                onAction={(a) => run(k, a)}
-                onOpen={() => run(k, "drill")}
-              />
-            ))}
+            <SectionHeader phone={phone}>Started by this agent</SectionHeader>
+            <Rows nodes={kids} threadId={threadId} harness={harness} phone={phone} now={now} run={run} />
           </section>
         )}
-        {job.kind === "agent" && <AgentPane threadId={owner.id} job={job} items={owner.items} hasKids={kids.length > 0} />}
+        {job.kind === "agent" && <AgentPane threadId={threadId} job={job} items={items} hasKids={kids.length > 0} />}
       </div>
     </>
   );

@@ -479,6 +479,20 @@ type Session interface {
 	Close() error
 }
 
+// ErrResumed is a prompt or composer action refused because the harness has
+// opened a turn of its own (a background task's result, a wakeup) that the
+// host has not heard of yet. Nothing was delivered, and nothing is wrong:
+// the prompt waits for that turn like any other sent while one runs.
+var ErrResumed = errors.New("the harness resumed work on its own; wait for it to finish")
+
+// TurnReporter is implemented by sessions that can open a turn of their own.
+// OpenTurn is the id of the turn running now, "" for none. It is ahead of the
+// event stream: a turn just opened is named here before its turn.started has
+// been read, which is how the host knows not to start another over it.
+type TurnReporter interface {
+	OpenTurn() string
+}
+
 // ModeSwitcher is implemented by sessions whose harness can change permission
 // mode mid-conversation. The mode is one of the adapter's own
 // PermissionModes ids. A harness that cannot switch simply does not implement

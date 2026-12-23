@@ -7,10 +7,9 @@ import { jobLabel } from "~/lib/jobs";
 import { cn } from "~/lib/utils";
 import type { NeedsYouEntry } from "~/lib/work";
 import type { Job, PendingPermission } from "~/protocol";
-import { formatDuration } from "~/rows";
 import { childStatus } from "~/threadTree";
 
-import { approveDeny, btnClass, tailLines } from "./cards";
+import { approveDeny, btnClass } from "./cards";
 
 /** Where a request or a failure came from: `#441 › agent: e2e › Bash`. */
 function Crumb({ parts }: { parts: string[] }) {
@@ -93,10 +92,10 @@ export function NeedsYouCard({
     const p = childPrompt?.kind === "permission" ? childPrompt : undefined;
     const { approve, deny } = p ? approveDeny(p.request) : {};
     what = (
-      <span className="truncate">
-        {t.title || "Untitled"}
-        <span className={cn("ml-1.5 font-normal", failed ? "text-destructive" : "text-attention-foreground")}>
-          {failed ? "failed" : p ? <Code>{p.request.title}</Code> : childStatus(t).toLowerCase()}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{t.title || "Untitled"}</span>
+        <span className={cn("flex min-w-0 font-normal", failed ? "text-destructive" : "text-attention-foreground")}>
+          {failed ? "Failed" : p ? <Code>{p.request.title}</Code> : childStatus(t)}
         </span>
       </span>
     );
@@ -128,11 +127,11 @@ export function NeedsYouCard({
       )}
     >
       <Crumb parts={crumb} />
-      <div className={cn("flex min-w-0 items-center gap-2 font-semibold", phone ? "text-[13.5px]" : "text-[12.5px]")}>
+      <div className={cn("flex min-w-0 items-start gap-2 font-semibold", phone ? "text-[13.5px]" : "text-[12.5px]")}>
         {failed ? (
-          <TriangleAlertIcon aria-hidden className="text-destructive size-3.5 shrink-0" />
+          <TriangleAlertIcon aria-hidden className="text-destructive mt-[3px] size-3.5 shrink-0" />
         ) : (
-          <CircleAlertIcon aria-hidden className="text-attention size-3.5 shrink-0" />
+          <CircleAlertIcon aria-hidden className="text-attention mt-[3px] size-3.5 shrink-0" />
         )}
         <span className="flex min-w-0 flex-1 items-center">{what}</span>
       </div>
@@ -143,51 +142,4 @@ export function NeedsYouCard({
 
 function Code({ children }: { children: ReactNode }) {
   return <code className="bg-muted truncate rounded-[4px] px-1 font-mono text-[.92em] font-normal">{children}</code>;
-}
-
-/** A failed subagent, kept until dismissed (design 2.4), with its error.
-    Only a subagent fails here: a failed shell or monitor is finished work. */
-export function FailedCard({
-  job,
-  phone,
-  crumb,
-  onDismiss,
-  onOpen,
-}: {
-  job: Job;
-  phone: boolean;
-  crumb: string[];
-  onDismiss: () => void;
-  onOpen: () => void;
-}) {
-  const b = btnClass(phone);
-  const out = tailLines(job.error || job.activity, 3);
-  const ran = job.startedAt && job.finishedAt ? formatDuration(job.finishedAt - job.startedAt) : "";
-  return (
-    <div
-      role="group"
-      aria-label={`Failed: ${jobLabel(job)}`}
-      className="border-destructive/45 bg-card my-0.5 flex flex-col gap-1.5 rounded-[10px] border px-2.5 py-2"
-    >
-      <Crumb parts={crumb.length ? crumb : [job.kind]} />
-      <div className={cn("flex min-w-0 items-center gap-2 font-semibold", phone ? "text-[13.5px]" : "text-[12.5px]")}>
-        <TriangleAlertIcon aria-hidden className="text-destructive size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{jobLabel(job)}</span>
-        {ran && <span className="text-muted-foreground shrink-0 font-normal tabular-nums">{ran}</span>}
-      </div>
-      {out && !phone && (
-        <pre className="text-foreground/80 bg-muted rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-[1.45] break-all whitespace-pre-wrap">
-          {out}
-        </pre>
-      )}
-      <Buttons phone={phone}>
-        <Button className={b} variant="ghost" onClick={onDismiss}>
-          Dismiss
-        </Button>
-        <Button className={b} variant="outline" onClick={onOpen}>
-          Open
-        </Button>
-      </Buttons>
-    </div>
-  );
 }

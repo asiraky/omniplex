@@ -2093,7 +2093,7 @@ func TestRestartPendingAndItsNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !back.RestartPending || !back.WireCopyWindow(0, WireWindow{}).RestartPending {
+	if !back.RestartPending || !back.WireCopyWindow(0, 0).RestartPending {
 		t.Fatal("the pending restart was lost across a snapshot or on the wire")
 	}
 	back.Apply(event(t, 3, proto.ThreadRestartCancelled, proto.ThreadRestartCancelledPayload{}))

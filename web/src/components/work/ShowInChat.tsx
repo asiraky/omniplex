@@ -10,7 +10,7 @@ const code = chunk(() => import("./showInChat"));
 type State = Parameters<typeof import("./showInChat").showInChat>[1];
 
 /**
- * Carries out "Show in chat" for `node`, from the strip and the Work panel.
+ * Carries out "Show in chat" for `node`, from the Work view.
  * It runs once the code is in and whatever covered the transcript has gone;
  * until then a bar says how the download is going.
  */

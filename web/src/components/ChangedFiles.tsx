@@ -293,8 +293,8 @@ export function ChangedFiles({
   /** The turn's 1-based place in the thread, which the panel names it by. */
   turnNumber: number;
   /**
-   * The diff is the newest turn's. Its card opens on the tree, and shows the
-   * preview chips in its place when collapsed.
+   * The diff is the newest turn's. Its card shows a few preview chips while
+   * collapsed; an older one is its summary line alone.
    */
   latest: boolean;
   onOpenDiff: (path?: string, turn?: DiffTurn) => void;
@@ -313,12 +313,10 @@ export function ChangedFiles({
   const scopes = useMemo(() => summariseScopes(files), [files]);
   const preview = useMemo(() => previewFiles(files), [files]);
 
-  // The newest turn's card is open on its tree, since what just changed is
-  // what the reader wants to look at; every older card is a summary line. The
-  // reader's own toggle wins over that, and until they touch it the card
-  // follows `latest`, so the card a new turn pushes down closes by itself.
-  const [toggled, setToggled] = useState<boolean | null>(null);
-  const expanded = toggled ?? latest;
+  // Collapsed until the reader opens it, the newest turn's included: a turn
+  // can change hundreds of files, and a tree that long at the end of a thread
+  // is a wall between the reader and everything above it.
+  const [expanded, setExpanded] = useState(false);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
 
   const dirPaths = useMemo(() => collectDirs(tree), [tree]);
@@ -348,7 +346,7 @@ export function ChangedFiles({
       <div className={cn("flex items-center gap-1", expanded && "mb-1")}>
         <button
           type="button"
-          onClick={() => setToggled(!expanded)}
+          onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           className="hover:bg-accent/40 focus-visible:ring-ring flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 md:min-h-0"
         >
@@ -429,7 +427,7 @@ export function ChangedFiles({
             {files.length > preview.length && (
               <button
                 type="button"
-                onClick={() => setToggled(true)}
+                onClick={() => setExpanded(true)}
                 className="text-muted-foreground hover:text-foreground hit-44 relative rounded-md px-2 py-1 text-[11px] transition-colors"
               >
                 Show all {files.length} files

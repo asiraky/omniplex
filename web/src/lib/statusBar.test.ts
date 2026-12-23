@@ -7,22 +7,15 @@ import { shortTime } from "./scheduleTime";
 import {
   barSegments,
   fitSegments,
-  hasNewProblem,
-  scheduleProblemKeys,
+  needsAttention,
   visibleSchedules,
-  workProblemKeys,
   type MeasuredSegment,
 } from "./statusBar";
-import type { LiveRow, WorkRollup } from "./work";
+import type { Beside, WorkNode } from "./work";
 
-const NONE: WorkRollup = { running: 0, watching: 0, needsYou: 0, failed: 0 };
-const roll = (over: Partial<WorkRollup>): WorkRollup => ({ ...NONE, ...over });
-
-const row = (id: string, over: Partial<LiveRow> & { kind?: LiveRow["node"]["kind"] } = {}): LiveRow => ({
-  node: { kind: over.kind ?? "agent", id, state: over.state ?? "running", children: [], moreDone: 0 },
-  state: over.state ?? "running",
-  muted: over.muted ?? false,
-});
+const NONE: Beside = { needsYou: 0, threads: 0, agents: 0, commands: 0 };
+const work = (over: Partial<Beside>): Beside => ({ ...NONE, ...over });
+const node = (id: string): WorkNode => ({ kind: "agent", id, state: "running", children: [], moreDone: 0 });
 
 const schedule = (over: Partial<ScheduledPrompt>): ScheduledPrompt => ({
   id: "s1",
@@ -82,50 +75,37 @@ describe("fitSegments", () => {
 });
 
 describe("barSegments", () => {
-  const base = { rollup: NONE, rows: [] as LiveRow[], schedules: [] as ScheduledPrompt[], now: Date.now() };
+  const base = { work: NONE, schedules: [] as ScheduledPrompt[], now: Date.now() };
 
-  it("puts what needs the user, what failed and a broken schedule first, then the work, then the next schedule", () => {
+  it("puts what needs the user and a broken schedule first, then the work by kind, then the next schedule", () => {
     expect(
       keys({
         ...base,
-        rollup: roll({ needsYou: 1, failed: 2, running: 3 }),
-        rows: [row("live")],
+        work: work({ needsYou: 1, commands: 2, agents: 3, threads: 1 }),
         schedules: visibleSchedules([
           schedule({ id: "a", status: "missed", dueAt: 1 }),
           schedule({ id: "b", dueAt: Date.now() + 1000 }),
         ]),
       }),
-    ).toEqual(["needsYou", "failed", "scheduleProblem", "named", "more", "schedule"]);
+    ).toEqual(["needsYou", "scheduleProblem", "threads", "agents", "commands", "schedule"]);
   });
 
-  it("names the live work and counts the rest, as the Work badge does", () => {
-    const segs = barSegments({ ...base, rollup: roll({ running: 2, watching: 1 }), rows: [row("a"), row("b")] });
-    expect(segs.find((s) => s.kind === "named")).toMatchObject({ row: { node: { id: "a" } } });
-    expect(segs.find((s) => s.kind === "more")).toMatchObject({ count: 2 });
-  });
-
-  it("names nothing that failed or waits: those are counted already", () => {
-    const segs = barSegments({
-      ...base,
-      rollup: roll({ failed: 1, running: 1 }),
-      rows: [row("broke", { state: "failed" }), row("live")],
-    });
-    expect(segs.find((s) => s.kind === "named")).toMatchObject({ row: { node: { id: "live" } } });
-  });
-
-  it("counts what runs when there is no row to name", () => {
-    expect(keys({ ...base, rollup: roll({ running: 2, watching: 1 }) })).toEqual(["running", "watching"]);
-  });
-
-  it("counts a shell beside what it names, and names it when it is all there is", () => {
-    const rollup = roll({ running: 1, watching: 1 });
-    const rows = [row("deploy", { kind: "thread" }), row("sh", { kind: "shell", muted: true })];
-    const segs = barSegments({ ...base, rollup, rows });
-    expect(segs.map((s) => s.key)).toEqual(["named", "more"]);
-    expect(segs[1]).toMatchObject({ count: 1 });
-    expect(keys({ ...base, rollup: roll({ watching: 1 }), rows: [row("sh", { kind: "shell", muted: true })] })).toEqual([
-      "named",
+  it("names the only thing running, and counts by kind once there are two", () => {
+    expect(barSegments({ ...base, work: work({ agents: 1 }), only: node("a") })).toEqual([
+      { key: "named", node: node("a"), urgent: false },
     ]);
+    expect(barSegments({ ...base, work: work({ agents: 1, commands: 1 }), only: node("a") })).toEqual([
+      { key: "agents", count: 1, urgent: false },
+      { key: "commands", count: 1, urgent: false },
+    ]);
+  });
+
+  it("counts a lone thing it has no name for yet", () => {
+    expect(barSegments({ ...base, work: work({ threads: 1 }) })).toEqual([{ key: "threads", count: 1, urgent: false }]);
+  });
+
+  it("is empty with nothing to say", () => {
+    expect(barSegments(base)).toEqual([]);
   });
 
   it("shows the soonest schedule still to fire as its time alone", () => {
@@ -140,64 +120,47 @@ describe("barSegments", () => {
       ]),
     });
     expect(segs).toHaveLength(1);
-    expect(segs[0]).toMatchObject({ kind: "schedule" });
+    expect(segs[0]).toMatchObject({ key: "schedule" });
     expect((segs[0] as { time: string }).time).toMatch(/^(4:15am|04:15)$/);
   });
 
   it("says what went wrong with the schedules that need looking at", () => {
     const one = barSegments({ ...base, schedules: [schedule({ status: "failed" })] });
-    expect(one[0]).toMatchObject({ kind: "scheduleProblem", count: 1, word: "failed" });
+    expect(one[0]).toMatchObject({ key: "scheduleProblem", count: 1, word: "failed" });
     const mixed = barSegments({
       ...base,
       schedules: [
         schedule({ id: "a", status: "failed" }),
-        schedule({ id: "b", cron: "*/30 * * * *", lastOutcome: "missed", lastFiredAt: 1 }),
+        schedule({ id: "b", status: "missed" }),
+        schedule({ id: "c", cron: "*/30 * * * *", lastOutcome: "missed", lastFiredAt: 1 }),
       ],
     });
-    expect(mixed[0]).toMatchObject({ kind: "scheduleProblem", count: 2, word: "need attention" });
+    expect(mixed[0]).toMatchObject({ key: "scheduleProblem", count: 2, word: "need attention" });
   });
 });
 
-describe("problems", () => {
-  it("leaves out limit continuations and finished schedules", () => {
+describe("visibleSchedules", () => {
+  it("leaves out limit continuations and finished schedules, soonest first", () => {
     expect(
       visibleSchedules([
-        schedule({ id: "a" }),
+        schedule({ id: "late", dueAt: 9 }),
+        schedule({ id: "a", dueAt: 3 }),
         schedule({ id: "b", kind: "limit" }),
         schedule({ id: "c", status: "sent" }),
         schedule({ id: "d", status: "cancelled" }),
       ]).map((p) => p.id),
-    ).toEqual(["a"]);
+    ).toEqual(["a", "late"]);
+  });
+});
+
+describe("needsAttention", () => {
+  it("is a one-off that missed or failed, until it is rescheduled", () => {
+    expect(needsAttention(schedule({ status: "missed" }))).toBe(true);
+    expect(needsAttention(schedule({ status: "failed" }))).toBe(true);
+    expect(needsAttention(schedule({ lastOutcome: "missed" }))).toBe(false);
   });
 
-  it("does not hold a rescheduled one-off's old miss against it", () => {
-    expect(scheduleProblemKeys([schedule({ lastOutcome: "missed" })])).toEqual([]);
-  });
-
-  it("keys a repeating schedule's problem by its firing, not its status", () => {
-    const watch = (status: ScheduledPrompt["status"], lastFiredAt: number) =>
-      scheduleProblemKeys([schedule({ cron: "*/30 * * * *", status, lastFiredAt, lastOutcome: "failed" })]);
-    expect(watch("ready", 1)).toEqual(watch("pending", 1));
-    expect(watch("pending", 2)).not.toEqual(watch("pending", 1));
-  });
-
-  it("counts failed work and delegated threads that wait, not this thread's own requests", () => {
-    expect(
-      workProblemKeys(
-        [
-          row("job", { state: "failed" }),
-          row("kid", { kind: "thread", state: "waiting" }),
-          row("asking", { state: "waiting" }),
-          row("live"),
-        ],
-        [{ id: "grandkid", attention: "needs_answer" }],
-      ),
-    ).toEqual(["work:job:failed", "work:kid:waiting", "thread:grandkid:needs_answer"]);
-  });
-
-  it("finds a problem new when it was not there before", () => {
-    expect(hasNewProblem([], ["a"])).toBe(true);
-    expect(hasNewProblem(["a", "b"], ["a"])).toBe(false);
-    expect(hasNewProblem(["a"], ["a", "b"])).toBe(true);
+  it("is never a repeating one: it goes again at the next firing", () => {
+    expect(needsAttention(schedule({ cron: "0 * * * *", status: "failed", lastOutcome: "failed" }))).toBe(false);
   });
 });
